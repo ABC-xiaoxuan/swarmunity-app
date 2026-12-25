@@ -30,6 +30,22 @@ android {
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+        // 仅打包主流 64 位真机架构，大幅降低直装包与 OTA 体积
+        ndk {
+            abiFilters += listOf("arm64-v8a")
+        }
+    }
+
+    packaging {
+        jniLibs {
+            // 对 .so 开启标准 ZIP 压缩，并排除非 arm64 残留插件库，大幅缩减安装包与 OTA 体积
+            useLegacyPackaging = true
+            excludes += listOf(
+                "lib/armeabi-v7a/**",
+                "lib/x86/**",
+                "lib/x86_64/**",
+            )
+        }
     }
 
     signingConfigs {

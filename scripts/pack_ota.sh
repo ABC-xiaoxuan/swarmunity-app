@@ -30,8 +30,8 @@ VERSION="${VER_LINE%%+*}"
 BUILD="${VER_LINE##*+}"
 
 if [[ "$SKIP_BUILD" != "true" ]]; then
-  echo "[pack_ota] Building release APK v${VERSION}+${BUILD}..."
-  flutter build apk --release
+  echo "[pack_ota] Building slim arm64-v8a release APK v${VERSION}+${BUILD}..."
+  flutter build apk --release --target-platform android-arm64 --split-debug-info=build/app/outputs/symbols
 fi
 
 SRC_APK="$APP_DIR/build/app/outputs/flutter-apk/app-release.apk"

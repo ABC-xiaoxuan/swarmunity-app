@@ -527,7 +527,7 @@ class MoreTab extends StatelessWidget {
                       ),
                       clipBehavior: Clip.antiAlias,
                       child: Image.asset(
-                        'assets/icon/app_icon.png',
+                        'assets/icon/app_icon_ui.png',
                         width: 48,
                         height: 48,
                         cacheWidth: 144,
