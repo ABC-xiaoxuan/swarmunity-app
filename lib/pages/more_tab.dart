@@ -6,6 +6,7 @@ import '../core/node_storage.dart';
 import '../core/ota_update_service.dart';
 import '../core/sse_client.dart';
 import '../models/node_config.dart';
+import '../models/style_mirror_models.dart';
 import '../models/swarm_models.dart';
 
 class MoreTab extends StatelessWidget {
@@ -23,6 +24,8 @@ class MoreTab extends StatelessWidget {
     required this.otaManifestUrl,
     required this.otaAutoCheck,
     required this.checkingOta,
+    this.styleMirror,
+    this.onOpenStyleMirror,
     required this.onRefreshUsage,
     required this.onOpenDetailedUsage,
     required this.onOpenTokenReceipt,
@@ -49,6 +52,8 @@ class MoreTab extends StatelessWidget {
   final String otaManifestUrl;
   final bool otaAutoCheck;
   final bool checkingOta;
+  final StyleMirrorState? styleMirror;
+  final VoidCallback? onOpenStyleMirror;
   final VoidCallback onRefreshUsage;
   final VoidCallback onOpenDetailedUsage;
   final VoidCallback onOpenTokenReceipt;
@@ -91,6 +96,10 @@ class MoreTab extends StatelessWidget {
           const SizedBox(height: 14),
           _buildThemeCard(),
           const SizedBox(height: 14),
+          if (onOpenStyleMirror != null) ...[
+            _buildStyleMirrorCard(),
+            const SizedBox(height: 14),
+          ],
           _buildUsageCard(),
           const SizedBox(height: 14),
           _SectionCard(
@@ -455,6 +464,121 @@ class MoreTab extends StatelessWidget {
             }).toList(),
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _buildStyleMirrorCard() {
+    final sm = styleMirror;
+    final prof = sm?.profile;
+    final m = sm?.metrics;
+    return Material(
+      color: MobileTheme.bgCard,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(14),
+        side: BorderSide(color: MobileTheme.border),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onOpenStyleMirror,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Icon(
+                    Icons.psychology_alt_rounded,
+                    size: 19,
+                    color: MobileTheme.indigo,
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      '🧠 思维镜像与猜想预测',
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w700,
+                        color: MobileTheme.text,
+                      ),
+                    ),
+                  ),
+                  if (prof != null)
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 7,
+                        vertical: 2,
+                      ),
+                      decoration: BoxDecoration(
+                        color: MobileTheme.indigoBg,
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                      child: Text(
+                        'v${prof.version}',
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                          color: MobileTheme.indigo,
+                        ),
+                      ),
+                    ),
+                  const SizedBox(width: 4),
+                  Icon(
+                    Icons.chevron_right_rounded,
+                    size: 19,
+                    color: MobileTheme.textMuted,
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              if (sm == null)
+                Text(
+                  '查看长期风格档案、决策规则、历史复盘、预测命中反馈与长效学习设置',
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: MobileTheme.textMuted,
+                    height: 1.4,
+                  ),
+                )
+              else ...[
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: [
+                    _MetricChip(
+                      label: '决策规则',
+                      value: '${prof!.rules.length} 条',
+                    ),
+                    _MetricChip(
+                      label: '历史复盘',
+                      value: '${m!.totalReviews} 轮',
+                    ),
+                    _MetricChip(
+                      label: '预测命中',
+                      value: m.totalFeedback > 0
+                          ? '${m.adoptionRate.toStringAsFixed(1)}%'
+                          : '—',
+                    ),
+                  ],
+                ),
+                if (prof.identitySummary.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    prof.identitySummary,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: MobileTheme.textSoft,
+                      height: 1.45,
+                    ),
+                  ),
+                ],
+              ],
+            ],
+          ),
+        ),
       ),
     );
   }

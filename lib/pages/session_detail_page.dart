@@ -9,6 +9,7 @@ import '../core/mobile_theme.dart';
 import '../core/swarm_api_client.dart';
 import '../models/swarm_models.dart';
 import '../widgets/markdown_bubble.dart';
+import '../widgets/prediction_bar.dart';
 
 class _PendingUploadImage {
   const _PendingUploadImage({
@@ -34,6 +35,7 @@ class SessionDetailPage extends StatefulWidget {
     required this.snapshotStream,
     required this.getLatestSnapshot,
     this.initialPrediction,
+    this.onPredictionsUpdated,
   });
 
   final String workId;
@@ -42,6 +44,8 @@ class SessionDetailPage extends StatefulWidget {
   final Stream<DashboardSnapshot> snapshotStream;
   final DashboardSnapshot? Function() getLatestSnapshot;
   final SessionPrediction? initialPrediction;
+  final void Function(Map<String, SessionPrediction> predictions)?
+      onPredictionsUpdated;
 
   @override
   State<SessionDetailPage> createState() => _SessionDetailPageState();
@@ -66,6 +70,7 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
   bool _showOptPopover = false;
   bool _predictionDismissed = false;
   bool _refreshingPred = false;
+  String? _pickedPredictionText;
   bool _recordingVoice = false;
   bool _transcribingVoice = false;
   String? _loadError;
@@ -88,9 +93,7 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
     });
     _snapSub = widget.snapshotStream.listen(_onSnapshotUpdate);
     _fetchMessages(limit: 80, scrollToBottom: true);
-    if (_prediction == null) {
-      _loadPrediction();
-    }
+    _loadPrediction();
   }
 
   @override
@@ -107,23 +110,71 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
   Future<void> _loadPrediction() async {
     final map = await widget.api.fetchPredictions();
     if (!mounted) return;
+    if (map.isNotEmpty) {
+      widget.onPredictionsUpdated?.call(map);
+    }
     final p = map[widget.workId];
     if (p != null) {
-      setState(() => _prediction = p);
+      setState(() {
+        _prediction = p;
+        if (p.isActionable) _predictionDismissed = false;
+      });
     }
   }
 
   Future<void> _refreshPrediction() async {
     if (_refreshingPred) return;
-    setState(() => _refreshingPred = true);
+    setState(() {
+      _refreshingPred = true;
+      _predictionDismissed = false;
+    });
     try {
-      await widget.api.refreshPrediction(widget.workId);
-      await Future<void>.delayed(const Duration(milliseconds: 500));
-      await _loadPrediction();
+      final map = await widget.api.refreshPrediction(widget.workId);
+      if (mounted && map.isNotEmpty) {
+        widget.onPredictionsUpdated?.call(map);
+        final p = map[widget.workId];
+        if (p != null) {
+          setState(() => _prediction = p);
+        }
+      } else {
+        await Future<void>.delayed(const Duration(milliseconds: 600));
+        await _loadPrediction();
+      }
     } catch (_) {
     } finally {
       if (mounted) setState(() => _refreshingPred = false);
     }
+  }
+
+  void _reportPredictionFeedback({
+    required String outcome,
+    String? chosenText,
+    String? actualUserText,
+  }) {
+    final cur = _prediction;
+    if (cur != null) {
+      setState(() {
+        _prediction = cur.copyWith(
+          status: outcome == 'dismissed' ? 'dismissed' : 'used',
+        );
+        _predictionDismissed = true;
+      });
+    }
+    widget.api
+        .submitStyleFeedback(
+          widget.workId,
+          outcome: outcome,
+          chosenText: chosenText,
+          actualUserText: actualUserText,
+          title: _item?.title,
+          project: _item?.project,
+        )
+        .then((map) {
+          if (mounted && map.isNotEmpty) {
+            widget.onPredictionsUpdated?.call(map);
+          }
+        })
+        .catchError((_) {});
   }
 
   void _onScrollChanged() {
@@ -156,6 +207,9 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
       if (prevRunning && !nextItem.isRunning) {
         _predictionDismissed = false;
         _loadPrediction();
+        Future<void>.delayed(const Duration(milliseconds: 1400), () {
+          if (mounted) _loadPrediction();
+        });
       }
     } else if (nextItem.worker?.streamingMessage != null &&
         !_showScrollToBottom) {
@@ -334,17 +388,22 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
     }
   }
 
-  /// 1:1 匹配 MobileApp.jsx：运行中点发送自动进入「⏳ 排队」队列，空闲时直接发送。
+  /// 1:1 匹配 MobileApp.jsx：运行中点发送自动进入「⏳ 排队」队列，空闲时直接发送，并自动回传预测反馈。
   Future<void> _handleSendOrQueue({
     String? overridePrompt,
     String? ideaId,
     bool forceDirectSend = false,
+    String? forcedFeedbackOutcome,
   }) async {
     final text = (overridePrompt ?? _inputCtrl.text).trim();
     if (text.isEmpty && _pendingImages.isEmpty) return;
     if (_sending) return;
 
     final isRun = _item?.isRunning ?? false;
+    final hadReadyPred = !_predictionDismissed &&
+        (_prediction?.isReplyReady == true);
+    final pickedPred = _pickedPredictionText;
+
     setState(() => _sending = true);
     try {
       if (isRun && !forceDirectSend && overridePrompt == null) {
@@ -355,10 +414,32 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
         );
         if (!mounted) return;
         _inputCtrl.clear();
+        _pickedPredictionText = null;
         setState(() => _sending = false);
         _showSnack('已加入排队，当前轮次跑完自动发出');
         return;
       }
+
+      if (forcedFeedbackOutcome != null) {
+        _reportPredictionFeedback(
+          outcome: forcedFeedbackOutcome,
+          chosenText: text,
+          actualUserText: text,
+        );
+      } else if (pickedPred != null && pickedPred.isNotEmpty) {
+        final same = text == pickedPred.trim();
+        _reportPredictionFeedback(
+          outcome: same ? 'accepted_direct' : 'accepted_edited',
+          chosenText: pickedPred,
+          actualUserText: text,
+        );
+      } else if (hadReadyPred && text.isNotEmpty) {
+        _reportPredictionFeedback(
+          outcome: 'ignored_overridden',
+          actualUserText: text,
+        );
+      }
+      _pickedPredictionText = null;
 
       final uploadedImages = <Map<String, dynamic>>[];
       if (overridePrompt == null) {
@@ -999,8 +1080,27 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          // 1:1 复刻 compact PredictionBar
-          if (showPrediction) _buildPredictionBar(_prediction!),
+          // 1:1 复刻完整 PredictionBar（含加载态、展开/收起、多条切换、含笔记、置信度与反馈回传）
+          if (showPrediction || _refreshingPred)
+            PredictionBar(
+              prediction: _predictionDismissed ? null : _prediction,
+              predicting: _refreshingPred,
+              onFill: (txt) {
+                _pickedPredictionText = txt;
+                _inputCtrl.text = txt;
+                _inputCtrl.selection = TextSelection.fromPosition(
+                  TextPosition(offset: txt.length),
+                );
+              },
+              onSendDirect: (txt) => _handleSendOrQueue(
+                overridePrompt: txt,
+                forceDirectSend: true,
+                forcedFeedbackOutcome: 'accepted_direct',
+              ),
+              onParkSession: _wakeOrHibernate,
+              onDismiss: () => _reportPredictionFeedback(outcome: 'dismissed'),
+              onRefresh: _refreshPrediction,
+            ),
 
           // 1:1 复刻 queue-strip compact
           if (queuedIdeas.isNotEmpty)
@@ -1487,150 +1587,6 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
                 ),
               ),
             ],
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildPredictionBar(SessionPrediction pred) {
-    if (pred.isParkReady) {
-      return Container(
-        margin: const EdgeInsets.only(bottom: 6),
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-        decoration: BoxDecoration(
-          color: MobileTheme.bgCard,
-          borderRadius: BorderRadius.circular(10),
-          border: Border.all(color: MobileTheme.border),
-        ),
-        child: Row(
-          children: [
-            Text(
-              '💤 建议先休眠',
-              style: TextStyle(
-                fontSize: 11.5,
-                fontWeight: FontWeight.w700,
-                color: MobileTheme.jade,
-              ),
-            ),
-            const SizedBox(width: 6),
-            Expanded(
-              child: Text(
-                pred.parkReason.isNotEmpty ? pred.parkReason : '当前阶段已告一段落',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 11.5,
-                  color: MobileTheme.textMuted,
-                ),
-              ),
-            ),
-            TextButton(
-              onPressed: _wakeOrHibernate,
-              style: TextButton.styleFrom(
-                visualDensity: VisualDensity.compact,
-                padding: const EdgeInsets.symmetric(horizontal: 6),
-              ),
-              child: const Text('休眠', style: TextStyle(fontSize: 11.5)),
-            ),
-            InkWell(
-              onTap: () => setState(() => _predictionDismissed = true),
-              child: Icon(
-                Icons.close_rounded,
-                size: 15,
-                color: MobileTheme.textMuted,
-              ),
-            ),
-          ],
-        ),
-      );
-    }
-
-    return Container(
-      margin: const EdgeInsets.only(bottom: 6),
-      padding: const EdgeInsets.fromLTRB(8, 6, 6, 6),
-      decoration: BoxDecoration(
-        color: MobileTheme.bgCard,
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: MobileTheme.amberBorder),
-      ),
-      child: Row(
-        children: [
-          const Text('🔮', style: TextStyle(fontSize: 13)),
-          const SizedBox(width: 6),
-          Expanded(
-            child: SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: Row(
-                children: pred.suggestions.take(3).map((txt) {
-                  return Padding(
-                    padding: const EdgeInsets.only(right: 6),
-                    child: InkWell(
-                      onTap: () {
-                        _inputCtrl.text = txt;
-                        _inputCtrl.selection = TextSelection.fromPosition(
-                          TextPosition(offset: txt.length),
-                        );
-                      },
-                      onLongPress: () => _handleSendOrQueue(
-                        overridePrompt: txt,
-                        forceDirectSend: true,
-                      ),
-                      borderRadius: BorderRadius.circular(999),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 9,
-                          vertical: 4,
-                        ),
-                        decoration: BoxDecoration(
-                          color: MobileTheme.amberBg,
-                          borderRadius: BorderRadius.circular(999),
-                        ),
-                        child: Text(
-                          txt.length > 22 ? '${txt.substring(0, 22)}…' : txt,
-                          style: TextStyle(
-                            fontSize: 11.5,
-                            color: MobileTheme.amber,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ),
-                    ),
-                  );
-                }).toList(),
-              ),
-            ),
-          ),
-          InkWell(
-            onTap: _refreshPrediction,
-            child: Padding(
-              padding: const EdgeInsets.all(4),
-              child: _refreshingPred
-                  ? SizedBox(
-                      width: 12,
-                      height: 12,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 1.6,
-                        color: MobileTheme.amber,
-                      ),
-                    )
-                  : Icon(
-                      Icons.refresh_rounded,
-                      size: 15,
-                      color: MobileTheme.textMuted,
-                    ),
-            ),
-          ),
-          InkWell(
-            onTap: () => setState(() => _predictionDismissed = true),
-            child: Padding(
-              padding: EdgeInsets.all(4),
-              child: Icon(
-                Icons.close_rounded,
-                size: 15,
-                color: MobileTheme.textMuted,
-              ),
-            ),
           ),
         ],
       ),

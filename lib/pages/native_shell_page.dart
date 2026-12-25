@@ -12,6 +12,7 @@ import '../core/relay_auth_service.dart';
 import '../core/sse_client.dart';
 import '../core/swarm_api_client.dart';
 import '../models/node_config.dart';
+import '../models/style_mirror_models.dart';
 import '../models/swarm_models.dart';
 import '../widgets/mobile_bottom_dock.dart';
 import '../widgets/ota_update_sheet.dart';
@@ -20,6 +21,7 @@ import 'assistant_tab.dart';
 import 'more_tab.dart';
 import 'radar_tab.dart';
 import 'session_detail_page.dart';
+import 'style_mirror_page.dart';
 import 'usage_receipt_sheet.dart';
 import 'workbench_tab.dart';
 import 'workbench_webview_page.dart';
@@ -60,6 +62,7 @@ class _NativeShellPageState extends State<NativeShellPage> {
   RadarOverview? _radar;
   Map<String, SessionPrediction> _predictions =
       const <String, SessionPrediction>{};
+  StyleMirrorState? _styleMirror;
   bool _loadingUsage = false;
   int _a2aUnreadCount = 0;
   bool _bgNotificationsEnabled = true;
@@ -126,6 +129,7 @@ class _NativeShellPageState extends State<NativeShellPage> {
       _loadA2AUnread(),
       _loadRadar(),
       _loadPredictions(),
+      _loadStyleMirror(),
     ]);
 
     _sse.start();
@@ -160,6 +164,26 @@ class _NativeShellPageState extends State<NativeShellPage> {
   Future<void> _loadPredictions() async {
     final p = await _api.fetchPredictions();
     if (mounted) setState(() => _predictions = p);
+  }
+
+  Future<void> _loadStyleMirror() async {
+    try {
+      final sm = await _api.fetchStyleMirror();
+      if (mounted) setState(() => _styleMirror = sm);
+    } catch (_) {}
+  }
+
+  Future<void> _openStyleMirror() async {
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => StyleMirrorPage(
+          api: _api,
+          availableModels: _snapshot?.availableModels ?? const <CatalogOption>[],
+        ),
+      ),
+    );
+    _loadStyleMirror();
+    _loadPredictions();
   }
 
   Future<void> _loadUsage({required bool forceRefresh}) async {
@@ -293,7 +317,19 @@ class _NativeShellPageState extends State<NativeShellPage> {
 
   void _handleSnapshot(DashboardSnapshot snap) {
     if (!mounted) return;
+    final prevRunningIds = (_snapshot?.items ?? const <ManagedWorkItem>[])
+        .where((i) => i.isRunning)
+        .map((i) => i.workId)
+        .toSet();
+    final newlyFinished = snap.items.any(
+      (i) => prevRunningIds.contains(i.workId) && !i.isRunning,
+    );
     setState(() => _snapshot = snap);
+    if (newlyFinished) {
+      Future<void>.delayed(const Duration(milliseconds: 1200), () {
+        if (mounted) _loadPredictions();
+      });
+    }
 
     if (!_seededInitialAlerts) {
       for (final al in snap.recentAlerts) {
@@ -392,6 +428,9 @@ class _NativeShellPageState extends State<NativeShellPage> {
           snapshotStream: _sse.snapshots,
           getLatestSnapshot: () => _snapshot,
           initialPrediction: _predictions[workId],
+          onPredictionsUpdated: (map) {
+            if (mounted) setState(() => _predictions = map);
+          },
         ),
       ),
     );
@@ -482,16 +521,20 @@ class _NativeShellPageState extends State<NativeShellPage> {
                 sseState: _sseState,
                 usage: _usage,
                 a2aUnreadCount: _a2aUnreadCount,
+                predictions: _predictions,
                 onRefresh: () async {
                   await Future.wait<void>([
                     _refreshSnapshot(),
                     _loadUsage(forceRefresh: false),
                     _loadA2AUnread(),
+                    _loadPredictions(),
+                    _loadStyleMirror(),
                   ]);
                 },
                 onOpenSession: _openSession,
                 onOpenA2A: _openA2AInbox,
                 onOpenUsage: () => _openUsageOrReceiptModal(initialTab: 0),
+                onOpenStyleMirror: _openStyleMirror,
                 onOpenWebFallback: _openWebFallback,
                 onOpenNewModal: _openNewOrAdoptModal,
               ),
@@ -521,6 +564,8 @@ class _NativeShellPageState extends State<NativeShellPage> {
                 otaManifestUrl: _otaManifestUrl,
                 otaAutoCheck: _otaAutoCheck,
                 checkingOta: _checkingOta,
+                styleMirror: _styleMirror,
+                onOpenStyleMirror: _openStyleMirror,
                 onRefreshUsage: () => _loadUsage(forceRefresh: true),
                 onOpenDetailedUsage: () =>
                     _openUsageOrReceiptModal(initialTab: 0),

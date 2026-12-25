@@ -909,35 +909,78 @@ class RadarOverview {
   }
 }
 
+class PredictionOption {
+  const PredictionOption({
+    required this.text,
+    this.reason = '',
+    this.confidence = 0.7,
+  });
+
+  final String text;
+  final String reason;
+  final double confidence;
+
+  int get confidencePct => (confidence * 100).round().clamp(0, 100);
+}
+
 class SessionPrediction {
   const SessionPrediction({
     this.status = '',
     this.decision = 'skip',
-    this.suggestions = const <String>[],
+    this.options = const <PredictionOption>[],
     this.parkReason = '',
+    this.basedOnNotes = false,
+    this.turnKey = '',
+    this.generatedAt = '',
   });
 
   final String status;
   final String decision; // reply | park | skip
-  final List<String> suggestions;
+  final List<PredictionOption> options;
   final String parkReason;
+  final bool basedOnNotes;
+  final String turnKey;
+  final String generatedAt;
+
+  List<String> get suggestions => options.map((e) => e.text).toList();
 
   bool get isReplyReady =>
-      status == 'ready' && decision == 'reply' && suggestions.isNotEmpty;
+      status == 'ready' && decision == 'reply' && options.isNotEmpty;
   bool get isParkReady => status == 'ready' && decision == 'park';
+  bool get isActionable => isReplyReady || isParkReady;
+
+  SessionPrediction copyWith({String? status}) {
+    return SessionPrediction(
+      status: status ?? this.status,
+      decision: decision,
+      options: options,
+      parkReason: parkReason,
+      basedOnNotes: basedOnNotes,
+      turnKey: turnKey,
+      generatedAt: generatedAt,
+    );
+  }
 
   factory SessionPrediction.fromJson(Map<String, dynamic> json) {
     final rawSug = json['suggestions'];
-    final list = <String>[];
+    final list = <PredictionOption>[];
     if (rawSug is List) {
       for (final s in rawSug) {
         if (s is String && s.trim().isNotEmpty) {
-          list.add(s.trim());
+          list.add(PredictionOption(text: s.trim()));
         } else if (s is Map) {
           final txt = (s['text'] as String?)?.trim() ??
               (s['reply'] as String?)?.trim() ??
               '';
-          if (txt.isNotEmpty) list.add(txt);
+          if (txt.isNotEmpty) {
+            list.add(
+              PredictionOption(
+                text: txt,
+                reason: (s['reason'] as String?)?.trim() ?? '',
+                confidence: (s['confidence'] as num?)?.toDouble() ?? 0.7,
+              ),
+            );
+          }
         }
       }
     }
@@ -946,8 +989,11 @@ class SessionPrediction {
     return SessionPrediction(
       status: (json['status'] as String?)?.trim() ?? '',
       decision: decision,
-      suggestions: list,
+      options: list,
       parkReason: (json['park_reason'] as String?)?.trim() ?? '',
+      basedOnNotes: json['based_on_notes'] == true,
+      turnKey: (json['turn_key'] as String?)?.trim() ?? '',
+      generatedAt: (json['generated_at'] as String?)?.trim() ?? '',
     );
   }
 }

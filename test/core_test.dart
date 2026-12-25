@@ -7,6 +7,7 @@ import 'package:swarmunity_app/core/relay_auth_service.dart';
 import 'package:swarmunity_app/core/swarm_api_client.dart';
 import 'package:swarmunity_app/core/url_utils.dart';
 import 'package:swarmunity_app/models/node_config.dart';
+import 'package:swarmunity_app/models/style_mirror_models.dart';
 import 'package:swarmunity_app/models/swarm_models.dart';
 import 'package:swarmunity_app/models/token_receipt_models.dart';
 import 'package:swarmunity_app/pages/file_viewer_page.dart';
@@ -571,6 +572,84 @@ void main() {
         ),
         '/tmp/a.md',
       );
+    });
+
+    test('StyleMirrorState 与升级后的 SessionPrediction 完整解析', () {
+      final st = StyleMirrorState.fromJson(<String, dynamic>{
+        'learning': false,
+        'learn_status': '已更新 v53',
+        'config': <String, dynamic>{
+          'auto_predict': true,
+          'auto_learn': true,
+          'learn_interval_hours': 24,
+          'predict_model': 'gemini-4-neon-high',
+        },
+        'metrics': <String, dynamic>{
+          'total_feedback': 382,
+          'adoption_rate': 38.0,
+          'recent_adoption_rate': 40.0,
+          'total_reviews': 53,
+          'session_digests_count': 35,
+        },
+        'profile': <String, dynamic>{
+          'version': 53,
+          'identity_summary': '务实高杠杆决策者',
+          'identity_summary_locked': true,
+          'long_term_chronicle': '长期演进记录',
+          'rules': <Map<String, dynamic>>[
+            <String, dynamic>{
+              'id': 'r-1',
+              'category': '沟通风格',
+              'trigger': '方案确认后',
+              'pattern': '极简口令直接开工',
+              'confidence': 0.88,
+              'evidence_count': 26,
+              'locked': true,
+            },
+          ],
+          'milestone_reviews': <Map<String, dynamic>>[
+            <String, dynamic>{
+              'id': 'ms-1',
+              'local': '2026-12-25 11:02',
+              'title': '阶段里程碑',
+              'sessions_covered': 124,
+              'feedback_covered': 321,
+              'adoption_rate': 38.3,
+              'core_insights': <String>['先实证后拍板'],
+              'anti_patterns': <String>['避免无审批抢跑'],
+            },
+          ],
+        },
+      });
+      expect(st.profile.version, 53);
+      expect(st.profile.identitySummaryLocked, isTrue);
+      expect(st.profile.rules.first.confidence, closeTo(0.88, 0.01));
+      expect(st.profile.milestoneReviews.first.coreInsights.length, 1);
+      expect(st.metrics.adoptionRate, closeTo(38.0, 0.01));
+
+      final pred = SessionPrediction.fromJson(<String, dynamic>{
+        'status': 'ready',
+        'decision': 'reply',
+        'based_on_notes': true,
+        'turn_key': '10:abc',
+        'suggestions': <Map<String, dynamic>>[
+          <String, dynamic>{
+            'text': '直接按方案 1 开干',
+            'reason': '边界清晰无需再等',
+            'confidence': 0.85,
+          },
+          <String, dynamic>{
+            'text': '先给我看测试结果',
+            'reason': '先核实数据',
+            'confidence': 0.72,
+          },
+        ],
+      });
+      expect(pred.isReplyReady, isTrue);
+      expect(pred.basedOnNotes, isTrue);
+      expect(pred.options.length, 2);
+      expect(pred.options.first.confidencePct, 85);
+      expect(pred.options.first.reason, '边界清晰无需再等');
     });
   });
 }

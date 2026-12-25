@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import '../models/node_config.dart';
+import '../models/style_mirror_models.dart';
 import '../models/swarm_models.dart';
 import '../models/token_receipt_models.dart';
 import 'cookie_parser.dart';
@@ -656,29 +657,245 @@ class SwarmApiClient {
   Future<Map<String, SessionPrediction>> fetchPredictions() async {
     try {
       final data = await _requestJson('GET', '/api/style/predictions');
-      final raw = data['predictions'];
-      final map = <String, SessionPrediction>{};
-      if (raw is Map) {
-        raw.forEach((k, v) {
-          if (v is Map) {
-            map[k.toString()] = SessionPrediction.fromJson(
-              v.map((ek, ev) => MapEntry(ek.toString(), ev)),
-            );
-          }
-        });
-      }
-      return map;
+      return _parsePredictionsMap(data['predictions']);
     } catch (_) {
       return const <String, SessionPrediction>{};
     }
   }
 
-  Future<void> refreshPrediction(String workId) async {
-    await _requestJson(
+  Map<String, SessionPrediction> _parsePredictionsMap(dynamic raw) {
+    final map = <String, SessionPrediction>{};
+    if (raw is Map) {
+      raw.forEach((k, v) {
+        if (v is Map) {
+          map[k.toString()] = SessionPrediction.fromJson(
+            v.map((ek, ev) => MapEntry(ek.toString(), ev)),
+          );
+        }
+      });
+    }
+    return map;
+  }
+
+  Future<Map<String, SessionPrediction>> refreshPrediction(
+    String workId,
+  ) async {
+    final data = await _requestJson(
       'POST',
       '/api/style/predict/${Uri.encodeComponent(workId)}',
       body: const <String, dynamic>{},
+      customTimeout: const Duration(seconds: 35),
     );
+    return _parsePredictionsMap(data['predictions']);
+  }
+
+  Future<Map<String, SessionPrediction>> submitStyleFeedback(
+    String workId, {
+    required String outcome,
+    String? chosenText,
+    String? actualUserText,
+    String? title,
+    String? project,
+  }) async {
+    final body = <String, dynamic>{
+      'work_id': workId,
+      'outcome': outcome,
+      'chosen_text': ?chosenText,
+      'actual_user_text': ?actualUserText,
+      if (title != null && title.isNotEmpty) 'title': title,
+      if (project != null && project.isNotEmpty) 'project': project,
+    };
+    final data = await _requestJson(
+      'POST',
+      '/api/style/feedback',
+      body: body,
+    );
+    final preds = data['predictions'];
+    if (preds is Map && preds['predictions'] is Map) {
+      return _parsePredictionsMap(preds['predictions']);
+    }
+    return _parsePredictionsMap(preds);
+  }
+
+  Future<StyleMirrorState> fetchStyleMirror() async {
+    final data = await _requestJson('GET', '/api/style');
+    return StyleMirrorState.fromJson(data);
+  }
+
+  Future<PaginatedStyleReviews> fetchStyleReviews({
+    int limit = 25,
+    int offset = 0,
+  }) async {
+    final data = await _requestJson(
+      'GET',
+      '/api/style/reviews?limit=$limit&offset=$offset',
+    );
+    return PaginatedStyleReviews.fromJson(data);
+  }
+
+  Future<PaginatedStyleFeedback> fetchStyleFeedback({
+    String outcome = '',
+    String query = '',
+    int limit = 40,
+    int offset = 0,
+  }) async {
+    final qs = <String>[
+      'outcome=${Uri.encodeQueryComponent(outcome)}',
+      'q=${Uri.encodeQueryComponent(query.trim())}',
+      'limit=$limit',
+      'offset=$offset',
+    ].join('&');
+    final data = await _requestJson('GET', '/api/style/feedback?$qs');
+    return PaginatedStyleFeedback.fromJson(data);
+  }
+
+  Future<StyleMirrorState> triggerStyleLearn({bool forceFull = false}) async {
+    final data = await _requestJson(
+      'POST',
+      '/api/style/learn',
+      body: <String, dynamic>{'force_full': forceFull},
+    );
+    return StyleMirrorState.fromJson(data);
+  }
+
+  Future<StyleMirrorState> triggerStyleRollup() async {
+    final data = await _requestJson(
+      'POST',
+      '/api/style/rollup',
+      body: const <String, dynamic>{},
+    );
+    return StyleMirrorState.fromJson(data);
+  }
+
+  Future<StyleMirrorState> saveStyleSummary({
+    String? text,
+    bool? locked,
+  }) async {
+    final body = <String, dynamic>{
+      'text': ?text,
+      'locked': ?locked,
+    };
+    final data = await _requestJson(
+      'PATCH',
+      '/api/style/summary',
+      body: body,
+    );
+    return StyleMirrorState.fromJson(data);
+  }
+
+  Future<StyleMirrorState> saveStyleConfig({
+    bool? autoPredict,
+    bool? autoLearn,
+    int? learnIntervalHours,
+    String? predictModel,
+  }) async {
+    final body = <String, dynamic>{
+      'auto_predict': ?autoPredict,
+      'auto_learn': ?autoLearn,
+      'learn_interval_hours': ?learnIntervalHours,
+      'predict_model': ?predictModel,
+    };
+    final data = await _requestJson(
+      'PATCH',
+      '/api/style/config',
+      body: body,
+    );
+    return StyleMirrorState.fromJson(data);
+  }
+
+  Future<StyleMirrorState?> addStyleRule({
+    required String category,
+    required String trigger,
+    required String pattern,
+    bool locked = true,
+  }) async {
+    final data = await _requestJson(
+      'POST',
+      '/api/style/rules',
+      body: <String, dynamic>{
+        'category': category,
+        'trigger': trigger,
+        'pattern': pattern,
+        'locked': locked,
+      },
+    );
+    final style = data['style'];
+    if (style is Map) {
+      return StyleMirrorState.fromJson(
+        style.map((k, v) => MapEntry(k.toString(), v)),
+      );
+    }
+    return null;
+  }
+
+  Future<StyleMirrorState?> updateStyleRule(
+    String ruleId, {
+    bool? locked,
+    String? category,
+    String? trigger,
+    String? pattern,
+  }) async {
+    final body = <String, dynamic>{
+      'locked': ?locked,
+      'category': ?category,
+      'trigger': ?trigger,
+      'pattern': ?pattern,
+    };
+    final data = await _requestJson(
+      'PATCH',
+      '/api/style/rules/${Uri.encodeComponent(ruleId)}',
+      body: body,
+    );
+    final style = data['style'];
+    if (style is Map) {
+      return StyleMirrorState.fromJson(
+        style.map((k, v) => MapEntry(k.toString(), v)),
+      );
+    }
+    return null;
+  }
+
+  Future<StyleMirrorState?> restoreStyleRule(String ruleId) async {
+    final data = await _requestJson(
+      'POST',
+      '/api/style/rules/${Uri.encodeComponent(ruleId)}/restore',
+      body: const <String, dynamic>{},
+    );
+    final style = data['style'];
+    if (style is Map) {
+      return StyleMirrorState.fromJson(
+        style.map((k, v) => MapEntry(k.toString(), v)),
+      );
+    }
+    return null;
+  }
+
+  Future<StyleMirrorState?> deleteStyleRule(String ruleId) async {
+    final data = await _requestJson(
+      'DELETE',
+      '/api/style/rules/${Uri.encodeComponent(ruleId)}',
+    );
+    final style = data['style'];
+    if (style is Map) {
+      return StyleMirrorState.fromJson(
+        style.map((k, v) => MapEntry(k.toString(), v)),
+      );
+    }
+    return null;
+  }
+
+  Future<StyleMirrorState?> deleteStyleExemplar(String exId) async {
+    final data = await _requestJson(
+      'DELETE',
+      '/api/style/exemplars/${Uri.encodeComponent(exId)}',
+    );
+    final style = data['style'];
+    if (style is Map) {
+      return StyleMirrorState.fromJson(
+        style.map((k, v) => MapEntry(k.toString(), v)),
+      );
+    }
+    return null;
   }
 
   Future<Map<String, dynamic>> uploadAssistantMedia({

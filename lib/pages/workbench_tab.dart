@@ -19,10 +19,12 @@ class WorkbenchTab extends StatefulWidget {
     required this.sseState,
     required this.usage,
     required this.a2aUnreadCount,
+    this.predictions = const <String, SessionPrediction>{},
     required this.onRefresh,
     required this.onOpenSession,
     required this.onOpenA2A,
     required this.onOpenUsage,
+    this.onOpenStyleMirror,
     required this.onOpenWebFallback,
     required this.onOpenNewModal,
   });
@@ -34,10 +36,12 @@ class WorkbenchTab extends StatefulWidget {
   final SseConnectionState sseState;
   final UsageOverview? usage;
   final int a2aUnreadCount;
+  final Map<String, SessionPrediction> predictions;
   final Future<void> Function() onRefresh;
   final void Function(ManagedWorkItem item) onOpenSession;
   final VoidCallback onOpenA2A;
   final VoidCallback onOpenUsage;
+  final VoidCallback? onOpenStyleMirror;
   final VoidCallback onOpenWebFallback;
   final VoidCallback onOpenNewModal;
 
@@ -217,6 +221,14 @@ class _WorkbenchTabState extends State<WorkbenchTab> {
                       ],
                     ),
                   ),
+                  if (widget.onOpenStyleMirror != null) ...[
+                    _TopIconBtn(
+                      icon: Icons.psychology_alt_outlined,
+                      tooltip: '思维镜像',
+                      onTap: widget.onOpenStyleMirror!,
+                    ),
+                    const SizedBox(width: 6),
+                  ],
                   // ✉️ 站内信按钮（带红点）
                   _TopIconBtn(
                     icon: Icons.mail_outline_rounded,
@@ -459,6 +471,7 @@ class _WorkbenchTabState extends State<WorkbenchTab> {
                                   final it = filtered[idx];
                                   return _InboxRow(
                                     item: it,
+                                    prediction: widget.predictions[it.workId],
                                     busy: _busyIds.contains(it.workId),
                                     onTap: () => widget.onOpenSession(it),
                                     onWake: () => _wakeItem(it),
@@ -598,12 +611,14 @@ class _FilterChip extends StatelessWidget {
 class _InboxRow extends StatelessWidget {
   const _InboxRow({
     required this.item,
+    this.prediction,
     required this.busy,
     required this.onTap,
     required this.onWake,
   });
 
   final ManagedWorkItem item;
+  final SessionPrediction? prediction;
   final bool busy;
   final VoidCallback onTap;
   final VoidCallback onWake;
@@ -729,6 +744,38 @@ class _InboxRow extends StatelessWidget {
                                     : MobileTheme.textMuted,
                           ),
                         ),
+                        if (!item.isHibernated &&
+                            prediction?.isReplyReady == true) ...[
+                          const SizedBox(width: 5),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 5,
+                              vertical: 1,
+                            ),
+                            decoration: BoxDecoration(
+                              color: MobileTheme.indigoBg,
+                              borderRadius: BorderRadius.circular(5),
+                            ),
+                            child: Text(
+                              '🔮 猜',
+                              style: TextStyle(
+                                fontSize: 10,
+                                fontWeight: FontWeight.w700,
+                                color: MobileTheme.indigo,
+                              ),
+                            ),
+                          ),
+                        ] else if (!item.isHibernated &&
+                            prediction?.isParkReady == true) ...[
+                          const SizedBox(width: 5),
+                          Text(
+                            '💤',
+                            style: TextStyle(
+                              fontSize: 10.5,
+                              color: MobileTheme.textMuted,
+                            ),
+                          ),
+                        ],
                       ],
                     ),
                     const SizedBox(height: 4),
