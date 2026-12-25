@@ -152,12 +152,14 @@ class SwarmApiClient {
     return DashboardSnapshot.fromJson(data);
   }
 
-  Future<BrandInfo> fetchBrand() async {
+  /// 拉取节点 `/api/brand` 品牌与助理名称配置；失败时返回 `null`（不覆盖已有缓存）。
+  Future<BrandInfo?> fetchBrand() async {
     try {
       final data = await _requestJson('GET', '/api/brand');
+      if (data.isEmpty) return null;
       return BrandInfo.fromJson(data);
     } catch (_) {
-      return const BrandInfo();
+      return null;
     }
   }
 

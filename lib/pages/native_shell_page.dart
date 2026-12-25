@@ -122,6 +122,7 @@ class _NativeShellPageState extends State<NativeShellPage>
         _api.resetConnections();
         _sse.reconnectNow();
         _refreshSnapshot();
+        _loadBrand();
         _loadA2AUnread();
       }
     }
@@ -132,6 +133,7 @@ class _NativeShellPageState extends State<NativeShellPage>
     final otaUrl = await widget.storage.getOtaManifestUrl();
     final otaAuto = await widget.storage.getOtaAutoCheck();
     final appVer = await OtaUpdateService.getAppVersion();
+    final cachedBrand = await widget.storage.getCachedBrand(widget.node.id);
 
     if (mounted) {
       setState(() {
@@ -139,12 +141,15 @@ class _NativeShellPageState extends State<NativeShellPage>
         _otaManifestUrl = otaUrl;
         _otaAutoCheck = otaAuto;
         _appVersion = appVer;
+        if (cachedBrand != null) {
+          _brand = cachedBrand;
+        }
       });
     }
 
     await Future.wait<void>([
       _refreshSnapshot(),
-      _loadBrand(),
+      _loadBrand(retryOnceOnNull: true),
       _loadUsage(forceRefresh: false),
       _loadA2AUnread(),
       _loadRadar(),
@@ -170,9 +175,17 @@ class _NativeShellPageState extends State<NativeShellPage>
     }
   }
 
-  Future<void> _loadBrand() async {
-    final brand = await _api.fetchBrand();
-    if (mounted) setState(() => _brand = brand);
+  Future<void> _loadBrand({bool retryOnceOnNull = false}) async {
+    var brand = await _api.fetchBrand();
+    if (brand == null && retryOnceOnNull && mounted) {
+      await Future<void>.delayed(const Duration(seconds: 2));
+      if (!mounted) return;
+      brand = await _api.fetchBrand();
+    }
+    if (brand != null) {
+      await widget.storage.saveCachedBrand(widget.node.id, brand);
+      if (mounted) setState(() => _brand = brand!);
+    }
   }
 
   Future<void> _loadRadar() async {
@@ -552,6 +565,7 @@ class _NativeShellPageState extends State<NativeShellPage>
                 onRefresh: () async {
                   await Future.wait<void>([
                     _refreshSnapshot(),
+                    _loadBrand(),
                     _loadUsage(forceRefresh: false),
                     _loadA2AUnread(),
                     _loadPredictions(),
@@ -577,6 +591,8 @@ class _NativeShellPageState extends State<NativeShellPage>
                 a2aUnreadCount: _a2aUnreadCount,
                 onOpenA2A: _openA2AInbox,
                 onOpenWebFallback: _openWebFallback,
+                onOpenStyleMirror: _openStyleMirror,
+                onRefreshBrand: () => _loadBrand(),
               ),
               MoreTab(
                 node: widget.node,
@@ -610,6 +626,7 @@ class _NativeShellPageState extends State<NativeShellPage>
                   _api.resetConnections();
                   _sse.reconnectNow();
                   _refreshSnapshot();
+                  _loadBrand();
                   _loadA2AUnread();
                   _loadRadar();
                   _showSnack('已触发重新连接');
@@ -627,6 +644,7 @@ class _NativeShellPageState extends State<NativeShellPage>
             onSelectTab: (idx) {
               setState(() => _tabIndex = idx);
               if (idx == 1) _loadRadar();
+              if (idx == 2) _loadBrand();
             },
             onTapNew: _openNewOrAdoptModal,
           ),

@@ -665,5 +665,33 @@ void main() {
       expect(pred.options.first.confidencePct, 85);
       expect(pred.options.first.reason, '边界清晰无需再等');
     });
+
+    test('BrandInfo 完整解析网页 /api/brand 并带版本号缓存破坏与兜底', () {
+      final b = BrandInfo.fromJson(<String, dynamic>{
+        'name': '清禾',
+        'assistant_name': '清禾',
+        'short_tab': '清禾',
+        'rail_tag': '🌿 清禾',
+        'avatar_url': 'api/brand/assets/avatar-pack-1797820495583.jpg',
+        'portrait_url': 'api/brand/assets/portrait-1797820957277.png',
+        'version': 7,
+      });
+      expect(b.name, '清禾');
+      expect(b.assistantName, '清禾');
+      expect(b.shortTab, '清禾');
+      expect(
+        b.avatarUrlWithVersion,
+        'api/brand/assets/avatar-pack-1797820495583.jpg?v=7',
+      );
+
+      final roundTrip = BrandInfo.fromJson(b.toJson());
+      expect(roundTrip.assistantName, '清禾');
+      expect(roundTrip.shortTab, '清禾');
+      expect(roundTrip.version, 7);
+
+      final fallback = BrandInfo.fromJson(<String, dynamic>{'name': '清禾'});
+      expect(fallback.assistantName, '清禾');
+      expect(fallback.shortTab, '清禾');
+    });
   });
 }

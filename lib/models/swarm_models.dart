@@ -708,6 +708,7 @@ class AssistantState {
     this.lastError,
     this.streamingMessage,
     this.connected = false,
+    this.engine = 'auto',
     this.effectiveEngine = 'agy',
     this.usedTokens = 0,
     this.contextSize = 0,
@@ -719,6 +720,7 @@ class AssistantState {
   final String? lastError;
   final ChatMessage? streamingMessage;
   final bool connected;
+  final String engine;
   final String effectiveEngine;
   final int usedTokens;
   final int contextSize;
@@ -770,6 +772,9 @@ class AssistantState {
           ? ChatMessage.fromJson(_asStringMap(streamRaw))
           : null,
       connected: json['connected'] == true,
+      engine: (json['engine'] as String?)?.trim().isNotEmpty == true
+          ? (json['engine'] as String).trim()
+          : 'auto',
       effectiveEngine: (json['effective_engine'] as String?) ?? 'agy',
       usedTokens: (json['used_tokens'] as num?)?.toInt() ?? 0,
       contextSize: (json['context_size'] as num?)?.toInt() ?? 0,
@@ -782,24 +787,66 @@ class BrandInfo {
     this.name = 'Swarmunity',
     this.assistantName = 'Swarmunity 助理',
     this.shortTab = '助理',
+    this.railTag = '',
     this.avatarUrl = '',
+    this.portraitUrl = '',
+    this.version = 0,
   });
 
   final String name;
   final String assistantName;
   final String shortTab;
+  final String railTag;
   final String avatarUrl;
+  final String portraitUrl;
+  final int version;
+
+  /// 带版本号参数的头像路径，防止网页端更换头像后客户端仍命中旧图片缓存。
+  String get avatarUrlWithVersion {
+    final raw = avatarUrl.trim();
+    if (raw.isEmpty || version <= 0 || raw.startsWith('data:')) return raw;
+    final sep = raw.contains('?') ? '&' : '?';
+    return '$raw${sep}v=$version';
+  }
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'name': name,
+        'assistant_name': assistantName,
+        'short_tab': shortTab,
+        'rail_tag': railTag,
+        'avatar_url': avatarUrl,
+        'portrait_url': portraitUrl,
+        'version': version,
+      };
 
   factory BrandInfo.fromJson(Map<String, dynamic> json) {
-    final n = (json['name'] as String?)?.trim() ?? '';
-    final a = (json['assistant_name'] as String?)?.trim() ?? '';
-    final tab = (json['short_tab'] as String?)?.trim() ?? '';
-    final av = (json['avatar_url'] as String?)?.trim() ?? '';
+    final map = (json['brand'] is Map)
+        ? _asStringMap(json['brand'] as Map)
+        : json;
+    final n = (map['name'] as String?)?.trim() ?? '';
+    final a = (map['assistant_name'] as String?)?.trim() ?? '';
+    final tab = (map['short_tab'] as String?)?.trim() ?? '';
+    final rail = (map['rail_tag'] as String?)?.trim() ?? '';
+    final av = (map['avatar_url'] as String?)?.trim() ?? '';
+    final pt = (map['portrait_url'] as String?)?.trim() ?? '';
+    final ver = (map['version'] as num?)?.toInt() ?? 0;
+
+    final resolvedName = n.isNotEmpty ? n : 'Swarmunity';
+    final resolvedAssistant = a.isNotEmpty
+        ? a
+        : (n.isNotEmpty ? n : 'Swarmunity 助理');
+    final resolvedTab = tab.isNotEmpty
+        ? tab
+        : (resolvedAssistant.length <= 4 ? resolvedAssistant : '助理');
+
     return BrandInfo(
-      name: n.isNotEmpty ? n : 'Swarmunity',
-      assistantName: a.isNotEmpty ? a : 'Swarmunity 助理',
-      shortTab: tab.isNotEmpty ? tab : '助理',
+      name: resolvedName,
+      assistantName: resolvedAssistant,
+      shortTab: resolvedTab,
+      railTag: rail,
       avatarUrl: av,
+      portraitUrl: pt,
+      version: ver,
     );
   }
 }

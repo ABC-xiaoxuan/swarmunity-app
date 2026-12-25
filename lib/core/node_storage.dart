@@ -1,7 +1,10 @@
+import 'dart:convert';
+
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/node_config.dart';
+import '../models/swarm_models.dart';
 import 'mobile_theme.dart';
 
 /// 本地持久化节点配置（含中继密码加密存储）、主题模式、小票偏好与 OTA 更新配置。
@@ -21,6 +24,7 @@ class NodeStorage {
   static const String _receiptDarkKey = 'swarmunity_receipt_dark_mode';
   static const String _otaUrlKey = 'swarmunity_ota_manifest_url';
   static const String _otaAutoCheckKey = 'swarmunity_ota_auto_check';
+  static const String _brandCachePrefix = 'swarmunity_brand_cache_v1_';
 
   final FlutterSecureStorage _secureStorage;
 
@@ -119,5 +123,32 @@ class NodeStorage {
   Future<void> setOtaAutoCheck(bool enabled) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_otaAutoCheckKey, enabled);
+  }
+
+  Future<BrandInfo?> getCachedBrand(String nodeId) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString('$_brandCachePrefix$nodeId');
+      if (raw == null || raw.trim().isEmpty) return null;
+      final decoded = jsonDecode(raw);
+      if (decoded is Map) {
+        return BrandInfo.fromJson(
+          decoded.map((k, v) => MapEntry(k.toString(), v)),
+        );
+      }
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> saveCachedBrand(String nodeId, BrandInfo brand) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(
+        '$_brandCachePrefix$nodeId',
+        jsonEncode(brand.toJson()),
+      );
+    } catch (_) {}
   }
 }

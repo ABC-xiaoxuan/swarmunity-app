@@ -20,9 +20,8 @@ class BrandAvatar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     MobileTheme.watch(context);
-    final url = brand.avatarUrl.isNotEmpty
-        ? api.resolveUrl(brand.avatarUrl)
-        : '';
+    final rawAvatar = brand.avatarUrlWithVersion;
+    final url = rawAvatar.isNotEmpty ? api.resolveUrl(rawAvatar) : '';
 
     return Container(
       width: size,

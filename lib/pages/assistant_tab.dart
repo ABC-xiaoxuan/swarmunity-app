@@ -33,6 +33,8 @@ class AssistantTab extends StatefulWidget {
     required this.a2aUnreadCount,
     required this.onOpenA2A,
     required this.onOpenWebFallback,
+    this.onOpenStyleMirror,
+    this.onRefreshBrand,
   });
 
   final SwarmApiClient api;
@@ -40,6 +42,8 @@ class AssistantTab extends StatefulWidget {
   final int a2aUnreadCount;
   final VoidCallback onOpenA2A;
   final VoidCallback onOpenWebFallback;
+  final VoidCallback? onOpenStyleMirror;
+  final Future<void> Function()? onRefreshBrand;
 
   @override
   State<AssistantTab> createState() => _AssistantTabState();
@@ -87,6 +91,10 @@ class _AssistantTabState extends State<AssistantTab> {
       final prevLen = _state?.messages.length ?? 0;
       setState(() {
         _state = st;
+        if (st.engine.isNotEmpty &&
+            const {'auto', 'agy', 'codex', 'opencode'}.contains(st.engine)) {
+          _selectedEngine = st.engine;
+        }
         _loading = false;
         _error = null;
       });
@@ -182,7 +190,7 @@ class _AssistantTabState extends State<AssistantTab> {
                 Icons.camera_alt_outlined,
                 color: MobileTheme.amber,
               ),
-              title: const Text('拍照直接发给助理'),
+              title: Text('拍照直接发给${widget.brand.assistantName}'),
               onTap: () {
                 Navigator.of(ctx).pop();
                 _pickImage(ImageSource.camera);
@@ -323,7 +331,7 @@ class _AssistantTabState extends State<AssistantTab> {
     try {
       await widget.api.patchAssistantEngine(eng);
       await _loadState();
-      _showSnack('已切换助理引擎为 $eng');
+      _showSnack('已切换${widget.brand.assistantName}引擎为 $eng');
     } catch (e) {
       _showSnack('切换失败：$e', isError: true);
     }
@@ -333,7 +341,7 @@ class _AssistantTabState extends State<AssistantTab> {
     try {
       await widget.api.cancelAssistant();
       await _loadState();
-      _showSnack('已停止助理回复');
+      _showSnack('已停止${widget.brand.assistantName}回复');
     } catch (e) {
       _showSnack('停止失败：$e', isError: true);
     }
@@ -344,7 +352,7 @@ class _AssistantTabState extends State<AssistantTab> {
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: MobileTheme.bgCard,
-        title: const Text('清空助理对话'),
+        title: Text('清空与${widget.brand.assistantName}的对话'),
         content: Text('确定清空与「${widget.brand.assistantName}」的当前对话记录吗？'),
         actions: [
           TextButton(
@@ -366,7 +374,7 @@ class _AssistantTabState extends State<AssistantTab> {
     try {
       await widget.api.clearAssistant();
       await _loadState();
-      _showSnack('已清空助理对话');
+      _showSnack('已清空与${widget.brand.assistantName}的对话');
     } catch (e) {
       _showSnack('清空失败：$e', isError: true);
     }
@@ -418,37 +426,54 @@ class _AssistantTabState extends State<AssistantTab> {
               ),
               child: Row(
                 children: [
-                  BrandAvatar(brand: widget.brand, api: widget.api, size: 32),
-                  const SizedBox(width: 9),
                   Expanded(
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          widget.brand.assistantName,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 15,
-                            fontWeight: FontWeight.w700,
-                            color: MobileTheme.text,
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: () async {
+                        await widget.onRefreshBrand?.call();
+                        await _loadState();
+                      },
+                      child: Row(
+                        children: [
+                          BrandAvatar(
+                            brand: widget.brand,
+                            api: widget.api,
+                            size: 32,
                           ),
-                        ),
-                        Text(
-                          isRunning
-                              ? (st?.statusDetail.isNotEmpty == true
-                                  ? st!.statusDetail
-                                  : '正在思考与回复…')
-                              : engLabel,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 11.5,
-                            color: MobileTheme.textMuted,
+                          const SizedBox(width: 9),
+                          Expanded(
+                            child: Column(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  widget.brand.assistantName,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 15,
+                                    fontWeight: FontWeight.w700,
+                                    color: MobileTheme.text,
+                                  ),
+                                ),
+                                Text(
+                                  isRunning
+                                      ? (st?.statusDetail.isNotEmpty == true
+                                          ? st!.statusDetail
+                                          : '${widget.brand.name}正在思考…')
+                                      : engLabel,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 11.5,
+                                    color: MobileTheme.textMuted,
+                                  ),
+                                ),
+                              ],
+                            ),
                           ),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
                   ),
                   FilledButton(
@@ -567,6 +592,11 @@ class _AssistantTabState extends State<AssistantTab> {
                       quickPrompt: '现在哪些会话在等我回复？给我排个优先级',
                     ),
                   ),
+                  if (widget.onOpenStyleMirror != null)
+                    _QuickChip(
+                      label: '🧠 镜像',
+                      onTap: widget.onOpenStyleMirror!,
+                    ),
                   _QuickChip(
                     label: '🧹 清空',
                     onTap: _confirmClear,
@@ -619,11 +649,12 @@ class _AssistantTabState extends State<AssistantTab> {
                                     ),
                                     const SizedBox(height: 12),
                                     Text(
-                                      '向「${widget.brand.assistantName}」随时交代任务、发图或语音沟通',
+                                      '嗨，我是${widget.brand.assistantName}。平时可以随便找我聊天、发图或语音；想查或管后台的 agy / Codex / OpenCode 会话时，直接开口吩咐就行。',
                                       textAlign: TextAlign.center,
                                       style: TextStyle(
                                         color: MobileTheme.textMuted,
                                         fontSize: 13.5,
+                                        height: 1.5,
                                       ),
                                     ),
                                   ],
