@@ -578,20 +578,36 @@ class SwarmApiClient {
     required String cwd,
     String title = '',
     String project = '',
+    String? model,
+    String mode = 'auto',
+    String? reasoningEffort,
     String? prompt,
     bool autoApprove = true,
   }) async {
+    final cleanModel = model?.trim() ?? '';
+    final cleanEffort = reasoningEffort?.trim() ?? '';
+    final cleanPrompt = prompt?.trim() ?? '';
+    final cleanTitle = title.trim().isNotEmpty
+        ? title.trim()
+        : (cleanPrompt.isNotEmpty
+            ? cleanPrompt.split(RegExp(r'\r?\n')).first.trim()
+            : '');
+    final truncatedTitle =
+        cleanTitle.length > 24 ? cleanTitle.substring(0, 24) : cleanTitle;
     final data = await _requestJson(
       'POST',
       '/api/managed/new',
       body: <String, dynamic>{
         'engine': engine,
         'cwd': cwd,
-        'title': title,
+        'title': truncatedTitle,
         'project': project,
-        'mode': 'auto',
+        'model': cleanModel.isNotEmpty ? cleanModel : null,
+        'mode': mode.trim().isNotEmpty ? mode.trim() : 'auto',
+        'reasoning_effort':
+            engine == 'codex' && cleanEffort.isNotEmpty ? cleanEffort : null,
         'auto_approve': autoApprove,
-        if (prompt != null && prompt.trim().isNotEmpty) 'prompt': prompt.trim(),
+        if (cleanPrompt.isNotEmpty) 'prompt': cleanPrompt,
       },
       customTimeout: const Duration(seconds: 35),
     );

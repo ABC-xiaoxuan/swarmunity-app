@@ -838,7 +838,7 @@ class _InboxRow extends StatelessWidget {
   }
 }
 
-/// 供底部 5 栏 Dock「➕ 新建」调用的独立双栏弹窗（新建会话 / 扫描接管电脑已有会话）。
+/// 供底部 5 栏 Dock「➕ 新建」调用的 Apple 风格双栏弹窗（新建会话 / 扫描接管电脑已有会话）。
 Future<String?> showNewOrAdoptSessionSheet({
   required BuildContext context,
   required SwarmApiClient api,
@@ -847,9 +847,9 @@ Future<String?> showNewOrAdoptSessionSheet({
   return showModalBottomSheet<String>(
     context: context,
     isScrollControlled: true,
-    backgroundColor: MobileTheme.bgElev,
+    backgroundColor: MobileTheme.bg,
     shape: const RoundedRectangleBorder(
-      borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
     ),
     builder: (_) => _NewOrAdoptSheet(api: api, snapshot: snapshot),
   );
@@ -870,12 +870,18 @@ class _NewOrAdoptSheet extends StatefulWidget {
 
 class _NewOrAdoptSheetState extends State<_NewOrAdoptSheet> {
   int _modeTab = 0; // 0 = 新建, 1 = 接管
+  DashboardSnapshot? _snap;
   String _engine = 'agy';
+  String _selectedModel = '';
+  String _selectedMode = 'auto';
+  String _selectedEffort = 'medium';
+
   final _titleCtrl = TextEditingController();
   final _cwdCtrl = TextEditingController();
   final _promptCtrl = TextEditingController();
   bool _autoApprove = true;
   bool _submitting = false;
+  bool _loadingCatalog = false;
   List<String> _suggestedDirs = <String>[];
 
   bool _loadingDiscover = false;
@@ -885,19 +891,108 @@ class _NewOrAdoptSheetState extends State<_NewOrAdoptSheet> {
   @override
   void initState() {
     super.initState();
+    _snap = widget.snapshot;
+    _syncDefaultsForEngine(_engine, keepModelIfValid: false);
     _loadDirSuggestions();
+    if (_snap == null || _modelsFor(_engine).isEmpty) {
+      _refreshCatalog();
+    }
+  }
+
+  List<CatalogOption> _modelsFor(String engine) {
+    final raw = _snap?.modelsForEngine(engine) ?? const <CatalogOption>[];
+    final seen = <String>{};
+    final out = <CatalogOption>[];
+    for (final m in raw) {
+      if (m.id.isNotEmpty && seen.add(m.id)) out.add(m);
+    }
+    return out;
+  }
+
+  List<CatalogOption> _modesFor(String engine) {
+    final raw = _snap?.modesForEngine(engine) ?? const <CatalogOption>[];
+    if (raw.isNotEmpty) return raw;
+    return switch (engine) {
+      'codex' => const <CatalogOption>[
+          CatalogOption(id: 'auto', label: '全自动'),
+          CatalogOption(id: 'workspace-write', label: '工作区写入'),
+          CatalogOption(id: 'read-only', label: '只读模式'),
+        ],
+      'opencode' => const <CatalogOption>[
+          CatalogOption(id: 'build', label: 'Build'),
+          CatalogOption(id: 'plan', label: 'Plan'),
+        ],
+      'kiro' => const <CatalogOption>[
+          CatalogOption(id: 'vibe', label: 'Default'),
+          CatalogOption(id: 'spec', label: 'Spec'),
+          CatalogOption(id: 'plan', label: 'Plan'),
+          CatalogOption(id: 'autonomous', label: 'Autonomous'),
+        ],
+      _ => const <CatalogOption>[
+          CatalogOption(id: 'auto', label: 'Auto'),
+          CatalogOption(id: 'default', label: 'Default'),
+          CatalogOption(id: 'accept-edits', label: 'Accept edits'),
+          CatalogOption(id: 'plan', label: 'Plan'),
+        ],
+    };
+  }
+
+  void _syncDefaultsForEngine(String eng, {required bool keepModelIfValid}) {
+    final models = _modelsFor(eng);
+    if (!keepModelIfValid || !models.any((m) => m.id == _selectedModel)) {
+      _selectedModel = '';
+    }
+
+    final modes = _modesFor(eng);
+    final preferredMode = switch (eng) {
+      'opencode' => 'build',
+      'kiro' => 'vibe',
+      _ => 'auto',
+    };
+    if (modes.any((m) => m.id == preferredMode)) {
+      _selectedMode = preferredMode;
+    } else if (modes.isNotEmpty) {
+      _selectedMode = modes.first.id;
+    } else {
+      _selectedMode = preferredMode;
+    }
+
+    if (eng == 'codex') {
+      final activeModelObj = models
+          .where((m) => m.id == _selectedModel)
+          .firstOrNull ??
+          (models.isNotEmpty ? models.first : null);
+      final defEffort = activeModelObj?.defaultEffort ?? '';
+      _selectedEffort = defEffort.isNotEmpty ? defEffort : 'medium';
+    }
+  }
+
+  Future<void> _refreshCatalog() async {
+    if (_loadingCatalog) return;
+    setState(() => _loadingCatalog = true);
+    try {
+      final fresh = await widget.api.fetchSnapshot();
+      if (!mounted) return;
+      setState(() {
+        _snap = fresh;
+        _loadingCatalog = false;
+        _syncDefaultsForEngine(_engine, keepModelIfValid: true);
+      });
+    } catch (_) {
+      if (mounted) setState(() => _loadingCatalog = false);
+    }
   }
 
   Future<void> _loadDirSuggestions() async {
     final dirs = <String>{};
-    for (final it in widget.snapshot?.items ?? const <ManagedWorkItem>[]) {
+    for (final it in _snap?.items ?? const <ManagedWorkItem>[]) {
       if (it.cwd.isNotEmpty) dirs.add(it.cwd);
     }
     final remote = await widget.api.listRecentDirs();
     dirs.addAll(remote);
     if (!mounted) return;
     setState(() {
-      _suggestedDirs = dirs.take(8).toList();
+      _suggestedDirs = dirs.take(10).toList();
       if (_cwdCtrl.text.isEmpty && _suggestedDirs.isNotEmpty) {
         _cwdCtrl.text = _suggestedDirs.first;
       }
@@ -925,6 +1020,39 @@ class _NewOrAdoptSheetState extends State<_NewOrAdoptSheet> {
     }
   }
 
+  Future<void> _openModelPicker() async {
+    final models = _modelsFor(_engine);
+    if (models.isEmpty) {
+      await _refreshCatalog();
+    }
+    if (!mounted) return;
+    final latestModels = _modelsFor(_engine);
+    final picked = await showModalBottomSheet<String>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: MobileTheme.bg,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (_) => _ModelPickerSheet(
+        engineLabel: _engineName(_engine),
+        models: latestModels,
+        selectedId: _selectedModel,
+      ),
+    );
+    if (picked != null && mounted) {
+      setState(() {
+        _selectedModel = picked;
+        if (_engine == 'codex') {
+          final obj = latestModels.where((m) => m.id == picked).firstOrNull;
+          if (obj != null && obj.defaultEffort.isNotEmpty) {
+            _selectedEffort = obj.defaultEffort;
+          }
+        }
+      });
+    }
+  }
+
   Future<void> _create() async {
     if (_submitting) return;
     setState(() => _submitting = true);
@@ -933,6 +1061,9 @@ class _NewOrAdoptSheetState extends State<_NewOrAdoptSheet> {
         engine: _engine,
         cwd: _cwdCtrl.text.trim(),
         title: _titleCtrl.text.trim(),
+        model: _selectedModel.isNotEmpty ? _selectedModel : null,
+        mode: _selectedMode,
+        reasoningEffort: _engine == 'codex' ? _selectedEffort : null,
         prompt: _promptCtrl.text.trim(),
         autoApprove: _autoApprove,
       );
@@ -973,6 +1104,48 @@ class _NewOrAdoptSheetState extends State<_NewOrAdoptSheet> {
     }
   }
 
+  String _engineName(String eng) => switch (eng) {
+        'codex' => 'Codex',
+        'opencode' => 'OpenCode',
+        'kiro' => 'Kiro',
+        _ => 'agy',
+      };
+
+  bool _engineAlive(String eng) => switch (eng) {
+        'codex' => _snap?.codexAlive ?? false,
+        'opencode' => _snap?.opencodeAlive ?? false,
+        'kiro' => _snap?.kiroAlive ?? false,
+        _ => _snap?.acpAlive ?? false,
+      };
+
+  List<String> _codexEfforts() {
+    final models = _modelsFor('codex');
+    final active = models.where((m) => m.id == _selectedModel).firstOrNull ??
+        (models.isNotEmpty ? models.first : null);
+    if (active != null && active.efforts.isNotEmpty) {
+      return active.efforts;
+    }
+    return const <String>['low', 'medium', 'high', 'xhigh'];
+  }
+
+  String _shortModeLabel(CatalogOption m) {
+    final raw = m.label.trim();
+    // 去掉 Codex 模式括号内冗长英文后缀（如 "工作区写入 (Workspace)" -> "工作区写入"）
+    final idx = raw.indexOf(' (');
+    if (idx > 0 && raw.endsWith(')')) {
+      return raw.substring(0, idx).trim();
+    }
+    return raw;
+  }
+
+  String _effortLabel(String e) => switch (e.toLowerCase()) {
+        'low' => '低',
+        'medium' => '中',
+        'high' => '高',
+        'xhigh' => '极高',
+        _ => e,
+      };
+
   @override
   void dispose() {
     _titleCtrl.dispose();
@@ -986,26 +1159,964 @@ class _NewOrAdoptSheetState extends State<_NewOrAdoptSheet> {
     MobileTheme.watch(context);
     final bottomInset = MediaQuery.of(context).viewInsets.bottom;
     final engines = <String>['agy', 'codex', 'opencode'];
-    if (widget.snapshot?.kiroAvailable == true ||
-        widget.snapshot?.kiroAlive == true) {
+    if (_snap?.kiroAvailable == true || _snap?.kiroAlive == true) {
       engines.add('kiro');
     }
 
+    final models = _modelsFor(_engine);
+    final modes = _modesFor(_engine);
+    final selectedModelObj =
+        models.where((m) => m.id == _selectedModel).firstOrNull;
+    final selectedModelDisplay = selectedModelObj != null
+        ? selectedModelObj.label
+        : (_loadingCatalog
+            ? '正在拉取模型列表…'
+            : (models.isEmpty ? '引擎默认模型' : '默认（点击切换，共 ${models.length} 个）'));
+
     return Padding(
-      padding: EdgeInsets.fromLTRB(18, 16, 18, bottomInset + 20),
-      child: ConstrainedBox(
-        constraints: BoxConstraints(
-          maxHeight: MediaQuery.of(context).size.height * 0.82,
-        ),
-        child: SingleChildScrollView(
+      padding: EdgeInsets.only(bottom: bottomInset),
+      child: SafeArea(
+        top: false,
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.of(context).size.height * 0.88,
+          ),
           child: Column(
             mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Row(
+              // 顶部拖拽条 + 标题栏
+              const SizedBox(height: 8),
+              Container(
+                width: 36,
+                height: 4,
+                decoration: BoxDecoration(
+                  color: MobileTheme.textMuted.withValues(alpha: 0.35),
+                  borderRadius: BorderRadius.circular(999),
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(18, 10, 10, 8),
+                child: Row(
+                  children: [
+                    Text(
+                      _modeTab == 0 ? '新建会话' : '接管电脑已有会话',
+                      style: TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: -0.3,
+                        color: MobileTheme.text,
+                      ),
+                    ),
+                    const Spacer(),
+                    IconButton(
+                      visualDensity: VisualDensity.compact,
+                      onPressed: () => Navigator.of(context).pop(),
+                      icon: Container(
+                        width: 28,
+                        height: 28,
+                        decoration: BoxDecoration(
+                          color: MobileTheme.bgSubtle,
+                          shape: BoxShape.circle,
+                        ),
+                        child: Icon(
+                          Icons.close_rounded,
+                          size: 16,
+                          color: MobileTheme.textMuted,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+
+              // Apple 风格胶囊分段切换器
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                child: Container(
+                  padding: const EdgeInsets.all(3),
+                  decoration: BoxDecoration(
+                    color: MobileTheme.bgSubtle,
+                    borderRadius: BorderRadius.circular(11),
+                  ),
+                  child: Row(
+                    children: [
+                      _SheetSegment(
+                        label: '新建会话',
+                        selected: _modeTab == 0,
+                        onTap: () => setState(() => _modeTab = 0),
+                      ),
+                      _SheetSegment(
+                        label: '接管已有会话',
+                        selected: _modeTab == 1,
+                        onTap: () {
+                          setState(() => _modeTab = 1);
+                          if (_discovered.isEmpty && !_loadingDiscover) {
+                            _loadDiscovered();
+                          }
+                        },
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+
+              // 中部可滚动内容区
+              Flexible(
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
+                  child: _modeTab == 0
+                      ? _buildCreateForm(
+                          engines: engines,
+                          models: models,
+                          modes: modes,
+                          selectedModelDisplay: selectedModelDisplay,
+                        )
+                      : _buildAdoptList(),
+                ),
+              ),
+
+              // 底部固定主操作栏（仅新建页）
+              if (_modeTab == 0)
+                Container(
+                  padding: const EdgeInsets.fromLTRB(16, 10, 16, 14),
+                  decoration: BoxDecoration(
+                    color: MobileTheme.bgElev,
+                    border: Border(top: BorderSide(color: MobileTheme.border)),
+                  ),
+                  child: SizedBox(
+                    width: double.infinity,
+                    height: 46,
+                    child: FilledButton(
+                      onPressed: _submitting ? null : _create,
+                      style: FilledButton.styleFrom(
+                        backgroundColor: MobileTheme.accent,
+                        foregroundColor: MobileTheme.onAccent,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(13),
+                        ),
+                      ),
+                      child: _submitting
+                          ? SizedBox(
+                              width: 18,
+                              height: 18,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2.2,
+                                color: MobileTheme.onAccent,
+                              ),
+                            )
+                          : const Text(
+                              '创建并进入会话',
+                              style: TextStyle(
+                                fontSize: 15,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildCreateForm({
+    required List<String> engines,
+    required List<CatalogOption> models,
+    required List<CatalogOption> modes,
+    required String selectedModelDisplay,
+  }) {
+    final efforts = _engine == 'codex' ? _codexEfforts() : const <String>[];
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        // 1. 选择引擎（一行等宽卡片）
+        _FormSectionLabel(title: '选择引擎'),
+        Row(
+          children: engines.map((eng) {
+            final selected = _engine == eng;
+            final alive = _engineAlive(eng);
+            return Expanded(
+              child: Padding(
+                padding: EdgeInsets.only(
+                  right: eng == engines.last ? 0 : 7,
+                ),
+                child: GestureDetector(
+                  onTap: () {
+                    if (_engine == eng) return;
+                    setState(() {
+                      _engine = eng;
+                      _syncDefaultsForEngine(eng, keepModelIfValid: false);
+                    });
+                  },
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 160),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 10,
+                    ),
+                    decoration: BoxDecoration(
+                      color: selected ? MobileTheme.accentBg : MobileTheme.bgCard,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(
+                        color: selected
+                            ? MobileTheme.accent
+                            : MobileTheme.border,
+                        width: selected ? 1.6 : 0.9,
+                      ),
+                    ),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Container(
+                              width: 6,
+                              height: 6,
+                              decoration: BoxDecoration(
+                                color: alive
+                                    ? MobileTheme.jade
+                                    : MobileTheme.textMuted
+                                        .withValues(alpha: 0.45),
+                                shape: BoxShape.circle,
+                              ),
+                            ),
+                            const SizedBox(width: 4),
+                            Flexible(
+                              child: Text(
+                                _engineName(eng),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  fontWeight: selected
+                                      ? FontWeight.w700
+                                      : FontWeight.w600,
+                                  color: selected
+                                      ? MobileTheme.accent
+                                      : MobileTheme.text,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            );
+          }).toList(),
+        ),
+        const SizedBox(height: 16),
+
+        // 2. 模型与模式分组卡片
+        _FormSectionLabel(
+          title: '模型与模式',
+          trailing: _loadingCatalog
+              ? SizedBox(
+                  width: 12,
+                  height: 12,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 1.8,
+                    color: MobileTheme.accent,
+                  ),
+                )
+              : GestureDetector(
+                  onTap: _refreshCatalog,
+                  child: Text(
+                    '刷新列表',
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w500,
+                      color: MobileTheme.accent,
+                    ),
+                  ),
+                ),
+        ),
+        _FormGroupCard(
+          children: [
+            // 模型选择行（点击弹出可搜索列表，兼容 49 个 OpenCode 模型）
+            InkWell(
+              onTap: _openModelPicker,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 12,
+                ),
+                child: Row(
+                  children: [
+                    Text(
+                      '模型',
+                      style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
+                        color: MobileTheme.text,
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Text(
+                        selectedModelDisplay,
+                        textAlign: TextAlign.right,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: _selectedModel.isNotEmpty
+                              ? FontWeight.w600
+                              : FontWeight.w400,
+                          color: _selectedModel.isNotEmpty
+                              ? MobileTheme.accent
+                              : MobileTheme.textMuted,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 4),
+                    Icon(
+                      Icons.unfold_more_rounded,
+                      size: 18,
+                      color: MobileTheme.textMuted,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            Divider(height: 0.6, thickness: 0.6, indent: 14, color: MobileTheme.border),
+
+            // 运行模式芯片行
+            Padding(
+              padding: const EdgeInsets.fromLTRB(14, 10, 14, 11),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    _modeTab == 0 ? '新建对话' : '接管电脑已有会话',
+                    '运行模式',
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                      color: MobileTheme.text,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 7,
+                    runSpacing: 7,
+                    children: modes.map((m) {
+                      final active = _selectedMode == m.id;
+                      return GestureDetector(
+                        onTap: () => setState(() => _selectedMode = m.id),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 11,
+                            vertical: 6,
+                          ),
+                          decoration: BoxDecoration(
+                            color: active
+                                ? MobileTheme.accent
+                                : MobileTheme.bgSubtle,
+                            borderRadius: BorderRadius.circular(9),
+                          ),
+                          child: Text(
+                            _shortModeLabel(m),
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: active
+                                  ? FontWeight.w700
+                                  : FontWeight.w500,
+                              color: active
+                                  ? MobileTheme.onAccent
+                                  : MobileTheme.textSoft,
+                            ),
+                          ),
+                        ),
+                      );
+                    }).toList(),
+                  ),
+                ],
+              ),
+            ),
+
+            // Codex 推理力度行
+            if (_engine == 'codex' && efforts.isNotEmpty) ...[
+              Divider(
+                height: 0.6,
+                thickness: 0.6,
+                indent: 14,
+                color: MobileTheme.border,
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(14, 10, 14, 11),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '推理力度',
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                        color: MobileTheme.text,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Row(
+                      children: efforts.map((ef) {
+                        final active = _selectedEffort == ef;
+                        return Expanded(
+                          child: Padding(
+                            padding: EdgeInsets.only(
+                              right: ef == efforts.last ? 0 : 6,
+                            ),
+                            child: GestureDetector(
+                              onTap: () =>
+                                  setState(() => _selectedEffort = ef),
+                              child: Container(
+                                alignment: Alignment.center,
+                                padding: const EdgeInsets.symmetric(
+                                  vertical: 6.5,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: active
+                                      ? MobileTheme.accent
+                                      : MobileTheme.bgSubtle,
+                                  borderRadius: BorderRadius.circular(9),
+                                ),
+                                child: Text(
+                                  _effortLabel(ef),
+                                  style: TextStyle(
+                                    fontSize: 12.5,
+                                    fontWeight: active
+                                        ? FontWeight.w700
+                                        : FontWeight.w500,
+                                    color: active
+                                        ? MobileTheme.onAccent
+                                        : MobileTheme.textSoft,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        );
+                      }).toList(),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ],
+        ),
+        const SizedBox(height: 16),
+
+        // 3. 工作目录与对话信息分组卡片
+        _FormSectionLabel(title: '目录与指令'),
+        _FormGroupCard(
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(14, 10, 14, 8),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  TextField(
+                    controller: _cwdCtrl,
+                    style: TextStyle(fontSize: 14, color: MobileTheme.text),
+                    decoration: InputDecoration(
+                      isDense: true,
+                      border: InputBorder.none,
+                      prefixIcon: Padding(
+                        padding: const EdgeInsets.only(right: 8),
+                        child: Icon(
+                          Icons.folder_outlined,
+                          size: 18,
+                          color: MobileTheme.accent,
+                        ),
+                      ),
+                      prefixIconConstraints: const BoxConstraints(
+                        minWidth: 26,
+                        minHeight: 24,
+                      ),
+                      hintText: '工作目录（留空使用办公机默认目录）',
+                      hintStyle: TextStyle(
+                        fontSize: 13.5,
+                        color: MobileTheme.textMuted,
+                      ),
+                    ),
+                  ),
+                  if (_suggestedDirs.isNotEmpty) ...[
+                    const SizedBox(height: 6),
+                    SizedBox(
+                      height: 30,
+                      child: ListView.separated(
+                        scrollDirection: Axis.horizontal,
+                        itemCount: _suggestedDirs.length,
+                        separatorBuilder: (_, _) => const SizedBox(width: 6),
+                        itemBuilder: (_, i) {
+                          final d = _suggestedDirs[i];
+                          final short = d
+                                  .split('/')
+                                  .where((s) => s.isNotEmpty)
+                                  .lastOrNull ??
+                              d;
+                          final active = _cwdCtrl.text.trim() == d;
+                          return GestureDetector(
+                            onTap: () => setState(() => _cwdCtrl.text = d),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 5,
+                              ),
+                              decoration: BoxDecoration(
+                                color: active
+                                    ? MobileTheme.accentBg
+                                    : MobileTheme.bgSubtle,
+                                borderRadius: BorderRadius.circular(8),
+                                border: active
+                                    ? Border.all(
+                                        color: MobileTheme.accentBorder,
+                                      )
+                                    : null,
+                              ),
+                              alignment: Alignment.center,
+                              child: Text(
+                                short,
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  fontWeight: active
+                                      ? FontWeight.w600
+                                      : FontWeight.w500,
+                                  color: active
+                                      ? MobileTheme.accent
+                                      : MobileTheme.textSoft,
+                                ),
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            Divider(height: 0.6, thickness: 0.6, indent: 14, color: MobileTheme.border),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+              child: TextField(
+                controller: _titleCtrl,
+                style: TextStyle(fontSize: 14, color: MobileTheme.text),
+                decoration: InputDecoration(
+                  isDense: true,
+                  border: InputBorder.none,
+                  hintText: '会话标题（可选，留空按首条指令生成）',
+                  hintStyle: TextStyle(
+                    fontSize: 13.5,
+                    color: MobileTheme.textMuted,
+                  ),
+                ),
+              ),
+            ),
+            Divider(height: 0.6, thickness: 0.6, indent: 14, color: MobileTheme.border),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(14, 8, 14, 10),
+              child: TextField(
+                controller: _promptCtrl,
+                maxLines: 3,
+                minLines: 2,
+                style: TextStyle(fontSize: 14, color: MobileTheme.text),
+                decoration: InputDecoration(
+                  isDense: true,
+                  border: InputBorder.none,
+                  hintText: '首条指令（可选，直接交代要让 Agent 做什么…）',
+                  hintStyle: TextStyle(
+                    fontSize: 13.5,
+                    color: MobileTheme.textMuted,
+                  ),
+                ),
+              ),
+            ),
+            Divider(height: 0.6, thickness: 0.6, indent: 14, color: MobileTheme.border),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      '自动放行工具权限',
+                      style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w500,
+                        color: MobileTheme.text,
+                      ),
+                    ),
+                  ),
+                  GestureDetector(
+                    onTap: () => setState(() => _autoApprove = !_autoApprove),
+                    child: AnimatedContainer(
+                      duration: const Duration(milliseconds: 180),
+                      width: 44,
+                      height: 26,
+                      padding: const EdgeInsets.all(2.2),
+                      decoration: BoxDecoration(
+                        color: _autoApprove
+                            ? MobileTheme.jade
+                            : (MobileTheme.isDark
+                                ? Colors.white.withValues(alpha: 0.2)
+                                : const Color(0xFFE5E5EA)),
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                      child: AnimatedAlign(
+                        duration: const Duration(milliseconds: 180),
+                        alignment: _autoApprove
+                            ? Alignment.centerRight
+                            : Alignment.centerLeft,
+                        child: Container(
+                          width: 21.6,
+                          height: 21.6,
+                          decoration: const BoxDecoration(
+                            color: Colors.white,
+                            shape: BoxShape.circle,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _buildAdoptList() {
+    if (_loadingDiscover) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 42),
+        child: Center(
+          child: CircularProgressIndicator(color: MobileTheme.accent),
+        ),
+      );
+    }
+    if (_discoverError != null) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 28),
+        child: Column(
+          children: [
+            Text(
+              _discoverError!,
+              textAlign: TextAlign.center,
+              style: TextStyle(color: MobileTheme.coral, fontSize: 13),
+            ),
+            const SizedBox(height: 12),
+            OutlinedButton(
+              onPressed: _loadDiscovered,
+              child: const Text('重试扫描'),
+            ),
+          ],
+        ),
+      );
+    }
+    if (_discovered.isEmpty) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 36),
+        child: Column(
+          children: [
+            Icon(
+              Icons.radar_rounded,
+              size: 32,
+              color: MobileTheme.textMuted.withValues(alpha: 0.5),
+            ),
+            const SizedBox(height: 10),
+            Text(
+              '未发现可接管的未托管会话',
+              style: TextStyle(color: MobileTheme.textMuted, fontSize: 13.5),
+            ),
+            const SizedBox(height: 12),
+            TextButton.icon(
+              onPressed: _loadDiscovered,
+              icon: const Icon(Icons.refresh_rounded, size: 16),
+              label: const Text('重新扫描'),
+            ),
+          ],
+        ),
+      );
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsets.only(bottom: 8),
+          child: Row(
+            children: [
+              Text(
+                '发现 ${_discovered.length} 个未托管会话',
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: MobileTheme.textMuted,
+                ),
+              ),
+              const Spacer(),
+              GestureDetector(
+                onTap: _loadDiscovered,
+                child: Text(
+                  '刷新',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: MobileTheme.accent,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        ..._discovered.take(25).map((s) {
+          return Container(
+            margin: const EdgeInsets.only(bottom: 8),
+            padding: const EdgeInsets.fromLTRB(13, 10, 10, 10),
+            decoration: BoxDecoration(
+              color: MobileTheme.bgCard,
+              borderRadius: BorderRadius.circular(13),
+              border: Border.all(color: MobileTheme.border, width: 0.8),
+            ),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        '${s.engineLabel} · ${s.project}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 11,
+                          color: MobileTheme.accent,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      const SizedBox(height: 2.5),
+                      Text(
+                        s.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
+                          color: MobileTheme.text,
+                        ),
+                      ),
+                      if (s.preview.isNotEmpty)
+                        Text(
+                          s.preview,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: MobileTheme.textMuted,
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 8),
+                FilledButton(
+                  onPressed: _submitting ? null : () => _adopt(s),
+                  style: FilledButton.styleFrom(
+                    backgroundColor: MobileTheme.accent,
+                    foregroundColor: MobileTheme.onAccent,
+                    visualDensity: VisualDensity.compact,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(9),
+                    ),
+                  ),
+                  child: const Text('接管'),
+                ),
+              ],
+            ),
+          );
+        }),
+      ],
+    );
+  }
+}
+
+class _SheetSegment extends StatelessWidget {
+  const _SheetSegment({
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Expanded(
+      child: GestureDetector(
+        onTap: onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 160),
+          alignment: Alignment.center,
+          padding: const EdgeInsets.symmetric(vertical: 7.5),
+          decoration: BoxDecoration(
+            color: selected ? MobileTheme.bgCard : Colors.transparent,
+            borderRadius: BorderRadius.circular(8.5),
+            boxShadow: selected && !MobileTheme.isDark
+                ? [
+                    BoxShadow(
+                      color: Colors.black.withValues(alpha: 0.06),
+                      blurRadius: 4,
+                      offset: const Offset(0, 1),
+                    ),
+                  ]
+                : null,
+          ),
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: 13.5,
+              fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+              color: selected ? MobileTheme.text : MobileTheme.textMuted,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _FormSectionLabel extends StatelessWidget {
+  const _FormSectionLabel({
+    required this.title,
+    this.trailing,
+  });
+
+  final String title;
+  final Widget? trailing;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(6, 0, 4, 6),
+      child: Row(
+        children: [
+          Text(
+            title,
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+              color: MobileTheme.textMuted,
+            ),
+          ),
+          const Spacer(),
+          ?trailing,
+        ],
+      ),
+    );
+  }
+}
+
+class _FormGroupCard extends StatelessWidget {
+  const _FormGroupCard({required this.children});
+
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      decoration: BoxDecoration(
+        color: MobileTheme.bgCard,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+          color: MobileTheme.isDark
+              ? MobileTheme.border
+              : MobileTheme.border.withValues(alpha: 0.65),
+          width: 0.8,
+        ),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Material(
+        type: MaterialType.transparency,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: children,
+        ),
+      ),
+    );
+  }
+}
+
+/// 可搜索的模型选择底栏（轻松适配 3 个到 50+ 个 OpenCode 模型）。
+class _ModelPickerSheet extends StatefulWidget {
+  const _ModelPickerSheet({
+    required this.engineLabel,
+    required this.models,
+    required this.selectedId,
+  });
+
+  final String engineLabel;
+  final List<CatalogOption> models;
+  final String selectedId;
+
+  @override
+  State<_ModelPickerSheet> createState() => _ModelPickerSheetState();
+}
+
+class _ModelPickerSheetState extends State<_ModelPickerSheet> {
+  final _searchCtrl = TextEditingController();
+  String _query = '';
+
+  @override
+  void dispose() {
+    _searchCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    MobileTheme.watch(context);
+    final q = _query.trim().toLowerCase();
+    final filtered = q.isEmpty
+        ? widget.models
+        : widget.models
+            .where(
+              (m) =>
+                  m.label.toLowerCase().contains(q) ||
+                  m.id.toLowerCase().contains(q),
+            )
+            .toList();
+
+    return SafeArea(
+      top: false,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.of(context).size.height * 0.72,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const SizedBox(height: 8),
+            Container(
+              width: 36,
+              height: 4,
+              decoration: BoxDecoration(
+                color: MobileTheme.textMuted.withValues(alpha: 0.35),
+                borderRadius: BorderRadius.circular(999),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 12, 10, 8),
+              child: Row(
+                children: [
+                  Text(
+                    '选择 ${widget.engineLabel} 模型',
                     style: TextStyle(
                       fontSize: 16.5,
                       fontWeight: FontWeight.w700,
@@ -1014,214 +2125,158 @@ class _NewOrAdoptSheetState extends State<_NewOrAdoptSheet> {
                   ),
                   const Spacer(),
                   IconButton(
+                    visualDensity: VisualDensity.compact,
                     onPressed: () => Navigator.of(context).pop(),
-                    icon: const Icon(Icons.close_rounded),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 8),
-              SegmentedButton<int>(
-                segments: const [
-                  ButtonSegment<int>(
-                    value: 0,
-                    label: Text('新建对话'),
-                    icon: Icon(Icons.add_circle_outline, size: 17),
-                  ),
-                  ButtonSegment<int>(
-                    value: 1,
-                    label: Text('接管已有会话'),
-                    icon: Icon(Icons.radar_rounded, size: 17),
-                  ),
-                ],
-                selected: <int>{_modeTab},
-                onSelectionChanged: (sel) {
-                  final next = sel.first;
-                  setState(() => _modeTab = next);
-                  if (next == 1 && _discovered.isEmpty && !_loadingDiscover) {
-                    _loadDiscovered();
-                  }
-                },
-              ),
-              const SizedBox(height: 12),
-              if (_modeTab == 0) ...[
-                Wrap(
-                  spacing: 8,
-                  children: engines.map((eng) {
-                    return ChoiceChip(
-                      label: Text(eng == 'agy'
-                          ? 'agy'
-                          : eng == 'codex'
-                              ? 'Codex'
-                              : eng == 'opencode'
-                                  ? 'OpenCode'
-                                  : 'Kiro'),
-                      selected: _engine == eng,
-                      onSelected: (_) => setState(() => _engine = eng),
-                    );
-                  }).toList(),
-                ),
-                const SizedBox(height: 12),
-                TextField(
-                  controller: _cwdCtrl,
-                  decoration: const InputDecoration(
-                    labelText: '工作目录（办公机路径）',
-                    hintText: '留空使用默认目录',
-                  ),
-                ),
-                if (_suggestedDirs.isNotEmpty) ...[
-                  const SizedBox(height: 8),
-                  Wrap(
-                    spacing: 6,
-                    runSpacing: 6,
-                    children: _suggestedDirs.map((d) {
-                      final short =
-                          d.split('/').where((s) => s.isNotEmpty).lastOrNull ??
-                              d;
-                      return ActionChip(
-                        label: Text(short, style: const TextStyle(fontSize: 11.5)),
-                        onPressed: () => setState(() => _cwdCtrl.text = d),
-                      );
-                    }).toList(),
-                  ),
-                ],
-                const SizedBox(height: 12),
-                TextField(
-                  controller: _titleCtrl,
-                  decoration: const InputDecoration(
-                    labelText: '标题（可选）',
-                  ),
-                ),
-                const SizedBox(height: 12),
-                TextField(
-                  controller: _promptCtrl,
-                  maxLines: 3,
-                  decoration: const InputDecoration(
-                    labelText: '首条指令（可选）',
-                    hintText: '交代要让 Agent 开始做什么…',
-                  ),
-                ),
-                const SizedBox(height: 6),
-                SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('自动放行工具权限', style: TextStyle(fontSize: 13.5)),
-                  value: _autoApprove,
-                  activeThumbColor: MobileTheme.onAccent,
-                  activeTrackColor: MobileTheme.amber,
-                  onChanged: (v) => setState(() => _autoApprove = v),
-                ),
-                const SizedBox(height: 10),
-                FilledButton(
-                  onPressed: _submitting ? null : _create,
-                  style: FilledButton.styleFrom(
-                    backgroundColor: MobileTheme.amber,
-                    foregroundColor: MobileTheme.onAccent,
-                    padding: const EdgeInsets.symmetric(vertical: 13),
-                  ),
-                  child: Text(
-                    _submitting ? '创建中…' : '创建并进入会话',
-                    style: const TextStyle(fontWeight: FontWeight.w700),
-                  ),
-                ),
-              ] else if (_loadingDiscover)
-                Padding(
-                  padding: EdgeInsets.symmetric(vertical: 36),
-                  child: Center(
-                    child: CircularProgressIndicator(color: MobileTheme.amber),
-                  ),
-                )
-              else if (_discoverError != null)
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 24),
-                  child: Column(
-                    children: [
-                      Text(
-                        _discoverError!,
-                        style: TextStyle(color: MobileTheme.coral),
-                      ),
-                      const SizedBox(height: 10),
-                      OutlinedButton(
-                        onPressed: _loadDiscovered,
-                        child: const Text('重试扫描'),
-                      ),
-                    ],
-                  ),
-                )
-              else if (_discovered.isEmpty)
-                Padding(
-                  padding: EdgeInsets.symmetric(vertical: 28),
-                  child: Center(
-                    child: Text(
-                      '未发现可接管的未托管会话',
-                      style: TextStyle(color: MobileTheme.textMuted),
+                    icon: Icon(
+                      Icons.close_rounded,
+                      size: 20,
+                      color: MobileTheme.textMuted,
                     ),
                   ),
-                )
-              else
-                ..._discovered.take(25).map((s) {
-                  return Container(
-                    margin: const EdgeInsets.only(bottom: 8),
-                    padding: const EdgeInsets.fromLTRB(12, 10, 8, 10),
-                    decoration: BoxDecoration(
-                      color: MobileTheme.bgCard,
+                ],
+              ),
+            ),
+            if (widget.models.length > 6)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+                child: TextField(
+                  controller: _searchCtrl,
+                  onChanged: (v) => setState(() => _query = v),
+                  style: TextStyle(fontSize: 14, color: MobileTheme.text),
+                  decoration: InputDecoration(
+                    isDense: true,
+                    filled: true,
+                    fillColor: MobileTheme.bgCard,
+                    prefixIcon: Icon(
+                      Icons.search_rounded,
+                      size: 18,
+                      color: MobileTheme.textMuted,
+                    ),
+                    hintText: '搜索模型名称或 ID（共 ${widget.models.length} 个）',
+                    hintStyle: TextStyle(
+                      fontSize: 13,
+                      color: MobileTheme.textMuted,
+                    ),
+                    border: OutlineInputBorder(
                       borderRadius: BorderRadius.circular(11),
-                      border: Border.all(color: MobileTheme.border),
+                      borderSide: BorderSide(color: MobileTheme.border),
                     ),
-                    child: Row(
-                      children: [
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                '${s.engineLabel} · ${s.project}',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontSize: 11,
-                                  color: MobileTheme.amber,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                              const SizedBox(height: 3),
-                              Text(
-                                s.title,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontSize: 13.5,
-                                  fontWeight: FontWeight.w600,
-                                  color: MobileTheme.text,
-                                ),
-                              ),
-                              if (s.preview.isNotEmpty)
-                                Text(
-                                  s.preview,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    color: MobileTheme.textMuted,
-                                  ),
-                                ),
-                            ],
-                          ),
+                    enabledBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(11),
+                      borderSide: BorderSide(color: MobileTheme.border),
+                    ),
+                  ),
+                ),
+              ),
+            Flexible(
+              child: ListView(
+                shrinkWrap: true,
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+                children: [
+                  _FormGroupCard(
+                    children: [
+                      _ModelPickerRow(
+                        title: '使用引擎默认模型',
+                        subtitle: '由后端按默认策略选择',
+                        selected: widget.selectedId.isEmpty,
+                        onTap: () => Navigator.of(context).pop(''),
+                      ),
+                      for (final m in filtered) ...[
+                        Divider(
+                          height: 0.6,
+                          thickness: 0.6,
+                          indent: 14,
+                          color: MobileTheme.border,
                         ),
-                        const SizedBox(width: 8),
-                        FilledButton(
-                          onPressed: _submitting ? null : () => _adopt(s),
-                          style: FilledButton.styleFrom(
-                            backgroundColor: MobileTheme.amber,
-                            foregroundColor: MobileTheme.onAccent,
-                            visualDensity: VisualDensity.compact,
-                          ),
-                          child: const Text('接管'),
+                        _ModelPickerRow(
+                          title: m.label,
+                          subtitle: m.id != m.label ? m.id : null,
+                          selected: widget.selectedId == m.id,
+                          onTap: () => Navigator.of(context).pop(m.id),
                         ),
                       ],
+                    ],
+                  ),
+                  if (filtered.isEmpty && q.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 18),
+                      child: Center(
+                        child: Text(
+                          '没有匹配「$q」的模型',
+                          style: TextStyle(
+                            fontSize: 13,
+                            color: MobileTheme.textMuted,
+                          ),
+                        ),
+                      ),
                     ),
-                  );
-                }),
-            ],
-          ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _ModelPickerRow extends StatelessWidget {
+  const _ModelPickerRow({
+    required this.title,
+    this.subtitle,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String title;
+  final String? subtitle;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+        child: Row(
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 14.5,
+                      fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                      color: selected ? MobileTheme.accent : MobileTheme.text,
+                    ),
+                  ),
+                  if (subtitle != null && subtitle!.isNotEmpty) ...[
+                    const SizedBox(height: 1.5),
+                    Text(
+                      subtitle!,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        color: MobileTheme.textMuted,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            if (selected)
+              Icon(
+                Icons.check_rounded,
+                size: 19,
+                color: MobileTheme.accent,
+              ),
+          ],
         ),
       ),
     );

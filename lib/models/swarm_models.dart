@@ -2,10 +2,14 @@ class CatalogOption {
   const CatalogOption({
     required this.id,
     required this.label,
+    this.efforts = const <String>[],
+    this.defaultEffort = '',
   });
 
   final String id;
   final String label;
+  final List<String> efforts;
+  final String defaultEffort;
 
   factory CatalogOption.fromJson(Map<String, dynamic> json) {
     final id = (json['id'] as String?)?.trim() ??
@@ -16,7 +20,21 @@ class CatalogOption {
     final label = (json['name'] as String?)?.trim() ??
         (json['label'] as String?)?.trim() ??
         id;
-    return CatalogOption(id: id, label: label.isNotEmpty ? label : id);
+    final rawEfforts = json['efforts'];
+    final efforts = <String>[];
+    if (rawEfforts is List) {
+      for (final e in rawEfforts) {
+        final s = e?.toString().trim() ?? '';
+        if (s.isNotEmpty) efforts.add(s);
+      }
+    }
+    final defEffort = (json['default_effort'] as String?)?.trim() ?? '';
+    return CatalogOption(
+      id: id,
+      label: label.isNotEmpty ? label : id,
+      efforts: efforts,
+      defaultEffort: defEffort,
+    );
   }
 }
 
