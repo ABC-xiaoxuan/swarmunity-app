@@ -27,6 +27,9 @@ class MainActivity : FlutterActivity() {
     }
 
     private var notificationChannel: MethodChannel? = null
+    private var audioChannel: MethodChannel? = null
+    private var downloadChannel: MethodChannel? = null
+    private var otaChannel: MethodChannel? = null
     private var pendingWorkId: String? = null
     private var audioRecorder: NativeAudioRecorder? = null
 
@@ -59,8 +62,9 @@ class MainActivity : FlutterActivity() {
         SwarmunityNotificationHelper.ensureChannels(this)
 
         audioRecorder = NativeAudioRecorder(applicationContext)
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, AUDIO_CHANNEL)
-            .setMethodCallHandler { call, result ->
+        val aCh = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, AUDIO_CHANNEL)
+        audioChannel = aCh
+        aCh.setMethodCallHandler { call, result ->
                 when (call.method) {
                     "startRecording" -> {
                         try {
@@ -85,8 +89,9 @@ class MainActivity : FlutterActivity() {
                 }
             }
 
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, DOWNLOAD_CHANNEL)
-            .setMethodCallHandler { call, result ->
+        val dCh = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, DOWNLOAD_CHANNEL)
+        downloadChannel = dCh
+        dCh.setMethodCallHandler { call, result ->
                 if (call.method == "saveToDownloads") {
                     val fileName = call.argument<String>("fileName") ?: "swarmunity_download"
                     val mimeType = call.argument<String>("mimeType") ?: "application/octet-stream"
@@ -186,8 +191,9 @@ class MainActivity : FlutterActivity() {
                 }
             }
 
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, OTA_CHANNEL)
-            .setMethodCallHandler { call, result ->
+        val oCh = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, OTA_CHANNEL)
+        otaChannel = oCh
+        oCh.setMethodCallHandler { call, result ->
                 when (call.method) {
                     "getAppVersion" -> {
                         try {
@@ -300,6 +306,14 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        notificationChannel?.setMethodCallHandler(null)
+        notificationChannel = null
+        audioChannel?.setMethodCallHandler(null)
+        audioChannel = null
+        downloadChannel?.setMethodCallHandler(null)
+        downloadChannel = null
+        otaChannel?.setMethodCallHandler(null)
+        otaChannel = null
         audioRecorder?.cancel()
         audioRecorder = null
         super.onDestroy()

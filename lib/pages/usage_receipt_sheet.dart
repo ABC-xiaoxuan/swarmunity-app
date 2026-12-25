@@ -197,7 +197,13 @@ class _UsageReceiptSheetBodyState extends State<_UsageReceiptSheetBody> {
         throw StateError('小票尚未完成绘制，请稍后重试');
       }
       final image = await boundary.toImage(pixelRatio: 3.0);
-      final byteData = await image.toByteData(format: ui.ImageByteFormat.png);
+      final ui.Image imgRef = image;
+      final ByteData? byteData;
+      try {
+        byteData = await imgRef.toByteData(format: ui.ImageByteFormat.png);
+      } finally {
+        imgRef.dispose();
+      }
       if (byteData == null) {
         throw StateError('生成图片字节失败');
       }

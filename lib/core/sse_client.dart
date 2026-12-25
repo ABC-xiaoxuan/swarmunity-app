@@ -117,6 +117,7 @@ class SwarmSseClient {
         _emitState(SseConnectionState.connected);
 
         final dataBuf = StringBuffer();
+        const maxFrameChars = 4 * 1024 * 1024;
         await for (final line in response
             .transform(utf8.decoder)
             .transform(const LineSplitter())) {
@@ -128,6 +129,11 @@ class SwarmSseClient {
             }
           } else if (line.startsWith('data:')) {
             final content = line.substring(5).trimLeft();
+            if (dataBuf.length + content.length > maxFrameChars) {
+              // 防止异常超长无换行流撑爆内存
+              dataBuf.clear();
+              continue;
+            }
             if (dataBuf.isNotEmpty) {
               dataBuf.write('\n');
             }

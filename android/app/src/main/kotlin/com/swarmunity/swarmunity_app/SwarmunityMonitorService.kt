@@ -157,8 +157,17 @@ class SwarmunityMonitorService : Service() {
         } catch (_: Exception) {
         }
         activeConnection = null
-        workerThread?.interrupt()
+        val prev = workerThread
         workerThread = null
+        if (prev != null) {
+            prev.interrupt()
+            if (prev !== Thread.currentThread()) {
+                try {
+                    prev.join(600)
+                } catch (_: InterruptedException) {
+                }
+            }
+        }
     }
 
     private fun stopMonitoring() {
@@ -223,6 +232,7 @@ class SwarmunityMonitorService : Service() {
 
                 BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { reader ->
                     val dataBuilder = StringBuilder()
+                    val maxFrameChars = 4 * 1024 * 1024
                     while (running.get()) {
                         val line = reader.readLine() ?: break
                         if (line.isEmpty()) {
@@ -233,6 +243,10 @@ class SwarmunityMonitorService : Service() {
                             }
                         } else if (line.startsWith("data:")) {
                             val content = line.substring(5).trimStart()
+                            if (dataBuilder.length + content.length > maxFrameChars) {
+                                dataBuilder.setLength(0)
+                                continue
+                            }
                             if (dataBuilder.isNotEmpty()) {
                                 dataBuilder.append('\n')
                             }

@@ -176,11 +176,13 @@ class FileViewerPage extends StatefulWidget {
     required this.api,
     required this.targetPath,
     this.titleHint,
+    this.baseDir,
   });
 
   final SwarmApiClient api;
   final String targetPath;
   final String? titleHint;
+  final String? baseDir;
 
   /// 判断一个 Markdown 链接是否应由 App 内文件查看器接管（而非跳转外部浏览器）。
   static bool shouldOpenInApp(String rawHref, SwarmApiClient api) {
@@ -243,9 +245,29 @@ class FileViewerPage extends StatefulWidget {
     return const FileLineRange();
   }
 
+  /// 将相对路径基于当前会话工作区 `baseDir` 规整为完整绝对路径，解决相对路径文件链接 404 问题。
+  static String resolveTargetWithBaseDir(String rawHref, String? baseDir) {
+    final s = rawHref.trim();
+    if (s.isEmpty) return s;
+    final lower = s.toLowerCase();
+    if (lower.startsWith('file:') ||
+        lower.startsWith('http://') ||
+        lower.startsWith('https://') ||
+        s.startsWith('/') ||
+        RegExp(r'^[A-Za-z]:[/\\]').hasMatch(s)) {
+      return s;
+    }
+    final dir = baseDir?.trim() ?? '';
+    if (dir.isEmpty) return s;
+    final cleanDir = dir.replaceFirst(RegExp(r'[/\\]+$'), '');
+    final cleanRel = s.replaceFirst(RegExp(r'^\.[/\\]+'), '');
+    final sep = cleanDir.contains('\\') && !cleanDir.contains('/') ? '\\' : '/';
+    return '$cleanDir$sep$cleanRel';
+  }
+
   /// 将链接规整为传给 `/api/media/inspect?path=` 的路径（去掉行号锚点，保留 file:// 或解出查询参数）。
-  static String normalizeInspectPath(String rawHref) {
-    var s = rawHref.trim();
+  static String normalizeInspectPath(String rawHref, {String? baseDir}) {
+    var s = resolveTargetWithBaseDir(rawHref, baseDir);
     // 如果是 /api/media/raw?path=... 或完整节点 URL，解出内部 path 参数
     final uri = Uri.tryParse(s);
     if (uri != null &&
@@ -351,14 +373,22 @@ class _FileViewerPageState extends State<FileViewerPage> {
     }
 
     try {
-      final inspectPath =
-          FileViewerPage.normalizeInspectPath(_currentRawTarget);
+      final inspectPath = FileViewerPage.normalizeInspectPath(
+        _currentRawTarget,
+        baseDir: widget.baseDir,
+      );
       final raw = await widget.api.inspectMedia(inspectPath);
       final info = MediaInspectInfo.fromJson(raw);
 
       String? text;
       if (info.kind == 'text') {
         text = await widget.api.fetchMediaText(info.path);
+      } else if (info.kind == 'html' ||
+          info.kind == 'pdf' ||
+          info.kind == 'video' ||
+          info.kind == 'svg') {
+        // 中继模式下同步最新登录 Cookie 到 WebView，确保内嵌页面的 CSS/JS/视频分段不 401
+        await widget.api.syncCookiesToWebView();
       }
 
       if (!mounted) return;
@@ -931,6 +961,7 @@ class _FileViewerPageState extends State<FileViewerPage> {
                     child: Image.network(
                       thumbUrl,
                       headers: widget.api.imageAuthHeaders,
+                      cacheWidth: 180,
                       fit: BoxFit.cover,
                     ),
                   ),

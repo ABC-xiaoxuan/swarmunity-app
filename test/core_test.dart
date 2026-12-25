@@ -572,6 +572,20 @@ void main() {
         ),
         '/tmp/a.md',
       );
+      expect(
+        FileViewerPage.normalizeInspectPath(
+          './lib/main.dart#L10-L20',
+          baseDir: '/Volumes/hiksemi512/swarmunity-app/',
+        ),
+        '/Volumes/hiksemi512/swarmunity-app/lib/main.dart',
+      );
+      expect(
+        FileViewerPage.resolveTargetWithBaseDir(
+          'src\\app.py',
+          'C:\\work\\demo\\',
+        ),
+        'C:\\work\\demo\\src\\app.py',
+      );
     });
 
     test('StyleMirrorState 与升级后的 SessionPrediction 完整解析', () {

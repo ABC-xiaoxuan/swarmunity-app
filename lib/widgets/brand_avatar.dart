@@ -38,6 +38,7 @@ class BrandAvatar extends StatelessWidget {
               url,
               headers: api.imageAuthHeaders,
               fit: BoxFit.cover,
+              cacheWidth: (size * 3).round(),
               errorBuilder: (_, _, _) => _fallback(),
             )
           : _fallback(),

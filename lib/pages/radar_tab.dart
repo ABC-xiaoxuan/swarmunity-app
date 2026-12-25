@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../core/mobile_theme.dart';
@@ -27,6 +29,48 @@ class RadarTab extends StatefulWidget {
 class _RadarTabState extends State<RadarTab> {
   String _filter = 'pending'; // pending | scheduled | dismissed
   bool _busy = false;
+  Timer? _scanPollTimer;
+  bool _pollingInFlight = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _syncScanPolling();
+  }
+
+  @override
+  void didUpdateWidget(covariant RadarTab oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _syncScanPolling();
+  }
+
+  @override
+  void dispose() {
+    _scanPollTimer?.cancel();
+    _scanPollTimer = null;
+    super.dispose();
+  }
+
+  void _syncScanPolling() {
+    final scanning = widget.radar?.scanning == true;
+    if (scanning) {
+      _scanPollTimer ??= Timer.periodic(
+        const Duration(milliseconds: 2500),
+        (_) async {
+          if (_pollingInFlight || !mounted) return;
+          _pollingInFlight = true;
+          try {
+            await widget.onRefresh();
+          } finally {
+            _pollingInFlight = false;
+          }
+        },
+      );
+    } else {
+      _scanPollTimer?.cancel();
+      _scanPollTimer = null;
+    }
+  }
 
   Future<void> _triggerScan() async {
     if (_busy) return;

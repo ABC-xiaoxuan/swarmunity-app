@@ -47,7 +47,8 @@ class NativeShellPage extends StatefulWidget {
   State<NativeShellPage> createState() => _NativeShellPageState();
 }
 
-class _NativeShellPageState extends State<NativeShellPage> {
+class _NativeShellPageState extends State<NativeShellPage>
+    with WidgetsBindingObserver {
   late final SwarmApiClient _api;
   late final SwarmSseClient _sse;
   StreamSubscription<DashboardSnapshot>? _snapSub;
@@ -77,10 +78,12 @@ class _NativeShellPageState extends State<NativeShellPage> {
   final Set<String> _seenAlertIds = <String>{};
   String? _activeDetailWorkId;
   DateTime? _lastBackPressAt;
+  DateTime? _lastSnapshotAt;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _api = SwarmApiClient(
       node: widget.node,
       authService: widget.authService,
@@ -100,11 +103,28 @@ class _NativeShellPageState extends State<NativeShellPage> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _snapSub?.cancel();
     _stateSub?.cancel();
     _notifTapSub?.cancel();
     _sse.dispose();
+    _api.dispose();
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && mounted) {
+      final stale = _lastSnapshotAt == null ||
+          DateTime.now().difference(_lastSnapshotAt!) >
+              const Duration(seconds: 15);
+      if (stale) {
+        _api.resetConnections();
+        _sse.reconnectNow();
+        _refreshSnapshot();
+        _loadA2AUnread();
+      }
+    }
   }
 
   Future<void> _bootstrap() async {
@@ -143,7 +163,8 @@ class _NativeShellPageState extends State<NativeShellPage> {
       });
     }
 
-    // 静默检查自有服务器 OTA 更新
+    // 静默检查自有服务器 OTA 更新，同时清理残留旧版本缓存包
+    unawaited(OtaUpdateService.cleanupCachedApks());
     if (otaUrl.isNotEmpty && otaAuto) {
       unawaited(_checkOtaUpdate(silent: true));
     }
@@ -317,6 +338,7 @@ class _NativeShellPageState extends State<NativeShellPage> {
 
   void _handleSnapshot(DashboardSnapshot snap) {
     if (!mounted) return;
+    _lastSnapshotAt = DateTime.now();
     final prevRunningIds = (_snapshot?.items ?? const <ManagedWorkItem>[])
         .where((i) => i.isRunning)
         .map((i) => i.workId)
@@ -343,6 +365,11 @@ class _NativeShellPageState extends State<NativeShellPage> {
     for (final al in snap.recentAlerts) {
       if (al.id.isEmpty || _seenAlertIds.contains(al.id)) continue;
       _seenAlertIds.add(al.id);
+      if (_seenAlertIds.length > 300) {
+        final removeCount = _seenAlertIds.length - 200;
+        final toDrop = _seenAlertIds.take(removeCount).toList();
+        _seenAlertIds.removeAll(toDrop);
+      }
 
       final parsedAt = DateTime.tryParse(al.at);
       if (parsedAt != null &&
@@ -580,6 +607,7 @@ class _NativeShellPageState extends State<NativeShellPage> {
                 onOpenWebFallback: _openWebFallback,
                 onSwitchNode: () => Navigator.of(context).pop(),
                 onReconnect: () {
+                  _api.resetConnections();
                   _sse.reconnectNow();
                   _refreshSnapshot();
                   _loadA2AUnread();

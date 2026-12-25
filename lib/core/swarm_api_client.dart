@@ -38,6 +38,51 @@ class SwarmApiClient {
 
   final Map<String, String> _cookies = <String, String>{};
   Completer<bool>? _reloginInFlight;
+  HttpClient? _httpClient;
+  bool _disposed = false;
+
+  HttpClient _getClient() {
+    if (_disposed) {
+      return HttpClient()
+        ..connectionTimeout = timeout
+        ..idleTimeout = const Duration(seconds: 25)
+        ..maxConnectionsPerHost = 6;
+    }
+    return _httpClient ??= HttpClient()
+      ..connectionTimeout = timeout
+      ..idleTimeout = const Duration(seconds: 30)
+      ..maxConnectionsPerHost = 6;
+  }
+
+  /// 网络切换（Wi-Fi ↔ 5G）或手动重连时重置底层 TCP 连接池。
+  void resetConnections() {
+    _httpClient?.close(force: true);
+    _httpClient = null;
+  }
+
+  /// 退出节点时统一关闭复用连接池，防止底层 Socket 泄漏。
+  void dispose() {
+    _disposed = true;
+    _httpClient?.close(force: true);
+    _httpClient = null;
+  }
+
+  /// 将当前内存中的中继 Cookie 同步到内置 WebView CookieManager，保证内嵌 HTML/PDF/视频子资源不 401。
+  Future<void> syncCookiesToWebView() async {
+    if (_cookies.isEmpty) return;
+    final list = _cookies.entries
+        .map(
+          (e) => ParsedCookie(
+            name: e.key,
+            value: e.value,
+            path: node.cookiePathPrefix,
+          ),
+        )
+        .toList();
+    try {
+      await authService.injectCookies(node, list);
+    } catch (_) {}
+  }
 
   String get baseUrl => node.normalizedBaseUrl;
 
@@ -196,7 +241,7 @@ class SwarmApiClient {
     bool allowRetryAuth = true,
   }) async {
     final uri = Uri.parse(mediaRawUrl(path));
-    final client = HttpClient()..connectionTimeout = timeout;
+    final client = _getClient();
     try {
       final req = await client.getUrl(uri).timeout(timeout);
       if (cookieHeader.isNotEmpty) {
@@ -204,7 +249,7 @@ class SwarmApiClient {
       }
       final res = await req.close().timeout(const Duration(seconds: 25));
       if (res.statusCode == 401 && allowRetryAuth && node.isRelay) {
-        client.close(force: true);
+        await res.drain<void>().catchError((_) {});
         final ok = await reloginRelay();
         if (ok) {
           return await fetchMediaText(
@@ -243,9 +288,8 @@ class SwarmApiClient {
     } on TimeoutException {
       throw const SwarmApiException('读取文件超时，请重试');
     } on SocketException catch (e) {
+      resetConnections();
       throw SwarmApiException('无法连接到节点（${e.message}）');
-    } finally {
-      client.close(force: true);
     }
   }
 
@@ -926,7 +970,7 @@ class SwarmApiClient {
   }) async {
     final uri = Uri.parse(resolveUrl(path));
     final effTimeout = customTimeout ?? timeout;
-    final client = HttpClient()..connectionTimeout = effTimeout;
+    final client = _getClient();
     try {
       final request = await client.openUrl(method, uri).timeout(effTimeout);
       request.headers.set(HttpHeaders.acceptHeader, 'application/json');
@@ -957,7 +1001,6 @@ class SwarmApiClient {
       }
 
       if (response.statusCode == 401 && allowRetryAuth && node.isRelay) {
-        client.close(force: true);
         final refreshed = await reloginRelay();
         if (refreshed) {
           return await _requestJson(
@@ -1000,9 +1043,8 @@ class SwarmApiClient {
     } on TimeoutException {
       throw const SwarmApiException('请求超时，请检查网络连接');
     } on SocketException catch (e) {
+      resetConnections();
       throw SwarmApiException('无法连接到节点（${e.message}）');
-    } finally {
-      client.close(force: true);
     }
   }
 
@@ -1014,7 +1056,7 @@ class SwarmApiClient {
   }) async {
     final uri = Uri.parse(resolveUrl(path));
     const uploadTimeout = Duration(seconds: 45);
-    final client = HttpClient()..connectionTimeout = uploadTimeout;
+    final client = _getClient();
     try {
       final request = await client.postUrl(uri).timeout(uploadTimeout);
       request.headers.set(HttpHeaders.acceptHeader, 'application/json');
@@ -1032,7 +1074,6 @@ class SwarmApiClient {
           await response.transform(utf8.decoder).join().timeout(uploadTimeout);
 
       if (response.statusCode == 401 && allowRetryAuth && node.isRelay) {
-        client.close(force: true);
         final refreshed = await reloginRelay();
         if (refreshed) {
           return await _requestRawUpload(
@@ -1068,9 +1109,8 @@ class SwarmApiClient {
     } on TimeoutException {
       throw const SwarmApiException('上传超时，请稍后重试');
     } on SocketException catch (e) {
+      resetConnections();
       throw SwarmApiException('上传中断（${e.message}）');
-    } finally {
-      client.close(force: true);
     }
   }
 }

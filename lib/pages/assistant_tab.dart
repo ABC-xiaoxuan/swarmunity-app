@@ -58,6 +58,7 @@ class _AssistantTabState extends State<AssistantTab> {
   bool _transcribingVoice = false;
   String? _error;
   Timer? _pollTimer;
+  bool _fetchingState = false;
   final List<_PendingAssistantImage> _pendingImages = <_PendingAssistantImage>[];
 
   @override
@@ -78,6 +79,8 @@ class _AssistantTabState extends State<AssistantTab> {
   }
 
   Future<void> _loadState({bool scrollToBottom = false}) async {
+    if (_fetchingState) return;
+    _fetchingState = true;
     try {
       final st = await widget.api.fetchAssistantState();
       if (!mounted) return;
@@ -97,6 +100,8 @@ class _AssistantTabState extends State<AssistantTab> {
         _loading = false;
         _error = '$e';
       });
+    } finally {
+      _fetchingState = false;
     }
   }
 
@@ -723,6 +728,7 @@ class _AssistantTabState extends State<AssistantTab> {
                                   img.bytes,
                                   width: 52,
                                   height: 52,
+                                  cacheWidth: 162,
                                   fit: BoxFit.cover,
                                 ),
                               ),

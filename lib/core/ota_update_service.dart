@@ -105,8 +105,8 @@ class OtaUpdateService {
       MethodChannel('com.swarmunity.swarmunity_app/ota');
 
   static const AppVersionInfo fallbackVersion = AppVersionInfo(
-    versionName: '1.2.2',
-    versionCode: 9,
+    versionName: '1.2.3',
+    versionCode: 10,
   );
 
   static const String sampleManifestJson = '''{
@@ -209,6 +209,28 @@ class OtaUpdateService {
     }
   }
 
+  /// 清理缓存目录中残留的旧版本 APK 与未完成分片，防止多次 OTA 占用手机存储。
+  static Future<void> cleanupCachedApks({String? keepFileName}) async {
+    try {
+      final cacheDirPath =
+          await _channel.invokeMethod<String>('getOtaCacheDir') ?? '';
+      if (cacheDirPath.isEmpty) return;
+      final dir = Directory(cacheDirPath);
+      if (!await dir.exists()) return;
+      await for (final entity in dir.list()) {
+        if (entity is File) {
+          final name = entity.uri.pathSegments.lastOrNull ?? '';
+          if (keepFileName != null && name == keepFileName) continue;
+          if (name.endsWith('.apk') || name.endsWith('.part')) {
+            try {
+              await entity.delete();
+            } catch (_) {}
+          }
+        }
+      }
+    } catch (_) {}
+  }
+
   /// 流式下载安装包到应用缓存目录，并可选校验 SHA-256。
   static Future<String> downloadAndVerifyApk(
     OtaReleaseInfo release, {
@@ -225,7 +247,11 @@ class OtaUpdateService {
       throw StateError('无法获取本地更新缓存目录');
     }
     final safeVer = release.version.replaceAll(RegExp(r'[^0-9A-Za-z._-]'), '_');
-    final targetPath = '$cacheDirPath/swarmunity-$safeVer-b${release.build}.apk';
+    final targetFileName = 'swarmunity-$safeVer-b${release.build}.apk';
+    final targetPath = '$cacheDirPath/$targetFileName';
+
+    // 先清理旧版本残留安装包释放存储空间
+    await cleanupCachedApks(keepFileName: targetFileName);
     final tmpFile = File('$targetPath.part');
     if (await tmpFile.exists()) {
       await tmpFile.delete();

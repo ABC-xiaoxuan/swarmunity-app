@@ -18,11 +18,13 @@ class ChatMessageBubble extends StatelessWidget {
     required this.message,
     required this.api,
     this.assistantLabel = 'Agent',
+    this.baseDir,
   });
 
   final ChatMessage message;
   final SwarmApiClient api;
   final String assistantLabel;
+  final String? baseDir;
 
   @override
   Widget build(BuildContext context) {
@@ -45,8 +47,9 @@ class ChatMessageBubble extends StatelessWidget {
     final nonImageFiles =
         message.files.where((f) => !f.isImage && f.name.isNotEmpty).toList();
 
-    return Align(
-      alignment: isUser ? Alignment.centerRight : Alignment.centerLeft,
+    return RepaintBoundary(
+      child: Align(
+        alignment: isUser ? Alignment.centerRight : Alignment.centerLeft,
       child: Container(
         constraints: BoxConstraints(
           maxWidth: MediaQuery.of(context).size.width * (isUser ? 0.86 : 0.94),
@@ -167,6 +170,7 @@ class ChatMessageBubble extends StatelessWidget {
                         headers: api.imageAuthHeaders,
                         width: 112,
                         height: 112,
+                        cacheWidth: 336,
                         fit: BoxFit.cover,
                         errorBuilder: (_, _, _) => Container(
                           width: 112,
@@ -253,6 +257,7 @@ class ChatMessageBubble extends StatelessWidget {
                             api: api,
                             targetPath: cleaned,
                             titleHint: text,
+                            baseDir: baseDir,
                           ),
                         ),
                       );
@@ -280,6 +285,7 @@ class ChatMessageBubble extends StatelessWidget {
             ],
           ],
         ),
+      ),
       ),
     );
   }

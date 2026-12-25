@@ -8,6 +8,9 @@ import 'pages/node_list_page.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  // 控制全局图片解码内存缓存上限（80 张 / 64 MB），防止长会话高频看图导致 OOM
+  PaintingBinding.instance.imageCache.maximumSize = 80;
+  PaintingBinding.instance.imageCache.maximumSizeBytes = 64 * 1024 * 1024;
   NotificationService.initialize();
   final storage = NodeStorage();
   await MobileTheme.loadSaved(storage);

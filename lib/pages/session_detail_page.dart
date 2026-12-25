@@ -88,9 +88,6 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
     _wasRunning = _item?.isRunning ?? false;
 
     _scrollCtrl.addListener(_onScrollChanged);
-    _inputCtrl.addListener(() {
-      if (mounted) setState(() {});
-    });
     _snapSub = widget.snapshotStream.listen(_onSnapshotUpdate);
     _fetchMessages(limit: 80, scrollToBottom: true);
     _loadPrediction();
@@ -959,6 +956,7 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
                           message: msg,
                           api: widget.api,
                           assistantLabel: item?.engineLabel ?? 'Agent',
+                          baseDir: item?.cwd,
                         );
                       },
                     ),
@@ -1067,9 +1065,6 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
     required List<CatalogOption> models,
     required List<CatalogOption> modes,
   }) {
-    final hasInput =
-        _inputCtrl.text.trim().isNotEmpty || _pendingImages.isNotEmpty;
-
     return Container(
       padding: const EdgeInsets.fromLTRB(8, 6, 8, 8),
       decoration: BoxDecoration(
@@ -1168,102 +1163,117 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
               ),
             ),
 
-          // 1:1 复刻 m-idea-strip（+ 存草稿 + 草稿胶囊）
-          if (draftIdeas.isNotEmpty || _inputCtrl.text.trim().isNotEmpty)
-            SizedBox(
-              height: 32,
-              child: ListView(
-                scrollDirection: Axis.horizontal,
-                padding: const EdgeInsets.only(bottom: 5),
-                children: [
-                  if (_inputCtrl.text.trim().isNotEmpty)
-                    Padding(
-                      padding: const EdgeInsets.only(right: 6),
-                      child: InkWell(
-                        onTap: _saveCurrentAsDraft,
-                        borderRadius: BorderRadius.circular(999),
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 9),
-                          decoration: BoxDecoration(
-                            color: MobileTheme.amberBg,
-                            borderRadius: BorderRadius.circular(999),
-                            border: Border.all(color: MobileTheme.amberBorder),
-                          ),
-                          alignment: Alignment.center,
-                          child: Text(
-                            '+ 存草稿',
-                            style: TextStyle(
-                              fontSize: 11.5,
-                              fontWeight: FontWeight.w600,
-                              color: MobileTheme.amber,
+          // 1:1 复刻 m-idea-strip（仅监听输入框局部刷新，打字不重绘消息列表）
+          ValueListenableBuilder<TextEditingValue>(
+            valueListenable: _inputCtrl,
+            builder: (ctx, val, _) {
+              final hasText = val.text.trim().isNotEmpty;
+              if (draftIdeas.isEmpty && !hasText) {
+                return const SizedBox.shrink();
+              }
+              return SizedBox(
+                height: 32,
+                child: ListView(
+                  scrollDirection: Axis.horizontal,
+                  padding: const EdgeInsets.only(bottom: 5),
+                  children: [
+                    if (hasText)
+                      Padding(
+                        padding: const EdgeInsets.only(right: 6),
+                        child: InkWell(
+                          onTap: _saveCurrentAsDraft,
+                          borderRadius: BorderRadius.circular(999),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 9),
+                            decoration: BoxDecoration(
+                              color: MobileTheme.amberBg,
+                              borderRadius: BorderRadius.circular(999),
+                              border:
+                                  Border.all(color: MobileTheme.amberBorder),
+                            ),
+                            alignment: Alignment.center,
+                            child: Text(
+                              '+ 存草稿',
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w600,
+                                color: MobileTheme.amber,
+                              ),
                             ),
                           ),
                         ),
                       ),
-                    ),
-                  ...draftIdeas.map((idea) {
-                    return Padding(
-                      padding: const EdgeInsets.only(right: 6),
-                      child: Container(
-                        padding: const EdgeInsets.only(left: 8, right: 4),
-                        decoration: BoxDecoration(
-                          color: MobileTheme.bgCard,
-                          borderRadius: BorderRadius.circular(999),
-                          border: Border.all(color: MobileTheme.border),
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            InkWell(
-                              onTap: () {
-                                _inputCtrl.text = idea.text;
-                                widget.api
-                                    .deleteSessionIdea(widget.workId, idea.id)
-                                    .catchError((_) {});
-                              },
-                              child: Text(
-                                '💡 ${idea.text.length > 18 ? '${idea.text.substring(0, 18)}…' : idea.text}',
-                                style: TextStyle(
-                                  fontSize: 11.5,
-                                  color: MobileTheme.textSoft,
+                    ...draftIdeas.map((idea) {
+                      return Padding(
+                        padding: const EdgeInsets.only(right: 6),
+                        child: Container(
+                          padding: const EdgeInsets.only(left: 8, right: 4),
+                          decoration: BoxDecoration(
+                            color: MobileTheme.bgCard,
+                            borderRadius: BorderRadius.circular(999),
+                            border: Border.all(color: MobileTheme.border),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              InkWell(
+                                onTap: () {
+                                  _inputCtrl.text = idea.text;
+                                  widget.api
+                                      .deleteSessionIdea(widget.workId, idea.id)
+                                      .catchError((_) {});
+                                },
+                                child: Text(
+                                  '💡 ${idea.text.length > 18 ? '${idea.text.substring(0, 18)}…' : idea.text}',
+                                  style: TextStyle(
+                                    fontSize: 11.5,
+                                    color: MobileTheme.textSoft,
+                                  ),
                                 ),
                               ),
-                            ),
-                            if (isRunning)
+                              if (isRunning)
+                                InkWell(
+                                  onTap: () => widget.api
+                                      .patchSessionIdeaStatus(
+                                        widget.workId,
+                                        idea.id,
+                                        status: 'ready',
+                                      )
+                                      .catchError((_) {}),
+                                  child: const Padding(
+                                    padding:
+                                        EdgeInsets.symmetric(horizontal: 4),
+                                    child: Text(
+                                      '⏳',
+                                      style: TextStyle(fontSize: 11),
+                                    ),
+                                  ),
+                                ),
                               InkWell(
                                 onTap: () => widget.api
-                                    .patchSessionIdeaStatus(
-                                      widget.workId,
-                                      idea.id,
-                                      status: 'ready',
-                                    )
+                                    .deleteSessionIdea(widget.workId, idea.id)
                                     .catchError((_) {}),
-                                child: const Padding(
-                                  padding: EdgeInsets.symmetric(horizontal: 4),
-                                  child: Text('⏳', style: TextStyle(fontSize: 11)),
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 3,
+                                  ),
+                                  child: Icon(
+                                    Icons.close_rounded,
+                                    size: 13,
+                                    color: MobileTheme.textMuted,
+                                  ),
                                 ),
                               ),
-                            InkWell(
-                              onTap: () => widget.api
-                                  .deleteSessionIdea(widget.workId, idea.id)
-                                  .catchError((_) {}),
-                              child: Padding(
-                                padding: EdgeInsets.symmetric(horizontal: 3),
-                                child: Icon(
-                                  Icons.close_rounded,
-                                  size: 13,
-                                  color: MobileTheme.textMuted,
-                                ),
-                              ),
-                            ),
-                          ],
+                            ],
+                          ),
                         ),
-                      ),
-                    );
-                  }),
-                ],
-              ),
-            ),
+                      );
+                    }),
+                  ],
+                ),
+              );
+            },
+          ),
 
           // 1:1 复刻 m-opt-popover（点 ⚙ 展开模型/模式/自动放行）
           if (_showOptPopover && item != null)
@@ -1476,6 +1486,7 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
                           img.bytes,
                           width: 52,
                           height: 52,
+                          cacheWidth: 162,
                           fit: BoxFit.cover,
                         ),
                       ),
@@ -1565,26 +1576,33 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
                 onTap: () => setState(() => _showOptPopover = !_showOptPopover),
               ),
               const SizedBox(width: 4),
-              FilledButton(
-                onPressed: (_sending || !hasInput)
-                    ? null
-                    : () => _handleSendOrQueue(),
-                style: FilledButton.styleFrom(
-                  backgroundColor: MobileTheme.amber,
-                  foregroundColor: MobileTheme.onAccent,
-                  visualDensity: VisualDensity.compact,
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 10,
-                  ),
-                ),
-                child: Text(
-                  _sending ? '…' : (isRunning ? '⏳ 排队' : '发送'),
-                  style: const TextStyle(
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
+              ValueListenableBuilder<TextEditingValue>(
+                valueListenable: _inputCtrl,
+                builder: (ctx, val, _) {
+                  final canSend =
+                      val.text.trim().isNotEmpty || _pendingImages.isNotEmpty;
+                  return FilledButton(
+                    onPressed: (_sending || !canSend)
+                        ? null
+                        : () => _handleSendOrQueue(),
+                    style: FilledButton.styleFrom(
+                      backgroundColor: MobileTheme.amber,
+                      foregroundColor: MobileTheme.onAccent,
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 10,
+                      ),
+                    ),
+                    child: Text(
+                      _sending ? '…' : (isRunning ? '⏳ 排队' : '发送'),
+                      style: const TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  );
+                },
               ),
             ],
           ),

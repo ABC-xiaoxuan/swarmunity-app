@@ -1027,8 +1027,14 @@ class _StyleMirrorPageState extends State<StyleMirrorPage> {
 
   Widget _buildReviewsTab(StyleMirrorState st) {
     final prof = st.profile;
-    return ListView(
-      padding: const EdgeInsets.fromLTRB(14, 12, 14, 32),
+    return RefreshIndicator(
+      color: MobileTheme.accent,
+      onRefresh: () async {
+        await _loadStyle(silent: false);
+        await _loadReviews(reset: true);
+      },
+      child: ListView(
+        padding: const EdgeInsets.fromLTRB(14, 12, 14, 32),
       children: [
         if (prof.longTermChronicle.isNotEmpty) ...[
           _CardBox(
@@ -1361,6 +1367,7 @@ class _StyleMirrorPageState extends State<StyleMirrorPage> {
             ),
         ],
       ],
+      ),
     );
   }
 
@@ -1449,7 +1456,10 @@ class _StyleMirrorPageState extends State<StyleMirrorPage> {
               ? Center(
                   child: CircularProgressIndicator(color: MobileTheme.accent),
                 )
-              : ListView.builder(
+              : RefreshIndicator(
+                  color: MobileTheme.accent,
+                  onRefresh: () => _loadFeedback(reset: true),
+                  child: ListView.builder(
                   padding: const EdgeInsets.fromLTRB(14, 2, 14, 28),
                   itemCount: _feedbacks.length +
                       (_feedbacks.length < _feedbackTotal ? 1 : 0),
@@ -1572,6 +1582,7 @@ class _StyleMirrorPageState extends State<StyleMirrorPage> {
                     );
                   },
                 ),
+                ),
         ),
       ],
     );
@@ -1580,9 +1591,11 @@ class _StyleMirrorPageState extends State<StyleMirrorPage> {
   // ==================== TAB 3: 长效设置 ====================
 
   Widget _buildConfigTab(StyleMirrorState st) {
+    final seenIds = <String>{''};
     final modelOptions = <CatalogOption>[
       const CatalogOption(id: '', label: '默认（跟随工作台主模型）'),
-      ...widget.availableModels,
+      for (final m in widget.availableModels)
+        if (seenIds.add(m.id)) m,
     ];
     final validModel = modelOptions.any((m) => m.id == _predictModel)
         ? _predictModel
