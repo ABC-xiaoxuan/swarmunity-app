@@ -67,272 +67,380 @@ class MoreTab extends StatelessWidget {
   final VoidCallback onSwitchNode;
   final VoidCallback onReconnect;
 
+  (String, Color) _sseStatusInfo() {
+    return switch (sseState) {
+      SseConnectionState.connected => ('实时已连', MobileTheme.jade),
+      SseConnectionState.connecting => ('连接中', MobileTheme.amber),
+      SseConnectionState.reconnecting => ('重连中', MobileTheme.amber),
+      SseConnectionState.offline => ('离线', MobileTheme.coral),
+    };
+  }
+
+  String _usageSummaryLine() {
+    final u = usage;
+    if (u == null) {
+      return loadingUsage ? '正在查询四引擎额度…' : '查看四引擎配额与消费明细';
+    }
+    if (!u.hasAnyMetric) {
+      return u.agyError ?? u.codexError ?? '点击查看四引擎精细额度';
+    }
+    final parts = <String>[];
+    if (u.gemini5hPct != null) parts.add('Gemini ${u.gemini5hPct}%');
+    if (u.claude5hPct != null) parts.add('Claude ${u.claude5hPct}%');
+    if (u.codexBalance != null) {
+      parts.add('Codex \$${u.codexBalance!.toStringAsFixed(2)}');
+    } else if (u.codexTodayCost != null) {
+      parts.add('今日 \$${u.codexTodayCost!.toStringAsFixed(2)}');
+    }
+    if (parts.isEmpty) return '点击查看四引擎精细额度';
+    return parts.join(' · ');
+  }
+
+  String _styleMirrorSummaryLine() {
+    final sm = styleMirror;
+    if (sm == null) return '风格档案、历史复盘与猜想预测';
+    final rules = sm.profile.rules.length;
+    final reviews = sm.metrics.totalReviews;
+    final rate = sm.metrics.totalFeedback > 0
+        ? ' · 命中 ${sm.metrics.adoptionRate.toStringAsFixed(0)}%'
+        : '';
+    return '$rules 条规则 · $reviews 轮复盘$rate';
+  }
+
   @override
   Widget build(BuildContext context) {
     MobileTheme.watch(context);
-    final snap = snapshot;
+    final (sseLabel, sseColor) = _sseStatusInfo();
+
     return Scaffold(
       backgroundColor: MobileTheme.bg,
       appBar: AppBar(
-        backgroundColor: MobileTheme.bgElev,
+        backgroundColor: MobileTheme.bg,
         surfaceTintColor: Colors.transparent,
+        elevation: 0,
+        scrolledUnderElevation: 0,
+        titleSpacing: 18,
         title: Text(
-          '设置与监控',
+          '设置',
           style: TextStyle(
-            fontSize: 16.5,
-            fontWeight: FontWeight.w700,
+            fontSize: 22,
+            fontWeight: FontWeight.w800,
+            letterSpacing: -0.4,
             color: MobileTheme.text,
           ),
         ),
-        bottom: PreferredSize(
-          preferredSize: const Size.fromHeight(1),
-          child: Divider(height: 1, color: MobileTheme.border),
-        ),
+        actions: [
+          Padding(
+            padding: const EdgeInsets.only(right: 16),
+            child: InkWell(
+              borderRadius: BorderRadius.circular(999),
+              onTap: onReconnect,
+              child: Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 5,
+                ),
+                decoration: BoxDecoration(
+                  color: sseColor.withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(999),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Container(
+                      width: 6.5,
+                      height: 6.5,
+                      decoration: BoxDecoration(
+                        color: sseColor,
+                        shape: BoxShape.circle,
+                      ),
+                    ),
+                    const SizedBox(width: 5),
+                    Text(
+                      sseLabel,
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
+                        color: sseColor,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ],
       ),
       body: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
+        padding: const EdgeInsets.fromLTRB(16, 4, 16, 32),
         children: [
-          _buildNodeCard(snap),
-          const SizedBox(height: 14),
-          _buildThemeCard(),
-          const SizedBox(height: 14),
-          if (onOpenStyleMirror != null) ...[
-            _buildStyleMirrorCard(),
-            const SizedBox(height: 14),
-          ],
-          _buildUsageCard(),
-          const SizedBox(height: 14),
-          _SectionCard(
-            title: '应用更新（自有服务器 OTA）',
-            children: [
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: Icon(
-                  Icons.cloud_download_outlined,
-                  color: MobileTheme.accent,
-                ),
-                title: Text(
-                  'OTA 更新清单地址',
-                  style: TextStyle(
-                    fontSize: 14.5,
-                    fontWeight: FontWeight.w600,
-                    color: MobileTheme.text,
-                  ),
-                ),
-                subtitle: Text(
-                  otaManifestUrl.isNotEmpty
-                      ? otaManifestUrl
-                      : '未配置，点击填入你的服务器 latest.json 地址',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: 12, color: MobileTheme.textMuted),
-                ),
-                trailing: Icon(
-                  Icons.edit_outlined,
-                  size: 18,
-                  color: MobileTheme.textMuted,
-                ),
-                onTap: onConfigureOtaUrl,
-              ),
-              Divider(height: 1, color: MobileTheme.border),
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                secondary: Icon(
-                  Icons.autorenew_rounded,
-                  color: MobileTheme.jade,
-                ),
-                title: Text(
-                  '启动时自动检查更新',
-                  style: TextStyle(
-                    fontSize: 14.5,
-                    fontWeight: FontWeight.w600,
-                    color: MobileTheme.text,
-                  ),
-                ),
-                subtitle: Text(
-                  '配置服务器地址后自动对比新版本并提醒覆盖安装',
-                  style: TextStyle(fontSize: 12, color: MobileTheme.textMuted),
-                ),
-                value: otaAutoCheck,
-                activeThumbColor: MobileTheme.onAccent,
-                activeTrackColor: MobileTheme.accent,
-                onChanged: onToggleOtaAutoCheck,
-              ),
-              Divider(height: 1, color: MobileTheme.border),
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: checkingOta
-                    ? SizedBox(
-                        width: 20,
-                        height: 20,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2,
-                          color: MobileTheme.accent,
-                        ),
-                      )
-                    : Icon(
-                        Icons.system_update_alt_rounded,
-                        color: MobileTheme.indigo,
+          _buildHeroNodeCard(sseColor),
+          const SizedBox(height: 20),
+
+          // ── 分组 1：智能与监控 ──
+          _SectionHeader(
+            title: '智能与监控',
+            trailing: GestureDetector(
+              onTap: loadingUsage ? null : onRefreshUsage,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (loadingUsage)
+                    SizedBox(
+                      width: 12,
+                      height: 12,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 1.8,
+                        color: MobileTheme.accent,
                       ),
-                title: Text(
-                  checkingOta ? '正在检查新版本…' : '立即检查更新',
-                  style: TextStyle(
-                    fontSize: 14.5,
-                    fontWeight: FontWeight.w600,
-                    color: MobileTheme.text,
+                    )
+                  else
+                    Icon(
+                      Icons.refresh_rounded,
+                      size: 14,
+                      color: MobileTheme.accent,
+                    ),
+                  const SizedBox(width: 3),
+                  Text(
+                    loadingUsage
+                        ? '刷新中'
+                        : (usage?.fetchedLocal.isNotEmpty == true
+                            ? '刷新 · ${usage!.fetchedLocal}'
+                            : '刷新额度'),
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w500,
+                      color: MobileTheme.accent,
+                    ),
                   ),
-                ),
-                subtitle: Text(
-                  '当前版本：${appVersion.displayLabel}',
-                  style: TextStyle(fontSize: 12, color: MobileTheme.textMuted),
-                ),
-                trailing: Icon(
-                  Icons.chevron_right_rounded,
-                  color: MobileTheme.textMuted,
-                ),
-                onTap: checkingOta ? null : onCheckOtaUpdate,
+                ],
               ),
-            ],
+            ),
           ),
-          const SizedBox(height: 14),
-          _SectionCard(
-            title: '跨节点协作',
+          _InsetGroup(
             children: [
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: Badge(
-                  isLabelVisible: a2aUnreadCount > 0,
-                  label: Text('$a2aUnreadCount'),
-                  backgroundColor: MobileTheme.coral,
-                  child: Icon(
-                    Icons.mail_outline_rounded,
-                    color: MobileTheme.amber,
-                  ),
+              _SettingsRow(
+                icon: Icons.bar_chart_rounded,
+                iconBg: const Color(0xFF007AFF),
+                title: '额度监控',
+                subtitle: _usageSummaryLine(),
+                subtitleColor:
+                    usage?.lowAlert == true ? MobileTheme.coral : null,
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    GestureDetector(
+                      onTap: onOpenTokenReceipt,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 9,
+                          vertical: 5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: MobileTheme.accentBg,
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.receipt_long_rounded,
+                              size: 13.5,
+                              color: MobileTheme.accent,
+                            ),
+                            const SizedBox(width: 4),
+                            Text(
+                              '小票',
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w700,
+                                color: MobileTheme.accent,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 4),
+                    Icon(
+                      Icons.chevron_right_rounded,
+                      size: 19,
+                      color: MobileTheme.textMuted.withValues(alpha: 0.7),
+                    ),
+                  ],
                 ),
-                title: Text(
-                  '站内信（A2A 收件箱）',
-                  style: TextStyle(
-                    fontSize: 14.5,
-                    fontWeight: FontWeight.w600,
-                    color: MobileTheme.text,
-                  ),
+                onTap: onOpenDetailedUsage,
+              ),
+              if (onOpenStyleMirror != null) ...[
+                _InsetDivider(),
+                _SettingsRow(
+                  icon: Icons.psychology_alt_rounded,
+                  iconBg: const Color(0xFF5856D6),
+                  title: '思维镜像与预测',
+                  subtitle: _styleMirrorSummaryLine(),
+                  trailingValue: styleMirror != null
+                      ? 'v${styleMirror!.profile.version}'
+                      : null,
+                  onTap: onOpenStyleMirror,
                 ),
-                subtitle: Text(
-                  a2aUnreadCount > 0
-                      ? '有 $a2aUnreadCount 条未读节点来信，点击查看与回复'
-                      : '查看跨节点往来信件或向其他节点发信',
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: MobileTheme.textMuted,
-                  ),
-                ),
-                trailing: Icon(
-                  Icons.chevron_right_rounded,
-                  color: MobileTheme.textMuted,
+              ],
+              _InsetDivider(),
+              _SettingsRow(
+                icon: Icons.mail_rounded,
+                iconBg: const Color(0xFFFF9500),
+                title: '跨节点站内信',
+                subtitle: a2aUnreadCount > 0
+                    ? '$a2aUnreadCount 条未读来信'
+                    : 'A2A 节点消息收件箱',
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (a2aUnreadCount > 0)
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 7,
+                          vertical: 2,
+                        ),
+                        decoration: BoxDecoration(
+                          color: MobileTheme.coral,
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: Text(
+                          '$a2aUnreadCount',
+                          style: const TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w700,
+                            color: Colors.white,
+                          ),
+                        ),
+                      ),
+                    const SizedBox(width: 4),
+                    Icon(
+                      Icons.chevron_right_rounded,
+                      size: 19,
+                      color: MobileTheme.textMuted.withValues(alpha: 0.7),
+                    ),
+                  ],
                 ),
                 onTap: onOpenA2AInbox,
               ),
             ],
           ),
-          const SizedBox(height: 14),
-          _SectionCard(
-            title: '系统级通知',
+          const SizedBox(height: 20),
+
+          // ── 分组 2：外观主题 ──
+          _SectionHeader(
+            title: '外观主题',
+            trailing: Text(
+              MobileTheme.mode.label,
+              style: TextStyle(
+                fontSize: 11.5,
+                fontWeight: FontWeight.w500,
+                color: MobileTheme.textMuted,
+              ),
+            ),
+          ),
+          _buildThemeSelectorCard(),
+          const SizedBox(height: 20),
+
+          // ── 分组 3：通知与更新 ──
+          const _SectionHeader(title: '通知与更新'),
+          _InsetGroup(
             children: [
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                secondary: Icon(
-                  Icons.notifications_active_outlined,
-                  color: MobileTheme.amber,
-                ),
-                title: Text(
-                  '后台保活系统通知',
-                  style: TextStyle(
-                    fontSize: 14.5,
-                    fontWeight: FontWeight.w600,
-                    color: MobileTheme.text,
-                  ),
-                ),
-                subtitle: Text(
-                  '锁屏或切到其他应用时实时弹通知，点击直达对应会话',
-                  style: TextStyle(fontSize: 12, color: MobileTheme.textMuted),
-                ),
+              _SettingsSwitchRow(
+                icon: Icons.notifications_active_rounded,
+                iconBg: const Color(0xFFFF3B30),
+                title: '后台保活通知',
+                subtitle: '锁屏或切后台时弹窗直达会话',
                 value: bgNotificationsEnabled,
-                activeThumbColor: MobileTheme.onAccent,
-                activeTrackColor: MobileTheme.accent,
                 onChanged: onToggleBgNotifications,
               ),
-              Divider(height: 1, color: MobileTheme.border),
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: Icon(
-                  Icons.notification_add_outlined,
-                  color: MobileTheme.amber,
-                ),
-                title: Text(
-                  '测试系统通知',
-                  style: TextStyle(fontSize: 14.5, color: MobileTheme.text),
-                ),
-                subtitle: Text(
-                  '立即发一条通知栏横幅检查弹窗与跳转效果',
-                  style: TextStyle(fontSize: 12, color: MobileTheme.textMuted),
-                ),
-                trailing: Icon(
-                  Icons.chevron_right_rounded,
-                  color: MobileTheme.textMuted,
-                ),
+              _InsetDivider(),
+              _SettingsRow(
+                icon: Icons.notification_add_rounded,
+                iconBg: const Color(0xFFFF9F0A),
+                title: '发送测试通知',
                 onTap: onTestNotification,
+              ),
+              _InsetDivider(),
+              _SettingsRow(
+                icon: Icons.cloud_download_rounded,
+                iconBg: const Color(0xFF32ADE6),
+                title: 'OTA 更新源',
+                subtitle: otaManifestUrl.isNotEmpty
+                    ? otaManifestUrl
+                    : '未配置，点击填入自有服务器地址',
+                trailingValue: otaManifestUrl.isNotEmpty ? '已配置' : '未配置',
+                trailingValueColor:
+                    otaManifestUrl.isNotEmpty ? MobileTheme.jade : null,
+                onTap: onConfigureOtaUrl,
+              ),
+              _InsetDivider(),
+              _SettingsSwitchRow(
+                icon: Icons.autorenew_rounded,
+                iconBg: const Color(0xFF34C759),
+                title: '启动自动检查更新',
+                value: otaAutoCheck,
+                onChanged: onToggleOtaAutoCheck,
+              ),
+              _InsetDivider(),
+              _SettingsRow(
+                icon: Icons.system_update_alt_rounded,
+                iconBg: const Color(0xFF5856D6),
+                title: checkingOta ? '正在检查新版本…' : '立即检查更新',
+                trailing: checkingOta
+                    ? SizedBox(
+                        width: 17,
+                        height: 17,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: MobileTheme.accent,
+                        ),
+                      )
+                    : Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            'v${appVersion.versionName}',
+                            style: TextStyle(
+                              fontSize: 13,
+                              color: MobileTheme.textMuted,
+                            ),
+                          ),
+                          const SizedBox(width: 2),
+                          Icon(
+                            Icons.chevron_right_rounded,
+                            size: 19,
+                            color: MobileTheme.textMuted.withValues(alpha: 0.7),
+                          ),
+                        ],
+                      ),
+                onTap: checkingOta ? null : onCheckOtaUpdate,
               ),
             ],
           ),
-          const SizedBox(height: 14),
-          _SectionCard(
-            title: '低频高级功能（网页兜底）',
+          const SizedBox(height: 20),
+
+          // ── 分组 4：更多功能 ──
+          const _SectionHeader(title: '更多功能'),
+          _InsetGroup(
             children: [
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: Icon(
-                  Icons.public_rounded,
-                  color: MobileTheme.indigo,
-                ),
-                title: Text(
-                  '打开完整网页版工作台',
-                  style: TextStyle(
-                    fontSize: 14.5,
-                    fontWeight: FontWeight.w600,
-                    color: MobileTheme.text,
-                  ),
-                ),
-                subtitle: Text(
-                  '用于插件管理、角色包、语音通话、成果画廊等全量功能',
-                  style: TextStyle(fontSize: 12, color: MobileTheme.textMuted),
-                ),
-                trailing: Icon(
-                  Icons.chevron_right_rounded,
-                  color: MobileTheme.textMuted,
-                ),
+              _SettingsRow(
+                icon: Icons.public_rounded,
+                iconBg: const Color(0xFF30B0C7),
+                title: '完整网页版工作台',
+                subtitle: '插件、语音通话、画廊等全量功能',
                 onTap: onOpenWebFallback,
               ),
-              Divider(height: 1, color: MobileTheme.border),
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: Icon(
-                  Icons.open_in_browser_rounded,
-                  color: MobileTheme.textSoft,
-                ),
-                title: Text(
-                  '在系统浏览器中打开',
-                  style: TextStyle(fontSize: 14.5, color: MobileTheme.text),
-                ),
-                subtitle: Text(
-                  node.normalizedBaseUrl,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: 12, color: MobileTheme.textMuted),
-                ),
+              _InsetDivider(),
+              _SettingsRow(
+                icon: Icons.open_in_browser_rounded,
+                iconBg: const Color(0xFF8E8E93),
+                title: '在系统浏览器打开',
                 trailing: Icon(
                   Icons.open_in_new_rounded,
-                  size: 18,
-                  color: MobileTheme.textMuted,
+                  size: 16.5,
+                  color: MobileTheme.textMuted.withValues(alpha: 0.75),
                 ),
                 onTap: () {
                   final uri = Uri.tryParse(node.entryUrl);
@@ -341,610 +449,458 @@ class MoreTab extends StatelessWidget {
                   }
                 },
               ),
-            ],
-          ),
-          const SizedBox(height: 14),
-          _SectionCard(
-            title: '连接与切换',
-            children: [
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: Icon(
-                  Icons.sync_rounded,
-                  color: MobileTheme.jade,
-                ),
-                title: Text(
-                  '重新连接实时流',
-                  style: TextStyle(fontSize: 14.5, color: MobileTheme.text),
-                ),
-                subtitle: Text(
-                  '网络切换（Wi-Fi / 5G）后可手动刷新长连接',
-                  style: TextStyle(fontSize: 12, color: MobileTheme.textMuted),
-                ),
+              _InsetDivider(),
+              _SettingsRow(
+                icon: Icons.sync_rounded,
+                iconBg: const Color(0xFF34C759),
+                title: '重新连接实时流',
+                trailingValue: sseLabel,
+                trailingValueColor: sseColor,
                 onTap: onReconnect,
               ),
-              Divider(height: 1, color: MobileTheme.border),
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: Icon(
-                  Icons.swap_horiz_rounded,
-                  color: MobileTheme.amber,
-                ),
-                title: Text(
-                  '切换其他 Swarmunity 节点',
-                  style: TextStyle(
-                    fontSize: 14.5,
-                    fontWeight: FontWeight.w600,
-                    color: MobileTheme.text,
-                  ),
-                ),
-                subtitle: Text(
-                  '返回节点列表页管理或选择另一台主机',
-                  style: TextStyle(fontSize: 12, color: MobileTheme.textMuted),
-                ),
-                trailing: Icon(
-                  Icons.chevron_right_rounded,
-                  color: MobileTheme.textMuted,
-                ),
-                onTap: onSwitchNode,
-              ),
             ],
+          ),
+
+          const SizedBox(height: 22),
+          Center(
+            child: Text(
+              'Swarmunity Android · ${appVersion.displayLabel}',
+              style: TextStyle(
+                fontSize: 11.5,
+                color: MobileTheme.textMuted.withValues(alpha: 0.8),
+              ),
+            ),
           ),
         ],
       ),
     );
   }
 
-  Widget _buildThemeCard() {
-    final current = MobileTheme.mode;
+  Widget _buildHeroNodeCard(Color sseColor) {
+    final snap = snapshot;
+    final engines = <(String, bool)>[
+      ('agy', snap?.acpAlive ?? false),
+      ('Codex', snap?.codexAlive ?? false),
+      ('OpenCode', snap?.opencodeAlive ?? false),
+      if (snap?.kiroAvailable == true || snap?.kiroAlive == true)
+        ('Kiro', snap?.kiroAlive ?? false),
+    ];
+
     return Container(
-      padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),
       decoration: BoxDecoration(
         color: MobileTheme.bgCard,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: MobileTheme.border),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(
+          color: MobileTheme.isDark
+              ? MobileTheme.border
+              : MobileTheme.border.withValues(alpha: 0.65),
+          width: 0.8,
+        ),
+        boxShadow: MobileTheme.isDark
+            ? null
+            : [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: 0.03),
+                  blurRadius: 12,
+                  offset: const Offset(0, 2),
+                ),
+              ],
       ),
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            children: [
-              Icon(
-                Icons.palette_outlined,
-                size: 18,
-                color: MobileTheme.accent,
-              ),
-              const SizedBox(width: 6),
-              Text(
-                '外观主题',
-                style: TextStyle(
-                  fontSize: 13.5,
-                  fontWeight: FontWeight.w700,
-                  color: MobileTheme.text,
-                ),
-              ),
-              const Spacer(),
-              Text(
-                current.label,
-                style: TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w600,
-                  color: MobileTheme.accent,
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 4),
-          Text(
-            current.description,
-            style: TextStyle(fontSize: 11.5, color: MobileTheme.textMuted),
-          ),
-          const SizedBox(height: 10),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: AppThemeMode.values.map((m) {
-              final selected = current == m;
-              return ChoiceChip(
-                label: Text(m.label),
-                selected: selected,
-                onSelected: (_) => MobileTheme.setMode(m, storage: storage),
-                showCheckmark: false,
-                selectedColor: MobileTheme.accent,
-                backgroundColor: MobileTheme.bgSubtle,
-                side: BorderSide(
-                  color: selected ? MobileTheme.accent : MobileTheme.border,
-                ),
-                labelStyle: TextStyle(
-                  fontSize: 12.5,
-                  fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-                  color: selected ? MobileTheme.onAccent : MobileTheme.textSoft,
-                ),
-              );
-            }).toList(),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildStyleMirrorCard() {
-    final sm = styleMirror;
-    final prof = sm?.profile;
-    final m = sm?.metrics;
-    return Material(
-      color: MobileTheme.bgCard,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(14),
-        side: BorderSide(color: MobileTheme.border),
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: onOpenStyleMirror,
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  Icon(
-                    Icons.psychology_alt_rounded,
-                    size: 19,
-                    color: MobileTheme.indigo,
-                  ),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Text(
-                      '🧠 思维镜像与猜想预测',
-                      style: TextStyle(
-                        fontSize: 13.5,
-                        fontWeight: FontWeight.w700,
-                        color: MobileTheme.text,
-                      ),
-                    ),
-                  ),
-                  if (prof != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(14, 14, 12, 12),
+            child: Row(
+              children: [
+                Stack(
+                  clipBehavior: Clip.none,
+                  children: [
                     Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 7,
-                        vertical: 2,
-                      ),
+                      width: 48,
+                      height: 48,
                       decoration: BoxDecoration(
-                        color: MobileTheme.indigoBg,
-                        borderRadius: BorderRadius.circular(999),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(
+                          color: MobileTheme.border.withValues(alpha: 0.8),
+                          width: 0.8,
+                        ),
                       ),
-                      child: Text(
-                        'v${prof.version}',
-                        style: TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w700,
-                          color: MobileTheme.indigo,
+                      clipBehavior: Clip.antiAlias,
+                      child: Image.asset(
+                        'assets/icon/app_icon.png',
+                        width: 48,
+                        height: 48,
+                        cacheWidth: 144,
+                        fit: BoxFit.cover,
+                        errorBuilder: (_, _, _) => Container(
+                          color: MobileTheme.accentBg,
+                          child: Icon(
+                            Icons.hub_rounded,
+                            color: MobileTheme.accent,
+                            size: 24,
+                          ),
                         ),
                       ),
                     ),
-                  const SizedBox(width: 4),
-                  Icon(
-                    Icons.chevron_right_rounded,
-                    size: 19,
-                    color: MobileTheme.textMuted,
-                  ),
-                ],
-              ),
-              const SizedBox(height: 6),
-              if (sm == null)
-                Text(
-                  '查看长期风格档案、决策规则、历史复盘、预测命中反馈与长效学习设置',
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: MobileTheme.textMuted,
-                    height: 1.4,
-                  ),
-                )
-              else ...[
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 6,
-                  children: [
-                    _MetricChip(
-                      label: '决策规则',
-                      value: '${prof!.rules.length} 条',
-                    ),
-                    _MetricChip(
-                      label: '历史复盘',
-                      value: '${m!.totalReviews} 轮',
-                    ),
-                    _MetricChip(
-                      label: '预测命中',
-                      value: m.totalFeedback > 0
-                          ? '${m.adoptionRate.toStringAsFixed(1)}%'
-                          : '—',
+                    Positioned(
+                      right: -2,
+                      bottom: -2,
+                      child: Container(
+                        width: 13,
+                        height: 13,
+                        decoration: BoxDecoration(
+                          color: sseColor,
+                          shape: BoxShape.circle,
+                          border: Border.all(
+                            color: MobileTheme.bgCard,
+                            width: 2.2,
+                          ),
+                        ),
+                      ),
                     ),
                   ],
                 ),
-                if (prof.identitySummary.isNotEmpty) ...[
-                  const SizedBox(height: 8),
-                  Text(
-                    prof.identitySummary,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 12,
-                      color: MobileTheme.textSoft,
-                      height: 1.45,
-                    ),
-                  ),
-                ],
-              ],
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildUsageCard() {
-    final u = usage;
-    return Container(
-      padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),
-      decoration: BoxDecoration(
-        color: MobileTheme.bgCard,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(
-          color: (u?.lowAlert == true)
-              ? MobileTheme.coralBorder
-              : MobileTheme.border,
-        ),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Icon(
-                Icons.bar_chart_rounded,
-                size: 18,
-                color: MobileTheme.accent,
-              ),
-              const SizedBox(width: 6),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      '额度监控与 Token 小票',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 13.5,
-                        fontWeight: FontWeight.w700,
-                        color: MobileTheme.text,
-                      ),
-                    ),
-                    if (u != null && u.fetchedLocal.isNotEmpty)
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
                       Text(
-                        '更新于 ${u.fetchedLocal}',
+                        node.name,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
-                          fontSize: 10.5,
+                          fontSize: 16.5,
+                          fontWeight: FontWeight.w700,
+                          letterSpacing: -0.2,
+                          color: MobileTheme.text,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        '${node.mode.label} · ${node.normalizedBaseUrl}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12,
                           color: MobileTheme.textMuted,
                         ),
                       ),
-                  ],
+                    ],
+                  ),
                 ),
-              ),
-              IconButton(
-                tooltip: '刷新额度',
-                visualDensity: VisualDensity.compact,
-                icon: loadingUsage
-                    ? SizedBox(
-                        width: 15,
-                        height: 15,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2,
+                const SizedBox(width: 8),
+                Material(
+                  color: MobileTheme.bgSubtle,
+                  borderRadius: BorderRadius.circular(999),
+                  clipBehavior: Clip.antiAlias,
+                  child: InkWell(
+                    onTap: onSwitchNode,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 11,
+                        vertical: 6.5,
+                      ),
+                      child: Text(
+                        '切换节点',
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
                           color: MobileTheme.accent,
                         ),
-                      )
-                    : Icon(
-                        Icons.refresh_rounded,
-                        size: 18,
-                        color: MobileTheme.textMuted,
                       ),
-                onPressed: loadingUsage ? null : onRefreshUsage,
-              ),
-            ],
+                    ),
+                  ),
+                ),
+              ],
+            ),
           ),
-          const SizedBox(height: 8),
-          if (u == null)
-            Text(
-              loadingUsage ? '正在查询节点额度…' : '点右上角刷新查询最新额度与今日消费',
-              style: TextStyle(fontSize: 12.5, color: MobileTheme.textMuted),
-            )
-          else if (!u.hasAnyMetric)
-            Text(
-              u.agyError ?? u.codexError ?? '点击下方查看四引擎精细额度与本地 Token 小票',
-              style: TextStyle(fontSize: 12.5, color: MobileTheme.textMuted),
-            )
-          else ...[
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
+          Divider(
+            height: 1,
+            thickness: 0.6,
+            indent: 14,
+            endIndent: 14,
+            color: MobileTheme.border,
+          ),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+            child: Row(
               children: [
-                if (u.gemini5hPct != null)
-                  _MetricChip(
-                    label: 'Gemini 5h',
-                    value: '${u.gemini5hPct}%',
-                    warn: u.gemini5hPct! < 20,
+                Expanded(
+                  child: Wrap(
+                    spacing: 14,
+                    runSpacing: 4,
+                    children: engines.map((e) {
+                      final alive = e.$2;
+                      final dotColor = alive
+                          ? MobileTheme.jade
+                          : MobileTheme.textMuted.withValues(alpha: 0.45);
+                      return Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Container(
+                            width: 6,
+                            height: 6,
+                            decoration: BoxDecoration(
+                              color: dotColor,
+                              shape: BoxShape.circle,
+                            ),
+                          ),
+                          const SizedBox(width: 5),
+                          Text(
+                            e.$1,
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              fontWeight:
+                                  alive ? FontWeight.w600 : FontWeight.w500,
+                              color: alive
+                                  ? MobileTheme.textSoft
+                                  : MobileTheme.textMuted,
+                            ),
+                          ),
+                        ],
+                      );
+                    }).toList(),
                   ),
-                if (u.geminiWeeklyPct != null)
-                  _MetricChip(
-                    label: 'Gemini 周余',
-                    value: '${u.geminiWeeklyPct}%',
-                    warn: u.geminiWeeklyPct! < 20,
-                  ),
-                if (u.claude5hPct != null)
-                  _MetricChip(
-                    label: 'Claude 5h',
-                    value: '${u.claude5hPct}%',
-                    warn: u.claude5hPct! < 20,
-                  ),
-                if (u.claudeWeeklyPct != null)
-                  _MetricChip(
-                    label: 'Claude 周余',
-                    value: '${u.claudeWeeklyPct}%',
-                    warn: u.claudeWeeklyPct! < 20,
-                  ),
-                if (u.codexBalance != null)
-                  _MetricChip(
-                    label: 'Codex 余额',
-                    value: '\$${u.codexBalance!.toStringAsFixed(2)}',
-                    warn: u.codexBalance! < 5.0,
-                  ),
-                if (u.codexTodayCost != null)
-                  _MetricChip(
-                    label: '今日花费',
-                    value: '\$${u.codexTodayCost!.toStringAsFixed(2)}',
+                ),
+                if (snap != null)
+                  Text(
+                    '${snap.items.length} 会话',
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w500,
+                      color: MobileTheme.textMuted,
+                    ),
                   ),
               ],
             ),
-            if (u.lowAlert && u.lowReason.isNotEmpty) ...[
-              const SizedBox(height: 8),
-              Text(
-                '提示：${u.lowReason}',
-                style: TextStyle(
-                  fontSize: 12,
-                  color: MobileTheme.coral,
-                ),
-              ),
-            ],
-          ],
-          const SizedBox(height: 12),
-          Row(
-            children: [
-              Expanded(
-                child: OutlinedButton.icon(
-                  onPressed: onOpenDetailedUsage,
-                  icon: const Icon(Icons.insights_rounded, size: 16),
-                  label: const Text(
-                    '详细额度',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                  style: OutlinedButton.styleFrom(
-                    foregroundColor: MobileTheme.text,
-                    side: BorderSide(color: MobileTheme.borderStrong),
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 10,
-                    ),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                  ),
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: FilledButton.icon(
-                  onPressed: onOpenTokenReceipt,
-                  icon: const Icon(Icons.receipt_long_rounded, size: 16),
-                  label: const Text(
-                    'Token 小票',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                  style: FilledButton.styleFrom(
-                    backgroundColor: MobileTheme.accent,
-                    foregroundColor: MobileTheme.onAccent,
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 10,
-                    ),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                  ),
-                ),
-              ),
-            ],
           ),
         ],
       ),
     );
   }
 
-  Widget _buildNodeCard(DashboardSnapshot? snap) {
+  Widget _buildThemeSelectorCard() {
+    final current = MobileTheme.mode;
     return Container(
-      padding: const EdgeInsets.all(14),
+      padding: const EdgeInsets.fromLTRB(10, 12, 10, 10),
       decoration: BoxDecoration(
         color: MobileTheme.bgCard,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: MobileTheme.border),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Container(
-                width: 38,
-                height: 38,
-                decoration: BoxDecoration(
-                  color: MobileTheme.accentBg,
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(color: MobileTheme.accentBorder),
-                ),
-                child: Icon(
-                  Icons.hub_rounded,
-                  color: MobileTheme.accent,
-                  size: 20,
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      node.name,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 15.5,
-                        fontWeight: FontWeight.w700,
-                        color: MobileTheme.text,
-                      ),
-                    ),
-                    Text(
-                      '${node.mode.label} · ${node.normalizedBaseUrl}',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: MobileTheme.textMuted,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 12),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              _EnginePill(
-                label: 'agy',
-                alive: snap?.acpAlive ?? false,
-                pid: snap?.acpPid,
-              ),
-              _EnginePill(
-                label: 'Codex',
-                alive: snap?.codexAlive ?? false,
-                pid: snap?.codexPid,
-              ),
-              _EnginePill(
-                label: 'OpenCode',
-                alive: snap?.opencodeAlive ?? false,
-                pid: snap?.opencodePid,
-              ),
-              if (snap?.kiroAvailable == true || snap?.kiroAlive == true)
-                _EnginePill(
-                  label: 'Kiro',
-                  alive: snap?.kiroAlive ?? false,
-                  pid: snap?.kiroPid,
-                ),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _MetricChip extends StatelessWidget {
-  const _MetricChip({
-    required this.label,
-    required this.value,
-    this.warn = false,
-  });
-
-  final String label;
-  final String value;
-  final bool warn;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-      decoration: BoxDecoration(
-        color: warn ? MobileTheme.coralBg : MobileTheme.bgSubtle,
-        borderRadius: BorderRadius.circular(10),
+        borderRadius: BorderRadius.circular(16),
         border: Border.all(
-          color: warn ? MobileTheme.coralBorder : MobileTheme.border,
+          color: MobileTheme.isDark
+              ? MobileTheme.border
+              : MobileTheme.border.withValues(alpha: 0.65),
+          width: 0.8,
         ),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Text(
-            label,
-            style: TextStyle(fontSize: 10.5, color: MobileTheme.textMuted),
-          ),
-          const SizedBox(height: 2),
-          Text(
-            value,
-            style: TextStyle(
-              fontSize: 13.5,
-              fontWeight: FontWeight.w700,
-              color: warn ? MobileTheme.coral : MobileTheme.text,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _EnginePill extends StatelessWidget {
-  const _EnginePill({
-    required this.label,
-    required this.alive,
-    this.pid,
-  });
-
-  final String label;
-  final bool alive;
-  final int? pid;
-
-  @override
-  Widget build(BuildContext context) {
-    final color = alive ? MobileTheme.jade : MobileTheme.textMuted;
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.12),
-        borderRadius: BorderRadius.circular(999),
-        border: Border.all(color: color.withValues(alpha: 0.35)),
+        boxShadow: MobileTheme.isDark
+            ? null
+            : [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: 0.025),
+                  blurRadius: 10,
+                  offset: const Offset(0, 2),
+                ),
+              ],
       ),
       child: Row(
+        children: AppThemeMode.values.map((m) {
+          final selected = current == m;
+          return Expanded(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 4),
+              child: _ThemeOptionTile(
+                mode: m,
+                selected: selected,
+                onTap: () => MobileTheme.setMode(m, storage: storage),
+              ),
+            ),
+          );
+        }).toList(),
+      ),
+    );
+  }
+}
+
+class _ThemeOptionTile extends StatelessWidget {
+  const _ThemeOptionTile({
+    required this.mode,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final AppThemeMode mode;
+  final bool selected;
+  final VoidCallback onTap;
+
+  String get _shortLabel => switch (mode) {
+        AppThemeMode.appleLight => 'Apple 浅',
+        AppThemeMode.paperLight => '宣纸浅',
+        AppThemeMode.obsidianDark => '墨曜深',
+        AppThemeMode.system => '跟随系统',
+      };
+
+  @override
+  Widget build(BuildContext context) {
+    final (bg, card, accent) = switch (mode) {
+      AppThemeMode.appleLight => (
+          const Color(0xFFF2F2F7),
+          const Color(0xFFFFFFFF),
+          const Color(0xFF007AFF),
+        ),
+      AppThemeMode.paperLight => (
+          const Color(0xFFF5F1E8),
+          const Color(0xFFFFFDF8),
+          const Color(0xFFC26A2B),
+        ),
+      AppThemeMode.obsidianDark => (
+          const Color(0xFF0F1117),
+          const Color(0xFF1A1E2A),
+          const Color(0xFF5E9EFF),
+        ),
+      AppThemeMode.system => (
+          const Color(0xFFF2F2F7),
+          const Color(0xFF1A1E2A),
+          const Color(0xFF007AFF),
+        ),
+    };
+
+    return GestureDetector(
+      onTap: onTap,
+      behavior: HitTestBehavior.opaque,
+      child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Container(
-            width: 6,
-            height: 6,
-            decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+          AnimatedContainer(
+            duration: const Duration(milliseconds: 180),
+            height: 52,
+            decoration: BoxDecoration(
+              color: bg,
+              borderRadius: BorderRadius.circular(11),
+              border: Border.all(
+                color: selected ? MobileTheme.accent : MobileTheme.border,
+                width: selected ? 2.0 : 1.0,
+              ),
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: mode == AppThemeMode.system
+                ? Row(
+                    children: [
+                      Expanded(
+                        child: Container(
+                          color: const Color(0xFFF2F2F7),
+                          padding: const EdgeInsets.all(6),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisAlignment: MainAxisAlignment.end,
+                            children: [
+                              Container(
+                                height: 6,
+                                width: 16,
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFF007AFF),
+                                  borderRadius: BorderRadius.circular(3),
+                                ),
+                              ),
+                              const SizedBox(height: 4),
+                              Container(
+                                height: 14,
+                                decoration: BoxDecoration(
+                                  color: Colors.white,
+                                  borderRadius: BorderRadius.circular(4),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                      Expanded(
+                        child: Container(
+                          color: const Color(0xFF10131C),
+                          padding: const EdgeInsets.all(6),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisAlignment: MainAxisAlignment.end,
+                            children: [
+                              Container(
+                                height: 6,
+                                width: 14,
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFF5E9EFF),
+                                  borderRadius: BorderRadius.circular(3),
+                                ),
+                              ),
+                              const SizedBox(height: 4),
+                              Container(
+                                height: 14,
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFF1D2230),
+                                  borderRadius: BorderRadius.circular(4),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
+                  )
+                : Padding(
+                    padding: const EdgeInsets.all(6),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisAlignment: MainAxisAlignment.end,
+                      children: [
+                        Row(
+                          children: [
+                            Container(
+                              width: 14,
+                              height: 5,
+                              decoration: BoxDecoration(
+                                color: accent,
+                                borderRadius: BorderRadius.circular(3),
+                              ),
+                            ),
+                            const Spacer(),
+                            Container(
+                              width: 6,
+                              height: 6,
+                              decoration: BoxDecoration(
+                                color: accent.withValues(alpha: 0.35),
+                                shape: BoxShape.circle,
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 5),
+                        Container(
+                          height: 11,
+                          decoration: BoxDecoration(
+                            color: card,
+                            borderRadius: BorderRadius.circular(4),
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        Container(
+                          height: 8,
+                          width: 34,
+                          decoration: BoxDecoration(
+                            color: card.withValues(alpha: 0.78),
+                            borderRadius: BorderRadius.circular(3),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
           ),
-          const SizedBox(width: 5),
+          const SizedBox(height: 6),
           Text(
-            alive && pid != null ? '$label ($pid)' : label,
+            _shortLabel,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
             style: TextStyle(
               fontSize: 11.5,
-              fontWeight: FontWeight.w600,
-              color: color,
+              fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+              color: selected ? MobileTheme.accent : MobileTheme.textSoft,
             ),
           ),
         ],
@@ -953,40 +909,331 @@ class _EnginePill extends StatelessWidget {
   }
 }
 
-class _SectionCard extends StatelessWidget {
-  const _SectionCard({
+class _SectionHeader extends StatelessWidget {
+  const _SectionHeader({
     required this.title,
-    required this.children,
+    this.trailing,
   });
 
   final String title;
+  final Widget? trailing;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 0, 8, 7),
+      child: Row(
+        children: [
+          Text(
+            title,
+            style: TextStyle(
+              fontSize: 12.5,
+              fontWeight: FontWeight.w600,
+              color: MobileTheme.textMuted,
+              letterSpacing: 0.1,
+            ),
+          ),
+          const Spacer(),
+          ?trailing,
+        ],
+      ),
+    );
+  }
+}
+
+class _InsetGroup extends StatelessWidget {
+  const _InsetGroup({required this.children});
+
   final List<Widget> children;
 
   @override
   Widget build(BuildContext context) {
-    return Material(
-      color: MobileTheme.bgCard,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(14),
-        side: BorderSide(color: MobileTheme.border),
+    return Container(
+      decoration: BoxDecoration(
+        color: MobileTheme.bgCard,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(
+          color: MobileTheme.isDark
+              ? MobileTheme.border
+              : MobileTheme.border.withValues(alpha: 0.65),
+          width: 0.8,
+        ),
+        boxShadow: MobileTheme.isDark
+            ? null
+            : [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: 0.025),
+                  blurRadius: 10,
+                  offset: const Offset(0, 2),
+                ),
+              ],
       ),
       clipBehavior: Clip.antiAlias,
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(14, 12, 14, 6),
+      child: Material(
+        type: MaterialType.transparency,
         child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: children,
+        ),
+      ),
+    );
+  }
+}
+
+class _InsetDivider extends StatelessWidget {
+  @override
+  Widget build(BuildContext context) {
+    return Divider(
+      height: 0.6,
+      thickness: 0.6,
+      indent: 56,
+      color: MobileTheme.border,
+    );
+  }
+}
+
+class _IconBadge extends StatelessWidget {
+  const _IconBadge({
+    required this.icon,
+    required this.bgColor,
+  });
+
+  final IconData icon;
+  final Color bgColor;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: 30,
+      height: 30,
+      decoration: BoxDecoration(
+        color: bgColor,
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Icon(
+        icon,
+        size: 17.5,
+        color: Colors.white,
+      ),
+    );
+  }
+}
+
+class _SettingsRow extends StatelessWidget {
+  const _SettingsRow({
+    required this.icon,
+    required this.iconBg,
+    required this.title,
+    this.subtitle,
+    this.subtitleColor,
+    this.trailingValue,
+    this.trailingValueColor,
+    this.trailing,
+    this.onTap,
+  });
+
+  final IconData icon;
+  final Color iconBg;
+  final String title;
+  final String? subtitle;
+  final Color? subtitleColor;
+  final String? trailingValue;
+  final Color? trailingValueColor;
+  final Widget? trailing;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      onTap: onTap,
+      child: Padding(
+        padding: EdgeInsets.symmetric(
+          horizontal: 14,
+          vertical: subtitle != null ? 10.5 : 12.5,
+        ),
+        child: Row(
           children: [
-            Text(
-              title,
-              style: TextStyle(
-                fontSize: 12,
-                fontWeight: FontWeight.w700,
-                color: MobileTheme.textMuted,
+            _IconBadge(icon: icon, bgColor: iconBg),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w500,
+                      color: MobileTheme.text,
+                    ),
+                  ),
+                  if (subtitle != null && subtitle!.isNotEmpty) ...[
+                    const SizedBox(height: 1.5),
+                    Text(
+                      subtitle!,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: subtitleColor ?? MobileTheme.textMuted,
+                      ),
+                    ),
+                  ],
+                ],
               ),
             ),
-            const SizedBox(height: 4),
-            ...children,
+            const SizedBox(width: 8),
+            if (trailing != null)
+              trailing!
+            else
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (trailingValue != null) ...[
+                    Text(
+                      trailingValue!,
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w500,
+                        color: trailingValueColor ?? MobileTheme.textMuted,
+                      ),
+                    ),
+                    const SizedBox(width: 2),
+                  ],
+                  Icon(
+                    Icons.chevron_right_rounded,
+                    size: 19,
+                    color: MobileTheme.textMuted.withValues(alpha: 0.7),
+                  ),
+                ],
+              ),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+class _SettingsSwitchRow extends StatelessWidget {
+  const _SettingsSwitchRow({
+    required this.icon,
+    required this.iconBg,
+    required this.title,
+    this.subtitle,
+    required this.value,
+    required this.onChanged,
+  });
+
+  final IconData icon;
+  final Color iconBg;
+  final String title;
+  final String? subtitle;
+  final bool value;
+  final Future<void> Function(bool enabled) onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: EdgeInsets.symmetric(
+        horizontal: 14,
+        vertical: subtitle != null ? 8.5 : 8,
+      ),
+      child: Row(
+        children: [
+          _IconBadge(icon: icon, bgColor: iconBg),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w500,
+                    color: MobileTheme.text,
+                  ),
+                ),
+                if (subtitle != null && subtitle!.isNotEmpty) ...[
+                  const SizedBox(height: 1.5),
+                  Text(
+                    subtitle!,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: MobileTheme.textMuted,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          _IosToggleSwitch(
+            value: value,
+            onChanged: (v) => onChanged(v),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _IosToggleSwitch extends StatelessWidget {
+  const _IosToggleSwitch({
+    required this.value,
+    required this.onChanged,
+  });
+
+  final bool value;
+  final ValueChanged<bool> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final trackColor = value
+        ? MobileTheme.jade
+        : (MobileTheme.isDark
+            ? Colors.white.withValues(alpha: 0.20)
+            : const Color(0xFFE5E5EA));
+    return GestureDetector(
+      onTap: () => onChanged(!value),
+      behavior: HitTestBehavior.opaque,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 180),
+        curve: Curves.easeOutCubic,
+        width: 46,
+        height: 27,
+        padding: const EdgeInsets.all(2.2),
+        decoration: BoxDecoration(
+          color: trackColor,
+          borderRadius: BorderRadius.circular(999),
+        ),
+        child: AnimatedAlign(
+          duration: const Duration(milliseconds: 180),
+          curve: Curves.easeOutCubic,
+          alignment: value ? Alignment.centerRight : Alignment.centerLeft,
+          child: Container(
+            width: 22.6,
+            height: 22.6,
+            decoration: BoxDecoration(
+              color: Colors.white,
+              shape: BoxShape.circle,
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: 0.16),
+                  blurRadius: 4,
+                  offset: const Offset(0, 1.5),
+                ),
+              ],
+            ),
+          ),
         ),
       ),
     );
