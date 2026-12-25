@@ -24,6 +24,27 @@ class _FakePetApi extends SwarmApiClient {
 
   String? lastAction;
   Map<String, dynamic>? lastPatch;
+  Map<String, dynamic>? lastAddedReminder;
+  String? lastToggledReminderId;
+  bool? lastToggledReminderEnabled;
+  String? lastDeletedReminderId;
+  List<PetReminder> _reminders = <PetReminder>[
+    const PetReminder(
+      id: 'rem-init',
+      label: '喝水休息',
+      kind: 'daily',
+      time: '10:30',
+      enabled: true,
+    ),
+  ];
+
+  PetState _buildState({PetConfig? config}) => PetState(
+        date: '2026-12-25',
+        vitals: const PetVitals(hunger: 98, energy: 70, mood: 99, affection: 145),
+        daily: const PetDailyStats(waterToday: 6, feedCountToday: 4),
+        config: config ?? const PetConfig(festivalTheme: 'auto', waterGoal: 8),
+        reminders: List<PetReminder>.of(_reminders),
+      );
 
   @override
   Future<PetState?> fetchPetState() async => null;
@@ -65,12 +86,77 @@ class _FakePetApi extends SwarmApiClient {
   @override
   Future<PetState?> patchPetConfig(Map<String, dynamic> patch) async {
     lastPatch = patch;
-    return PetState(
-      date: '2026-12-25',
+    return _buildState(
       config: PetConfig(
         festivalTheme: (patch['festival_theme'] as String?) ?? 'auto',
+        weatherCity: (patch['weather_city'] as String?) ?? '',
+        birthdayMmdd: (patch['birthday_mmdd'] as String?) ?? '',
+        waterMinutes: (patch['water_minutes'] as int?) ?? 60,
+        waterGoal: (patch['water_goal'] as int?) ?? 8,
+        sedentaryMinutes: (patch['sedentary_minutes'] as int?) ?? 45,
+        weatherEnabled: (patch['weather_enabled'] as bool?) ?? true,
+        bubbleEnabled: (patch['bubble_enabled'] as bool?) ?? true,
+        quietWhenSleeping: (patch['quiet_when_sleeping'] as bool?) ?? true,
       ),
     );
+  }
+
+  @override
+  Future<PetState?> addPetReminder({
+    required String label,
+    required String kind,
+    String time = '',
+    int everyMinutes = 0,
+  }) async {
+    lastAddedReminder = <String, dynamic>{
+      'label': label,
+      'kind': kind,
+      'time': time,
+      'every_minutes': everyMinutes,
+    };
+    _reminders.add(
+      PetReminder(
+        id: 'rem-new',
+        label: label,
+        kind: kind,
+        time: time,
+        everyMinutes: everyMinutes,
+        enabled: true,
+      ),
+    );
+    return _buildState();
+  }
+
+  @override
+  Future<PetState?> patchPetReminder(
+    String rid, {
+    bool? enabled,
+    String? lastFiredKey,
+  }) async {
+    lastToggledReminderId = rid;
+    lastToggledReminderEnabled = enabled;
+    _reminders = _reminders
+        .map(
+          (r) => r.id == rid
+              ? PetReminder(
+                  id: r.id,
+                  label: r.label,
+                  kind: r.kind,
+                  time: r.time,
+                  everyMinutes: r.everyMinutes,
+                  enabled: enabled ?? r.enabled,
+                )
+              : r,
+        )
+        .toList();
+    return _buildState();
+  }
+
+  @override
+  Future<PetState?> deletePetReminder(String rid) async {
+    lastDeletedReminderId = rid;
+    _reminders.removeWhere((r) => r.id == rid);
+    return _buildState();
   }
 }
 
@@ -183,7 +269,18 @@ void main() {
       vitals: PetVitals(hunger: 75, energy: 60, mood: 95, affection: 143),
       daily: PetDailyStats(waterToday: 6, feedCountToday: 3),
       config: PetConfig(festivalTheme: 'auto', waterGoal: 8),
+      reminders: <PetReminder>[
+        PetReminder(
+          id: 'rem-init',
+          label: '喝水休息',
+          kind: 'daily',
+          time: '10:30',
+          enabled: true,
+        ),
+      ],
     );
+    bool? toggledFloat;
+    bool? toggledNotify;
     const weather = PetWeather(
       ok: true,
       city: '深圳',
@@ -217,8 +314,9 @@ void main() {
                     notificationsEnabled: true,
                     onStateUpdated: (_) {},
                     onWeatherUpdated: (_) {},
-                    onToggleFloatingVisible: (_) async {},
-                    onToggleNotificationsEnabled: (_) async {},
+                    onToggleFloatingVisible: (v) async => toggledFloat = v,
+                    onToggleNotificationsEnabled: (v) async =>
+                        toggledNotify = v,
                     onActionFeedback: (_, _) {},
                   );
                 },
@@ -251,6 +349,63 @@ void main() {
     await tester.pump(const Duration(milliseconds: 250));
     expect(find.text('显示桌面悬浮大肥鱼'), findsOneWidget);
     expect(find.text('喝水 / 久坐 / 下雨手机通知'), findsOneWidget);
+
+    // 1. Tap local switch rows directly by row text
+    await tester.tap(find.text('显示桌面悬浮大肥鱼'));
+    await tester.pump(const Duration(milliseconds: 150));
+    expect(toggledFloat, isFalse);
+    expect(find.text('已隐藏桌面悬浮大肥鱼'), findsOneWidget);
+
+    await tester.tap(find.text('喝水 / 久坐 / 下雨手机通知'));
+    await tester.pump(const Duration(milliseconds: 150));
+    expect(toggledNotify, isFalse);
+    expect(find.text('已暂停灵宠手机通知'), findsOneWidget);
+
+    // 2. Tap synced preference toggle row
+    await tester.tap(find.text('小憩睡眠时保持静默'));
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(api.lastPatch?['quiet_when_sleeping'], isFalse);
+
+    // 3. Open Edit Config dialog, save normalized birthday & city
+    await tester.ensureVisible(find.text('编辑'));
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.tap(find.text('编辑'));
+    await tester.pump(const Duration(milliseconds: 350));
+    expect(find.text('调整天气与健康提醒'), findsOneWidget);
+    await tester.enterText(find.byType(TextField).at(0), '上海');
+    await tester.enterText(find.byType(TextField).at(1), '5-20');
+    await tester.tap(find.text('保存同步'));
+    await tester.pump(const Duration(milliseconds: 350));
+    expect(api.lastPatch?['weather_city'], '上海');
+    expect(api.lastPatch?['birthday_mmdd'], '05-20');
+    expect(find.text('已同步灵宠与天气设置'), findsOneWidget);
+
+    // 4. Open Add Reminder dialog, test validation + 9:30 normalization
+    await tester.ensureVisible(find.text('新增'));
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.tap(find.text('新增'));
+    await tester.pump(const Duration(milliseconds: 350));
+    await tester.tap(find.text('添加'));
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.text('请先输入提醒内容'), findsOneWidget);
+    await tester.enterText(find.byType(TextField).at(0), '喝杯热茶');
+    await tester.enterText(find.byType(TextField).at(1), '9：30');
+    await tester.tap(find.text('添加'));
+    await tester.pump(const Duration(milliseconds: 350));
+    expect(api.lastAddedReminder?['label'], '喝杯热茶');
+    expect(api.lastAddedReminder?['time'], '09:30');
+
+    // 5. Toggle & delete existing reminder
+    await tester.ensureVisible(find.text('喝水休息'));
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.tap(find.text('喝水休息'));
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(api.lastToggledReminderId, 'rem-init');
+    expect(api.lastToggledReminderEnabled, isFalse);
+
+    await tester.tap(find.byTooltip('删除提醒').first);
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(api.lastDeletedReminderId, 'rem-init');
 
     expect(tester.takeException(), isNull);
   });

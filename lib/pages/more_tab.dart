@@ -1188,51 +1188,54 @@ class _SettingsSwitchRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Padding(
-      padding: EdgeInsets.symmetric(
-        horizontal: 14,
-        vertical: subtitle != null ? 8.5 : 8,
-      ),
-      child: Row(
-        children: [
-          _IconBadge(icon: icon, bgColor: iconBg),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 15,
-                    fontWeight: FontWeight.w500,
-                    color: MobileTheme.text,
-                  ),
-                ),
-                if (subtitle != null && subtitle!.isNotEmpty) ...[
-                  const SizedBox(height: 1.5),
+    return InkWell(
+      onTap: () {
+        HapticFeedback.selectionClick();
+        onChanged(!value);
+      },
+      child: Padding(
+        padding: EdgeInsets.symmetric(
+          horizontal: 14,
+          vertical: subtitle != null ? 8.5 : 8,
+        ),
+        child: Row(
+          children: [
+            _IconBadge(icon: icon, bgColor: iconBg),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
                   Text(
-                    subtitle!,
+                    title,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
-                      fontSize: 12,
-                      color: MobileTheme.textMuted,
+                      fontSize: 15,
+                      fontWeight: FontWeight.w500,
+                      color: MobileTheme.text,
                     ),
                   ),
+                  if (subtitle != null && subtitle!.isNotEmpty) ...[
+                    const SizedBox(height: 1.5),
+                    Text(
+                      subtitle!,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: MobileTheme.textMuted,
+                      ),
+                    ),
+                  ],
                 ],
-              ],
+              ),
             ),
-          ),
-          const SizedBox(width: 8),
-          _IosToggleSwitch(
-            value: value,
-            onChanged: (v) => onChanged(v),
-          ),
-        ],
+            const SizedBox(width: 8),
+            _IosToggleSwitch(value: value),
+          ],
+        ),
       ),
     );
   }
@@ -1241,11 +1244,9 @@ class _SettingsSwitchRow extends StatelessWidget {
 class _IosToggleSwitch extends StatelessWidget {
   const _IosToggleSwitch({
     required this.value,
-    required this.onChanged,
   });
 
   final bool value;
-  final ValueChanged<bool> onChanged;
 
   @override
   Widget build(BuildContext context) {
@@ -1254,40 +1255,33 @@ class _IosToggleSwitch extends StatelessWidget {
         : (MobileTheme.isDark
             ? Colors.white.withValues(alpha: 0.20)
             : const Color(0xFFE5E5EA));
-    return GestureDetector(
-      onTap: () {
-        HapticFeedback.selectionClick();
-        onChanged(!value);
-      },
-      behavior: HitTestBehavior.opaque,
-      child: AnimatedContainer(
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 180),
+      curve: Curves.easeOutCubic,
+      width: 46,
+      height: 27,
+      padding: const EdgeInsets.all(2.2),
+      decoration: BoxDecoration(
+        color: trackColor,
+        borderRadius: BorderRadius.circular(999),
+      ),
+      child: AnimatedAlign(
         duration: const Duration(milliseconds: 180),
         curve: Curves.easeOutCubic,
-        width: 46,
-        height: 27,
-        padding: const EdgeInsets.all(2.2),
-        decoration: BoxDecoration(
-          color: trackColor,
-          borderRadius: BorderRadius.circular(999),
-        ),
-        child: AnimatedAlign(
-          duration: const Duration(milliseconds: 180),
-          curve: Curves.easeOutCubic,
-          alignment: value ? Alignment.centerRight : Alignment.centerLeft,
-          child: Container(
-            width: 22.6,
-            height: 22.6,
-            decoration: BoxDecoration(
-              color: Colors.white,
-              shape: BoxShape.circle,
-              boxShadow: [
-                BoxShadow(
-                  color: Colors.black.withValues(alpha: 0.16),
-                  blurRadius: 4,
-                  offset: const Offset(0, 1.5),
-                ),
-              ],
-            ),
+        alignment: value ? Alignment.centerRight : Alignment.centerLeft,
+        child: Container(
+          width: 22.6,
+          height: 22.6,
+          decoration: BoxDecoration(
+            color: Colors.white,
+            shape: BoxShape.circle,
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: 0.16),
+                blurRadius: 4,
+                offset: const Offset(0, 1.5),
+              ),
+            ],
           ),
         ),
       ),

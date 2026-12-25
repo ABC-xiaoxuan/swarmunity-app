@@ -359,7 +359,11 @@ class _NativeShellPageState extends State<NativeShellPage>
 
   Future<void> _openPetSheet() async {
     final st = _petState ?? await _api.fetchPetState();
-    if (!mounted || st == null) return;
+    if (!mounted) return;
+    if (st == null) {
+      _showSnack('暂未连上灵宠插件，请检查节点连接或确认插件已启用', isError: true);
+      return;
+    }
     if (_petState == null) {
       setState(() => _petState = st);
     }

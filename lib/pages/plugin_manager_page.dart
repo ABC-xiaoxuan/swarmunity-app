@@ -331,11 +331,18 @@ class _PluginManagerPageState extends State<PluginManagerPage> {
     final busy = _togglingIds.contains(p.id);
     final hasErr = p.backendError.isNotEmpty || p.manifestError.isNotEmpty;
 
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
+    return InkWell(
+      onTap: busy
+          ? null
+          : () {
+              HapticFeedback.selectionClick();
+              _toggleRemotePlugin(p, !p.enabled);
+            },
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
           Padding(
             padding: const EdgeInsets.only(top: 2),
             child: Container(
@@ -454,9 +461,9 @@ class _PluginManagerPageState extends State<PluginManagerPage> {
                 )
               : _PluginIosSwitch(
                   value: p.enabled,
-                  onChanged: (v) => _toggleRemotePlugin(p, v),
                 ),
         ],
+      ),
       ),
     );
   }
@@ -557,54 +564,60 @@ class _PluginToggleRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-      child: Row(
-        children: [
-          Container(
-            width: 30,
-            height: 30,
-            decoration: BoxDecoration(
-              color: value ? iconBg : MobileTheme.bgSubtle,
-              borderRadius: BorderRadius.circular(8),
+    return InkWell(
+      onTap: () {
+        HapticFeedback.selectionClick();
+        onChanged(!value);
+      },
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        child: Row(
+          children: [
+            Container(
+              width: 30,
+              height: 30,
+              decoration: BoxDecoration(
+                color: value ? iconBg : MobileTheme.bgSubtle,
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: Icon(
+                icon,
+                size: 17.5,
+                color: value ? Colors.white : MobileTheme.textMuted,
+              ),
             ),
-            child: Icon(
-              icon,
-              size: 17.5,
-              color: value ? Colors.white : MobileTheme.textMuted,
-            ),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 15,
-                    fontWeight: FontWeight.w500,
-                    color: MobileTheme.text,
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w500,
+                      color: MobileTheme.text,
+                    ),
                   ),
-                ),
-                const SizedBox(height: 1.5),
-                Text(
-                  subtitle,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: MobileTheme.textMuted,
+                  const SizedBox(height: 1.5),
+                  Text(
+                    subtitle,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: MobileTheme.textMuted,
+                    ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
-          ),
-          const SizedBox(width: 8),
-          _PluginIosSwitch(value: value, onChanged: onChanged),
-        ],
+            const SizedBox(width: 8),
+            _PluginIosSwitch(value: value),
+          ],
+        ),
       ),
     );
   }
@@ -613,11 +626,9 @@ class _PluginToggleRow extends StatelessWidget {
 class _PluginIosSwitch extends StatelessWidget {
   const _PluginIosSwitch({
     required this.value,
-    required this.onChanged,
   });
 
   final bool value;
-  final ValueChanged<bool> onChanged;
 
   @override
   Widget build(BuildContext context) {
@@ -626,40 +637,33 @@ class _PluginIosSwitch extends StatelessWidget {
         : (MobileTheme.isDark
             ? Colors.white.withValues(alpha: 0.20)
             : const Color(0xFFE5E5EA));
-    return GestureDetector(
-      onTap: () {
-        HapticFeedback.selectionClick();
-        onChanged(!value);
-      },
-      behavior: HitTestBehavior.opaque,
-      child: AnimatedContainer(
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 180),
+      curve: Curves.easeOutCubic,
+      width: 46,
+      height: 27,
+      padding: const EdgeInsets.all(2.2),
+      decoration: BoxDecoration(
+        color: trackColor,
+        borderRadius: BorderRadius.circular(999),
+      ),
+      child: AnimatedAlign(
         duration: const Duration(milliseconds: 180),
         curve: Curves.easeOutCubic,
-        width: 46,
-        height: 27,
-        padding: const EdgeInsets.all(2.2),
-        decoration: BoxDecoration(
-          color: trackColor,
-          borderRadius: BorderRadius.circular(999),
-        ),
-        child: AnimatedAlign(
-          duration: const Duration(milliseconds: 180),
-          curve: Curves.easeOutCubic,
-          alignment: value ? Alignment.centerRight : Alignment.centerLeft,
-          child: Container(
-            width: 22.6,
-            height: 22.6,
-            decoration: BoxDecoration(
-              color: Colors.white,
-              shape: BoxShape.circle,
-              boxShadow: [
-                BoxShadow(
-                  color: Colors.black.withValues(alpha: 0.16),
-                  blurRadius: 4,
-                  offset: const Offset(0, 1.5),
-                ),
-              ],
-            ),
+        alignment: value ? Alignment.centerRight : Alignment.centerLeft,
+        child: Container(
+          width: 22.6,
+          height: 22.6,
+          decoration: BoxDecoration(
+            color: Colors.white,
+            shape: BoxShape.circle,
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: 0.16),
+                blurRadius: 4,
+                offset: const Offset(0, 1.5),
+              ),
+            ],
           ),
         ),
       ),
