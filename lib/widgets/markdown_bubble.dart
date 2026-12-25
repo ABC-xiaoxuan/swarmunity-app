@@ -8,6 +8,7 @@ import '../core/download_service.dart';
 import '../core/mobile_theme.dart';
 import '../core/swarm_api_client.dart';
 import '../models/swarm_models.dart';
+import '../pages/file_viewer_page.dart';
 
 /// 通用消息气泡（同时服务于「会话详情」与「常驻助理」），支持 Markdown 渲染、
 /// 代码块一键复制、思考/工具/进度过程折叠与图片缩略图预览，全面适配浅/深色主题。
@@ -242,9 +243,22 @@ class ChatMessageBubble extends StatelessWidget {
                     ),
                   },
                   styleSheet: _markdownStyleSheet(context),
-                  onTapLink: (_, href, _) {
-                    if (href == null || href.isEmpty) return;
-                    final resolved = Uri.tryParse(api.resolveUrl(href));
+                  onTapLink: (text, href, _) {
+                    if (href == null || href.trim().isEmpty) return;
+                    final cleaned = href.trim();
+                    if (FileViewerPage.shouldOpenInApp(cleaned, api)) {
+                      Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                          builder: (_) => FileViewerPage(
+                            api: api,
+                            targetPath: cleaned,
+                            titleHint: text,
+                          ),
+                        ),
+                      );
+                      return;
+                    }
+                    final resolved = Uri.tryParse(cleaned);
                     if (resolved != null) {
                       launchUrl(
                         resolved,

@@ -9,6 +9,7 @@ import 'package:swarmunity_app/core/url_utils.dart';
 import 'package:swarmunity_app/models/node_config.dart';
 import 'package:swarmunity_app/models/swarm_models.dart';
 import 'package:swarmunity_app/models/token_receipt_models.dart';
+import 'package:swarmunity_app/pages/file_viewer_page.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -500,6 +501,76 @@ void main() {
       );
       expect(OtaUpdateService.isNewerVersion(cur, same), isFalse);
       expect(OtaUpdateService.compareSemver('1.10.0', '1.2.9'), greaterThan(0));
+    });
+
+    test('FileViewerPage 精准区分本地文件链接与外部网页链接，并解析行号范围', () {
+      final api = SwarmApiClient(
+        node: NodeConfig(
+          id: 'n1',
+          name: '中继',
+          mode: NodeMode.relay,
+          url: 'https://relay.example.com/zl',
+          nodeId: 'mac',
+          password: 'pw',
+          createdAt: DateTime.utc(2026, 12, 25),
+        ),
+        authService: RelayAuthService(),
+      );
+
+      // 本地文件 / 节点媒体链接 -> App 内直接打开
+      expect(
+        FileViewerPage.shouldOpenInApp(
+          'file:///Volumes/hiksemi512/swarmunity-app/README.md',
+          api,
+        ),
+        isTrue,
+      );
+      expect(
+        FileViewerPage.shouldOpenInApp('/Users/demo/project/main.dart#L10-L25', api),
+        isTrue,
+      );
+      expect(
+        FileViewerPage.shouldOpenInApp('C:\\work\\app.py', api),
+        isTrue,
+      );
+      expect(
+        FileViewerPage.shouldOpenInApp('lib/main.dart', api),
+        isTrue,
+      );
+      expect(
+        FileViewerPage.shouldOpenInApp(
+          'https://relay.example.com/zl/api/media/raw?path=%2Ftmp%2Fa.md',
+          api,
+        ),
+        isTrue,
+      );
+
+      // 外部普通网页链接 -> 外部浏览器
+      expect(
+        FileViewerPage.shouldOpenInApp('https://github.com/swfly/Swarmunity', api),
+        isFalse,
+      );
+      expect(
+        FileViewerPage.shouldOpenInApp('https://app.notion.com/p/1234', api),
+        isFalse,
+      );
+
+      // 行号与路径清洗
+      final r1 = FileViewerPage.parseLineRange('file:///tmp/a.dart#L12-L30');
+      expect(r1.startLine, 12);
+      expect(r1.endLine, 30);
+      expect(r1.contains(20), isTrue);
+      expect(r1.contains(31), isFalse);
+      expect(
+        FileViewerPage.normalizeInspectPath('file:///tmp/a.dart#L12-L30'),
+        'file:///tmp/a.dart',
+      );
+      expect(
+        FileViewerPage.normalizeInspectPath(
+          'https://relay.example.com/zl/api/media/raw?path=%2Ftmp%2Fa.md',
+        ),
+        '/tmp/a.md',
+      );
     });
   });
 }

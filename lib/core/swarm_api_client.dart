@@ -158,6 +158,96 @@ class SwarmApiClient {
     return TokenReceiptData.fromJson(data);
   }
 
+  /// 查看节点本机文件/目录元信息（对齐 Web ResultViewerModal 的 `/api/media/inspect`）。
+  Future<Map<String, dynamic>> inspectMedia(String path) async {
+    final encoded = Uri.encodeQueryComponent(path);
+    return _requestJson(
+      'GET',
+      '/api/media/inspect?path=$encoded',
+      customTimeout: const Duration(seconds: 25),
+    );
+  }
+
+  /// 生成 `/api/media/raw` 访问地址（自动适配中继子路径）。
+  String mediaRawUrl(String path, {bool download = false}) {
+    final encoded = Uri.encodeQueryComponent(path);
+    return resolveUrl(
+      '/api/media/raw?path=$encoded${download ? '&download=1' : ''}',
+    );
+  }
+
+  /// 生成 `/api/media/render` 渲染地址（适配 EXR/HDR 及缩略图）。
+  String mediaRenderUrl(
+    String path, {
+    int maxDim = 1600,
+    String tm = 'none',
+  }) {
+    final encoded = Uri.encodeQueryComponent(path);
+    return resolveUrl(
+      '/api/media/render?path=$encoded&max_dim=$maxDim&tm=${Uri.encodeQueryComponent(tm)}',
+    );
+  }
+
+  /// 拉取文本文件内容（带中继 Cookie 与 401 自动续期，最多截断至 220 KB 避免移动端卡顿）。
+  Future<String> fetchMediaText(
+    String path, {
+    int maxChars = 220000,
+    bool allowRetryAuth = true,
+  }) async {
+    final uri = Uri.parse(mediaRawUrl(path));
+    final client = HttpClient()..connectionTimeout = timeout;
+    try {
+      final req = await client.getUrl(uri).timeout(timeout);
+      if (cookieHeader.isNotEmpty) {
+        req.headers.set(HttpHeaders.cookieHeader, cookieHeader);
+      }
+      final res = await req.close().timeout(const Duration(seconds: 25));
+      if (res.statusCode == 401 && allowRetryAuth && node.isRelay) {
+        client.close(force: true);
+        final ok = await reloginRelay();
+        if (ok) {
+          return await fetchMediaText(
+            path,
+            maxChars: maxChars,
+            allowRetryAuth: false,
+          );
+        }
+        throw const SwarmApiException('登录已失效，请重新连接节点', statusCode: 401);
+      }
+      if (res.statusCode < 200 || res.statusCode >= 300) {
+        throw SwarmApiException(
+          '无法读取文件内容（HTTP ${res.statusCode}）',
+          statusCode: res.statusCode,
+        );
+      }
+      final bytesBuilder = BytesBuilder(copy: false);
+      const maxBytes = 512 * 1024;
+      await for (final chunk in res) {
+        if (bytesBuilder.length + chunk.length >= maxBytes) {
+          final remain = maxBytes - bytesBuilder.length;
+          if (remain > 0) {
+            bytesBuilder.add(chunk.sublist(0, remain));
+          }
+          break;
+        }
+        bytesBuilder.add(chunk);
+      }
+      final text = utf8.decode(bytesBuilder.takeBytes(), allowMalformed: true);
+      if (text.length > maxChars) {
+        return '${text.substring(0, maxChars)}\n\n…（文件较大，已截断预览；可点击右上角下载完整文件）';
+      }
+      return text;
+    } on SwarmApiException {
+      rethrow;
+    } on TimeoutException {
+      throw const SwarmApiException('读取文件超时，请重试');
+    } on SocketException catch (e) {
+      throw SwarmApiException('无法连接到节点（${e.message}）');
+    } finally {
+      client.close(force: true);
+    }
+  }
+
   Future<SessionMessagesPageData> fetchMessages(
     String workId, {
     int limit = 80,
