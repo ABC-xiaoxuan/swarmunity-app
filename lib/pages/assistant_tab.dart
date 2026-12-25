@@ -10,6 +10,7 @@ import '../core/swarm_api_client.dart';
 import '../models/swarm_models.dart';
 import '../widgets/brand_avatar.dart';
 import '../widgets/markdown_bubble.dart';
+import '../widgets/top_toast.dart';
 
 class _PendingAssistantImage {
   const _PendingAssistantImage({
@@ -508,15 +509,7 @@ class _AssistantTabState extends State<AssistantTab> {
 
   void _showSnack(String msg, {bool isError = false}) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(
-        SnackBar(
-          content: Text(msg),
-          backgroundColor: isError ? MobileTheme.coral : null,
-          behavior: SnackBarBehavior.floating,
-        ),
-      );
+    TopToast.show(context, msg, isError: isError);
   }
 
   @override

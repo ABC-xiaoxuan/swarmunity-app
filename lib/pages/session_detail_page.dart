@@ -11,6 +11,7 @@ import '../models/swarm_models.dart';
 import '../widgets/markdown_bubble.dart';
 import '../widgets/model_picker_sheet.dart';
 import '../widgets/prediction_bar.dart';
+import '../widgets/top_toast.dart';
 import 'file_viewer_page.dart';
 
 class _PendingUploadImage {
@@ -605,15 +606,7 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
 
   void _showSnack(String msg, {bool isError = false}) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(
-        SnackBar(
-          content: Text(msg),
-          backgroundColor: isError ? MobileTheme.coral : null,
-          behavior: SnackBarBehavior.floating,
-        ),
-      );
+    TopToast.show(context, msg, isError: isError);
   }
 
   @override

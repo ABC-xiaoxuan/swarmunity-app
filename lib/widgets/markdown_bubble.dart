@@ -9,6 +9,7 @@ import '../core/mobile_theme.dart';
 import '../core/swarm_api_client.dart';
 import '../models/swarm_models.dart';
 import '../pages/file_viewer_page.dart';
+import 'top_toast.dart';
 
 /// 通用消息气泡（同时服务于「会话详情」与「常驻助理」），支持 Markdown 渲染、
 /// 代码块一键复制、思考/工具/进度过程折叠与图片缩略图预览，全面适配浅/深色主题。
@@ -397,14 +398,11 @@ class ChatMessageBubble extends StatelessWidget {
 
   void _copyText(BuildContext context, String text, String hint) {
     Clipboard.setData(ClipboardData(text: text));
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(
-        SnackBar(
-          content: Text(hint),
-          duration: const Duration(milliseconds: 1400),
-        ),
-      );
+    TopToast.show(
+      context,
+      hint,
+      duration: const Duration(milliseconds: 1400),
+    );
   }
 
   void _openImagePreview(BuildContext context, String url) {
@@ -445,16 +443,11 @@ class ChatMessageBubble extends StatelessWidget {
                         cookieHeader: api.cookieHeader,
                       );
                       if (!context.mounted) return;
-                      ScaffoldMessenger.of(context)
-                        ..hideCurrentSnackBar()
-                        ..showSnackBar(
-                          SnackBar(
-                            content: Text(res.message),
-                            backgroundColor: res.success
-                                ? null
-                                : MobileTheme.coral,
-                          ),
-                        );
+                      TopToast.show(
+                        context,
+                        res.message,
+                        isError: !res.success,
+                      );
                     },
                   ),
                   const SizedBox(width: 8),
@@ -720,14 +713,11 @@ class _CollapsibleBlockState extends State<_CollapsibleBlock> {
                       borderRadius: BorderRadius.circular(6),
                       onTap: () {
                         Clipboard.setData(ClipboardData(text: widget.content));
-                        ScaffoldMessenger.of(context)
-                          ..hideCurrentSnackBar()
-                          ..showSnackBar(
-                            const SnackBar(
-                              content: Text('已复制过程记录'),
-                              duration: Duration(milliseconds: 1200),
-                            ),
-                          );
+                        TopToast.show(
+                          context,
+                          '已复制过程记录',
+                          duration: const Duration(milliseconds: 1300),
+                        );
                       },
                       child: Padding(
                         padding: const EdgeInsets.symmetric(
