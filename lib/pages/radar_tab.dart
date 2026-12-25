@@ -198,10 +198,13 @@ class _RadarTabState extends State<RadarTab> {
                     FilledButton(
                       onPressed: _busy ? null : _triggerScan,
                       style: FilledButton.styleFrom(
-                        backgroundColor: MobileTheme.amber,
+                        backgroundColor: MobileTheme.accent,
                         foregroundColor: MobileTheme.onAccent,
                         visualDensity: VisualDensity.compact,
-                        padding: const EdgeInsets.symmetric(horizontal: 10),
+                        padding: const EdgeInsets.symmetric(horizontal: 11),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(999),
+                        ),
                       ),
                       child: Text(
                         _busy ? '启动中…' : '📡 扫一下',
@@ -276,7 +279,7 @@ class _RadarTabState extends State<RadarTab> {
               ),
             Expanded(
               child: RefreshIndicator(
-                color: MobileTheme.amber,
+                color: MobileTheme.accent,
                 onRefresh: widget.onRefresh,
                 child: visible.isEmpty
                     ? ListView(
@@ -308,14 +311,15 @@ class _RadarTabState extends State<RadarTab> {
                           final item = visible[idx];
                           return Container(
                             margin: const EdgeInsets.only(bottom: 10),
-                            padding: const EdgeInsets.all(12),
+                            padding: const EdgeInsets.all(13),
                             decoration: BoxDecoration(
                               color: MobileTheme.bgCard,
-                              borderRadius: BorderRadius.circular(12),
+                              borderRadius: BorderRadius.circular(14),
                               border: Border.all(
                                 color: item.status == 'pending'
-                                    ? MobileTheme.amberBorder
+                                    ? MobileTheme.accentBorder
                                     : MobileTheme.border,
+                                width: 0.85,
                               ),
                             ),
                             child: Column(
@@ -330,7 +334,7 @@ class _RadarTabState extends State<RadarTab> {
                                           vertical: 2,
                                         ),
                                         decoration: BoxDecoration(
-                                          color: MobileTheme.amberBg,
+                                          color: MobileTheme.accentBg,
                                           borderRadius:
                                               BorderRadius.circular(999),
                                         ),
@@ -339,7 +343,7 @@ class _RadarTabState extends State<RadarTab> {
                                           style: TextStyle(
                                             fontSize: 11,
                                             fontWeight: FontWeight.w600,
-                                            color: MobileTheme.amber,
+                                            color: MobileTheme.accent,
                                           ),
                                         ),
                                       ),
@@ -449,22 +453,23 @@ class _RadarFilterPill extends StatelessWidget {
         child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
           decoration: BoxDecoration(
-            color: selected ? MobileTheme.amberBg : MobileTheme.bgCard,
+            color: selected ? MobileTheme.accent : MobileTheme.bgCard,
             borderRadius: BorderRadius.circular(999),
-            border: Border.all(
-              color: selected
-                  ? MobileTheme.amber
-                  : warn
-                      ? MobileTheme.amberBorder
-                      : MobileTheme.border,
-            ),
+            border: selected
+                ? null
+                : Border.all(
+                    color: warn ? MobileTheme.coralBorder : MobileTheme.border,
+                    width: 0.8,
+                  ),
           ),
           child: Text(
             label,
             style: TextStyle(
               fontSize: 12,
               fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-              color: selected ? MobileTheme.amber : MobileTheme.textSoft,
+              color: selected
+                  ? MobileTheme.onAccent
+                  : (warn ? MobileTheme.coral : MobileTheme.textSoft),
             ),
           ),
         ),

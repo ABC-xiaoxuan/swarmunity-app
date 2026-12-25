@@ -252,6 +252,7 @@ class ManagedWorkItem {
     this.waitingSeconds = 0,
     this.model,
     this.mode = 'auto',
+    this.reasoningEffort = '',
     this.connected = false,
     this.createdAt = '',
     this.updatedAt = '',
@@ -280,6 +281,7 @@ class ManagedWorkItem {
   final int waitingSeconds;
   final String? model;
   final String mode;
+  final String reasoningEffort;
   final bool connected;
   final String createdAt;
   final String updatedAt;
@@ -388,6 +390,9 @@ class ManagedWorkItem {
       waitingSeconds: (json['waiting_seconds'] as num?)?.toInt() ?? 0,
       model: (json['model'] as String?) ?? (mem['model'] as String?),
       mode: (json['mode'] as String?) ?? (mem['mode'] as String?) ?? 'auto',
+      reasoningEffort: (json['reasoning_effort'] as String?)?.trim() ??
+          (mem['reasoning_effort'] as String?)?.trim() ??
+          '',
       connected: json['connected'] == true,
       createdAt: (json['created_at'] as String?) ?? '',
       updatedAt: (json['updated_at'] as String?) ?? '',

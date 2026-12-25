@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../core/mobile_theme.dart';
@@ -132,6 +133,7 @@ class _PetWeatherSheetState extends State<_PetWeatherSheet> {
     required String bubble,
   }) async {
     if (_busyAction) return;
+    HapticFeedback.lightImpact();
     setState(() {
       _busyAction = true;
       _previewAnim = anim;

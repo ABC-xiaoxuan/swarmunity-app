@@ -380,7 +380,7 @@ class _WorkbenchTabState extends State<WorkbenchTab> {
             // 1:1 复刻 m-inbox-list
             Expanded(
               child: RefreshIndicator(
-                color: MobileTheme.amber,
+                color: MobileTheme.accent,
                 backgroundColor: MobileTheme.bgCard,
                 onRefresh: widget.onRefresh,
                 child: widget.snapshot == null
@@ -389,7 +389,7 @@ class _WorkbenchTabState extends State<WorkbenchTab> {
                           SizedBox(height: 140),
                           Center(
                             child: CircularProgressIndicator(
-                              color: MobileTheme.amber,
+                              color: MobileTheme.accent,
                             ),
                           ),
                           SizedBox(height: 12),
@@ -438,7 +438,7 @@ class _WorkbenchTabState extends State<WorkbenchTab> {
                                 child: FilledButton(
                                   onPressed: widget.onOpenNewModal,
                                   style: FilledButton.styleFrom(
-                                    backgroundColor: MobileTheme.amber,
+                                    backgroundColor: MobileTheme.accent,
                                     foregroundColor: MobileTheme.onAccent,
                                   ),
                                   child: const Text('✨ 新建对话'),
@@ -575,14 +575,14 @@ class _FilterChip extends StatelessWidget {
           padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
           decoration: BoxDecoration(
             color: selected
-                ? MobileTheme.amberBg
+                ? MobileTheme.accentBg
                 : warn
                     ? MobileTheme.coralBg
                     : MobileTheme.bgCard,
             borderRadius: BorderRadius.circular(999),
             border: Border.all(
               color: selected
-                  ? MobileTheme.amber
+                  ? MobileTheme.accent
                   : warn
                       ? MobileTheme.coralBorder
                       : MobileTheme.border,
@@ -595,7 +595,7 @@ class _FilterChip extends StatelessWidget {
               fontSize: 12,
               fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
               color: selected
-                  ? MobileTheme.amber
+                  ? MobileTheme.accent
                   : warn
                       ? MobileTheme.coral
                       : MobileTheme.textSoft,
@@ -803,7 +803,7 @@ class _InboxRow extends StatelessWidget {
                       vertical: 6,
                     ),
                     decoration: BoxDecoration(
-                      color: MobileTheme.amber,
+                      color: MobileTheme.accent,
                       borderRadius: BorderRadius.circular(8),
                     ),
                     child: busy

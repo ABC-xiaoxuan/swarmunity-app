@@ -455,30 +455,47 @@ class _NodeListPageState extends State<NodeListPage> {
     return Scaffold(
       backgroundColor: MobileTheme.bg,
       appBar: AppBar(
-        backgroundColor: MobileTheme.bgElev,
+        backgroundColor: MobileTheme.bg,
         surfaceTintColor: Colors.transparent,
+        elevation: 0,
+        scrolledUnderElevation: 0,
+        titleSpacing: 16,
         title: Row(
           children: [
             Container(
-              width: 30,
-              height: 30,
+              width: 32,
+              height: 32,
               decoration: BoxDecoration(
-                color: MobileTheme.accentBg,
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(color: MobileTheme.accentBorder),
+                borderRadius: BorderRadius.circular(8.5),
+                border: Border.all(
+                  color: MobileTheme.border.withValues(alpha: 0.8),
+                  width: 0.8,
+                ),
               ),
-              child: Icon(
-                Icons.hub_rounded,
-                color: MobileTheme.accent,
-                size: 18,
+              clipBehavior: Clip.antiAlias,
+              child: Image.asset(
+                'assets/icon/app_icon_ui.png',
+                width: 32,
+                height: 32,
+                cacheWidth: 96,
+                fit: BoxFit.cover,
+                errorBuilder: (_, _, _) => Container(
+                  color: MobileTheme.accentBg,
+                  child: Icon(
+                    Icons.hub_rounded,
+                    color: MobileTheme.accent,
+                    size: 18,
+                  ),
+                ),
               ),
             ),
             const SizedBox(width: 10),
             Text(
               'Swarmunity',
               style: TextStyle(
-                fontWeight: FontWeight.w700,
-                letterSpacing: 0.3,
+                fontSize: 19,
+                fontWeight: FontWeight.w800,
+                letterSpacing: -0.3,
                 color: MobileTheme.text,
               ),
             ),
@@ -497,24 +514,26 @@ class _NodeListPageState extends State<NodeListPage> {
             ),
           ),
           Padding(
-            padding: const EdgeInsets.only(right: 10),
+            padding: const EdgeInsets.only(right: 12),
             child: FilledButton.icon(
               onPressed: _connecting ? null : () => _openNodeEditor(),
-              icon: const Icon(Icons.add_rounded, size: 18),
-              label: const Text('添加节点'),
+              icon: const Icon(Icons.add_rounded, size: 17),
+              label: const Text(
+                '添加节点',
+                style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+              ),
               style: FilledButton.styleFrom(
                 backgroundColor: MobileTheme.accent,
                 foregroundColor: MobileTheme.onAccent,
                 padding: const EdgeInsets.symmetric(horizontal: 12),
                 visualDensity: VisualDensity.compact,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(999),
+                ),
               ),
             ),
           ),
         ],
-        bottom: PreferredSize(
-          preferredSize: const Size.fromHeight(1),
-          child: Divider(height: 1, color: MobileTheme.border),
-        ),
       ),
       body: Stack(
         children: [
@@ -542,23 +561,36 @@ class _NodeListPageState extends State<NodeListPage> {
 
   Widget _buildAutoEnterBanner() {
     return Container(
-      margin: const EdgeInsets.fromLTRB(16, 12, 16, 10),
+      margin: const EdgeInsets.fromLTRB(16, 6, 16, 12),
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
       decoration: BoxDecoration(
         color: MobileTheme.bgCard,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: MobileTheme.border),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(
+          color: MobileTheme.isDark
+              ? MobileTheme.border
+              : MobileTheme.border.withValues(alpha: 0.65),
+          width: 0.8,
+        ),
       ),
       child: Column(
         children: [
           Row(
             children: [
-              Icon(
-                Icons.bolt_rounded,
-                size: 18,
-                color: MobileTheme.accent,
+              Container(
+                width: 28,
+                height: 28,
+                decoration: BoxDecoration(
+                  color: const Color(0xFF007AFF),
+                  borderRadius: BorderRadius.circular(7.5),
+                ),
+                child: const Icon(
+                  Icons.bolt_rounded,
+                  size: 16.5,
+                  color: Colors.white,
+                ),
               ),
-              const SizedBox(width: 8),
+              const SizedBox(width: 10),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -566,7 +598,7 @@ class _NodeListPageState extends State<NodeListPage> {
                     Text(
                       '启动自动进入上次节点',
                       style: TextStyle(
-                        fontSize: 13.5,
+                        fontSize: 14,
                         fontWeight: FontWeight.w600,
                         color: MobileTheme.text,
                       ),
@@ -583,21 +615,29 @@ class _NodeListPageState extends State<NodeListPage> {
               ),
               Switch(
                 value: _autoEnterLastNode,
-                activeThumbColor: MobileTheme.onAccent,
-                activeTrackColor: MobileTheme.accent,
+                activeThumbColor: Colors.white,
+                activeTrackColor: MobileTheme.jade,
                 onChanged: _connecting ? null : _toggleAutoEnter,
               ),
             ],
           ),
-          Divider(height: 10, color: MobileTheme.border),
+          Divider(height: 10, indent: 38, color: MobileTheme.border),
           Row(
             children: [
-              Icon(
-                Icons.notifications_active_outlined,
-                size: 18,
-                color: MobileTheme.amber,
+              Container(
+                width: 28,
+                height: 28,
+                decoration: BoxDecoration(
+                  color: const Color(0xFFFF3B30),
+                  borderRadius: BorderRadius.circular(7.5),
+                ),
+                child: const Icon(
+                  Icons.notifications_active_rounded,
+                  size: 16,
+                  color: Colors.white,
+                ),
               ),
-              const SizedBox(width: 8),
+              const SizedBox(width: 10),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -605,7 +645,7 @@ class _NodeListPageState extends State<NodeListPage> {
                     Text(
                       '后台保活系统通知',
                       style: TextStyle(
-                        fontSize: 13.5,
+                        fontSize: 14,
                         fontWeight: FontWeight.w600,
                         color: MobileTheme.text,
                       ),
@@ -622,8 +662,8 @@ class _NodeListPageState extends State<NodeListPage> {
               ),
               Switch(
                 value: _bgNotificationsEnabled,
-                activeThumbColor: MobileTheme.onAccent,
-                activeTrackColor: MobileTheme.accent,
+                activeThumbColor: Colors.white,
+                activeTrackColor: MobileTheme.jade,
                 onChanged: _connecting ? null : _toggleBgNotifications,
               ),
             ],
@@ -641,17 +681,27 @@ class _NodeListPageState extends State<NodeListPage> {
           mainAxisSize: MainAxisSize.min,
           children: [
             Container(
-              width: 68,
-              height: 68,
+              width: 72,
+              height: 72,
               decoration: BoxDecoration(
-                color: MobileTheme.bgCard,
                 borderRadius: BorderRadius.circular(18),
-                border: Border.all(color: MobileTheme.borderStrong),
+                border: Border.all(color: MobileTheme.border),
               ),
-              child: Icon(
-                Icons.dns_rounded,
-                size: 34,
-                color: MobileTheme.accent,
+              clipBehavior: Clip.antiAlias,
+              child: Image.asset(
+                'assets/icon/app_icon_ui.png',
+                width: 72,
+                height: 72,
+                cacheWidth: 192,
+                fit: BoxFit.cover,
+                errorBuilder: (_, _, _) => Container(
+                  color: MobileTheme.bgCard,
+                  child: Icon(
+                    Icons.dns_rounded,
+                    size: 34,
+                    color: MobileTheme.accent,
+                  ),
+                ),
               ),
             ),
             const SizedBox(height: 16),
@@ -788,7 +838,7 @@ class _NodeCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final badgeColor = node.isRelay ? MobileTheme.amber : MobileTheme.jade;
+    final badgeColor = node.isRelay ? MobileTheme.accent : MobileTheme.jade;
 
     return Container(
       margin: const EdgeInsets.only(bottom: 10),

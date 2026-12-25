@@ -1,6 +1,6 @@
 import 'dart:async';
-import 'dart:typed_data';
 
+import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -177,7 +177,7 @@ class _AssistantTabState extends State<AssistantTab> {
             ListTile(
               leading: Icon(
                 Icons.photo_library_outlined,
-                color: MobileTheme.amber,
+                color: MobileTheme.accent,
               ),
               title: const Text('从相册选图'),
               onTap: () {
@@ -188,7 +188,7 @@ class _AssistantTabState extends State<AssistantTab> {
             ListTile(
               leading: Icon(
                 Icons.camera_alt_outlined,
-                color: MobileTheme.amber,
+                color: MobileTheme.accent,
               ),
               title: Text('拍照直接发给${widget.brand.assistantName}'),
               onTap: () {
@@ -279,6 +279,7 @@ class _AssistantTabState extends State<AssistantTab> {
     final text = (quickPrompt ?? _inputCtrl.text).trim();
     if (text.isEmpty && _pendingImages.isEmpty) return;
     if (_sending) return;
+    HapticFeedback.lightImpact();
 
     setState(() => _sending = true);
     try {
@@ -479,7 +480,7 @@ class _AssistantTabState extends State<AssistantTab> {
                   FilledButton(
                     onPressed: widget.onOpenWebFallback,
                     style: FilledButton.styleFrom(
-                      backgroundColor: MobileTheme.amber,
+                      backgroundColor: MobileTheme.accent,
                       foregroundColor: MobileTheme.onAccent,
                       visualDensity: VisualDensity.compact,
                       padding: const EdgeInsets.symmetric(horizontal: 9),
@@ -503,12 +504,12 @@ class _AssistantTabState extends State<AssistantTab> {
                       ),
                       decoration: BoxDecoration(
                         color: widget.a2aUnreadCount > 0
-                            ? MobileTheme.amberBg
+                            ? MobileTheme.accentBg
                             : MobileTheme.bgCard,
                         borderRadius: BorderRadius.circular(9),
                         border: Border.all(
                           color: widget.a2aUnreadCount > 0
-                              ? MobileTheme.amberBorder
+                              ? MobileTheme.accentBorder
                               : MobileTheme.border,
                         ),
                       ),
@@ -609,7 +610,8 @@ class _AssistantTabState extends State<AssistantTab> {
             Expanded(
               child: _loading
                   ? Center(
-                      child: CircularProgressIndicator(color: MobileTheme.amber),
+                      child:
+                          CircularProgressIndicator(color: MobileTheme.accent),
                     )
                   : _error != null && messages.isEmpty
                       ? Center(
@@ -696,12 +698,12 @@ class _AssistantTabState extends State<AssistantTab> {
                       decoration: BoxDecoration(
                         color: _recordingVoice
                             ? MobileTheme.coralBg
-                            : MobileTheme.amberBg,
+                            : MobileTheme.accentBg,
                         borderRadius: BorderRadius.circular(9),
                         border: Border.all(
                           color: _recordingVoice
                               ? MobileTheme.coralBorder
-                              : MobileTheme.amberBorder,
+                              : MobileTheme.accentBorder,
                         ),
                       ),
                       child: Row(
@@ -713,7 +715,7 @@ class _AssistantTabState extends State<AssistantTab> {
                             size: 15,
                             color: _recordingVoice
                                 ? MobileTheme.coral
-                                : MobileTheme.amber,
+                                : MobileTheme.accent,
                           ),
                           const SizedBox(width: 6),
                           Expanded(
@@ -879,7 +881,7 @@ class _AssistantTabState extends State<AssistantTab> {
                             focusedBorder: OutlineInputBorder(
                               borderRadius: BorderRadius.circular(10),
                               borderSide:
-                                  BorderSide(color: MobileTheme.amber),
+                                  BorderSide(color: MobileTheme.accent),
                             ),
                           ),
                         ),
@@ -903,7 +905,7 @@ class _AssistantTabState extends State<AssistantTab> {
                         FilledButton(
                           onPressed: _sending ? null : () => _send(),
                           style: FilledButton.styleFrom(
-                            backgroundColor: MobileTheme.amber,
+                            backgroundColor: MobileTheme.accent,
                             foregroundColor: MobileTheme.onAccent,
                             visualDensity: VisualDensity.compact,
                             padding: const EdgeInsets.symmetric(

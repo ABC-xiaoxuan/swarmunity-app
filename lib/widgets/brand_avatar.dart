@@ -29,7 +29,7 @@ class BrandAvatar extends StatelessWidget {
       decoration: BoxDecoration(
         color: MobileTheme.bgCard,
         borderRadius: BorderRadius.circular(size * 0.28),
-        border: Border.all(color: MobileTheme.amberBorder, width: 1),
+        border: Border.all(color: MobileTheme.border, width: 0.9),
       ),
       clipBehavior: Clip.antiAlias,
       child: url.isNotEmpty && !url.toLowerCase().endsWith('.svg')
@@ -50,7 +50,7 @@ class BrandAvatar extends StatelessWidget {
       alignment: Alignment.center,
       child: Icon(
         Icons.hub_rounded,
-        color: MobileTheme.amber,
+        color: MobileTheme.accent,
         size: size * 0.56,
       ),
     );

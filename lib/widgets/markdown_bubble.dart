@@ -349,7 +349,7 @@ class ChatMessageBubble extends StatelessWidget {
                     tooltip: '保存到下载目录',
                     style: IconButton.styleFrom(
                       backgroundColor: Colors.black54,
-                      foregroundColor: MobileTheme.amber,
+                      foregroundColor: Colors.white,
                     ),
                     icon: const Icon(Icons.download_rounded),
                     onPressed: () async {

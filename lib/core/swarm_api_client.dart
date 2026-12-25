@@ -604,6 +604,7 @@ class SwarmApiClient {
     String? priority,
     String? model,
     String? mode,
+    String? reasoningEffort,
     bool? autoApprove,
     String? userStage,
     String? recapOneLine,
@@ -616,6 +617,7 @@ class SwarmApiClient {
     if (priority != null) body['priority'] = priority;
     if (model != null) body['model'] = model;
     if (mode != null) body['mode'] = mode;
+    if (reasoningEffort != null) body['reasoning_effort'] = reasoningEffort;
     if (autoApprove != null) body['auto_approve'] = autoApprove;
     if (userStage != null) body['user_stage'] = userStage;
     if (recapOneLine != null) body['recap_one_line'] = recapOneLine;
