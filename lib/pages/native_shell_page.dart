@@ -64,6 +64,7 @@ class _NativeShellPageState extends State<NativeShellPage>
   StreamSubscription<String>? _notifTapSub;
 
   int _tabIndex = 0; // 0 = 会话, 1 = 提示板, 2 = 助理, 3 = 设置
+  final ScrollController _workbenchScrollCtrl = ScrollController();
   DashboardSnapshot? _snapshot;
   SseConnectionState _sseState = SseConnectionState.connecting;
   BrandInfo _brand = const BrandInfo();
@@ -130,6 +131,7 @@ class _NativeShellPageState extends State<NativeShellPage>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _petTransientTimer?.cancel();
+    _workbenchScrollCtrl.dispose();
     _petScheduler.dispose();
     _petSpriteCache.dispose();
     _snapSub?.cancel();
@@ -789,6 +791,7 @@ class _NativeShellPageState extends State<NativeShellPage>
                         : null,
                     onOpenWebFallback: _openWebFallback,
                     onOpenNewModal: _openNewOrAdoptModal,
+                    scrollController: _workbenchScrollCtrl,
                   ),
                   RadarTab(
                     api: _api,
@@ -882,6 +885,14 @@ class _NativeShellPageState extends State<NativeShellPage>
             a2aUnreadCount: _a2aUnreadCount,
             assistantLabel: _brand.shortTab,
             onSelectTab: (idx) {
+              if (idx == _tabIndex && idx == 0 && _workbenchScrollCtrl.hasClients) {
+                _workbenchScrollCtrl.animateTo(
+                  0,
+                  duration: const Duration(milliseconds: 260),
+                  curve: Curves.easeOutCubic,
+                );
+                return;
+              }
               setState(() => _tabIndex = idx);
               if (idx == 1) _loadRadar();
               if (idx == 2) _loadBrand();

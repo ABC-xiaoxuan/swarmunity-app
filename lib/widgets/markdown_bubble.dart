@@ -19,12 +19,14 @@ class ChatMessageBubble extends StatelessWidget {
     required this.api,
     this.assistantLabel = 'Agent',
     this.baseDir,
+    this.onQuote,
   });
 
   final ChatMessage message;
   final SwarmApiClient api;
   final String assistantLabel;
   final String? baseDir;
+  final ValueChanged<String>? onQuote;
 
   @override
   Widget build(BuildContext context) {
@@ -50,79 +52,114 @@ class ChatMessageBubble extends StatelessWidget {
     return RepaintBoundary(
       child: Align(
         alignment: isUser ? Alignment.centerRight : Alignment.centerLeft,
-      child: Container(
-        constraints: BoxConstraints(
-          maxWidth: MediaQuery.of(context).size.width * (isUser ? 0.86 : 0.94),
-        ),
-        margin: const EdgeInsets.only(bottom: 10),
-        padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
-        decoration: BoxDecoration(
-          color: bubbleColor,
-          borderRadius: BorderRadius.only(
-            topLeft: const Radius.circular(14),
-            topRight: const Radius.circular(14),
-            bottomLeft: Radius.circular(isUser ? 14 : 4),
-            bottomRight: Radius.circular(isUser ? 4 : 14),
-          ),
-          border: Border.all(color: borderColor),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  isUser
-                      ? '你'
-                      : isError
-                          ? '错误'
-                          : assistantLabel,
-                  style: TextStyle(
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w700,
-                    color: isUser
-                        ? MobileTheme.accent
-                        : isError
-                            ? MobileTheme.coral
-                            : MobileTheme.indigo,
-                  ),
-                ),
-                if (message.streaming) ...[
-                  const SizedBox(width: 6),
-                  SizedBox(
-                    width: 10,
-                    height: 10,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 1.6,
-                      color: MobileTheme.amber,
-                    ),
-                  ),
-                  const SizedBox(width: 4),
-                  Text(
-                    '输出中…',
-                    style: TextStyle(fontSize: 10.5, color: MobileTheme.amber),
-                  ),
-                ],
-                const Spacer(),
-                if (message.text.trim().isNotEmpty)
-                  InkWell(
-                    borderRadius: BorderRadius.circular(6),
-                    onTap: () => _copyText(context, message.text, '已复制消息全文'),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 4,
-                        vertical: 2,
-                      ),
-                      child: Icon(
-                        Icons.copy_rounded,
-                        size: 14,
-                        color: MobileTheme.textMuted,
-                      ),
-                    ),
-                  ),
-              ],
+        child: GestureDetector(
+          onLongPress: message.text.trim().isEmpty
+              ? null
+              : () => _showBubbleMenu(context),
+          child: Container(
+            constraints: BoxConstraints(
+              maxWidth:
+                  MediaQuery.of(context).size.width * (isUser ? 0.85 : 0.94),
             ),
+            margin: const EdgeInsets.only(bottom: 10),
+            padding: const EdgeInsets.fromLTRB(13, 10, 13, 10),
+            decoration: BoxDecoration(
+              color: bubbleColor,
+              borderRadius: BorderRadius.only(
+                topLeft: const Radius.circular(16),
+                topRight: const Radius.circular(16),
+                bottomLeft: Radius.circular(isUser ? 16 : 5),
+                bottomRight: Radius.circular(isUser ? 5 : 16),
+              ),
+              border: (isUser && !MobileTheme.isDark)
+                  ? null
+                  : Border.all(
+                      color: borderColor.withValues(
+                        alpha: isError ? 1.0 : 0.72,
+                      ),
+                      width: 0.8,
+                    ),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      isUser
+                          ? '你'
+                          : isError
+                              ? '错误'
+                              : assistantLabel,
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w700,
+                        color: isUser
+                            ? MobileTheme.accent
+                            : isError
+                                ? MobileTheme.coral
+                                : MobileTheme.indigo,
+                      ),
+                    ),
+                    if (message.streaming) ...[
+                      const SizedBox(width: 6),
+                      SizedBox(
+                        width: 10,
+                        height: 10,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 1.6,
+                          color: MobileTheme.accent,
+                        ),
+                      ),
+                      const SizedBox(width: 4),
+                      Text(
+                        '输出中…',
+                        style: TextStyle(
+                          fontSize: 10.5,
+                          color: MobileTheme.accent,
+                        ),
+                      ),
+                    ],
+                    const Spacer(),
+                    if (message.text.trim().isNotEmpty && onQuote != null)
+                      InkWell(
+                        borderRadius: BorderRadius.circular(6),
+                        onTap: () {
+                          HapticFeedback.selectionClick();
+                          onQuote!(message.text);
+                        },
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 5,
+                            vertical: 2,
+                          ),
+                          child: Icon(
+                            Icons.format_quote_rounded,
+                            size: 15,
+                            color: MobileTheme.textMuted,
+                          ),
+                        ),
+                      ),
+                    if (message.text.trim().isNotEmpty)
+                      InkWell(
+                        borderRadius: BorderRadius.circular(6),
+                        onTap: () =>
+                            _copyText(context, message.text, '已复制消息全文'),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 4,
+                            vertical: 2,
+                          ),
+                          child: Icon(
+                            Icons.copy_rounded,
+                            size: 14,
+                            color: MobileTheme.textMuted,
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
             if (message.thinking.isNotEmpty) ...[
               const SizedBox(height: 6),
               _CollapsibleBlock(
@@ -286,6 +323,56 @@ class ChatMessageBubble extends StatelessWidget {
           ],
         ),
       ),
+      ),
+      ),
+    );
+  }
+
+  void _showBubbleMenu(BuildContext context) {
+    HapticFeedback.mediumImpact();
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: MobileTheme.bgCard,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+      ),
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const SizedBox(height: 8),
+            Container(
+              width: 36,
+              height: 4,
+              decoration: BoxDecoration(
+                color: MobileTheme.textMuted.withValues(alpha: 0.35),
+                borderRadius: BorderRadius.circular(999),
+              ),
+            ),
+            const SizedBox(height: 6),
+            ListTile(
+              leading: Icon(Icons.copy_rounded, color: MobileTheme.accent),
+              title: const Text('复制消息全文'),
+              onTap: () {
+                Navigator.of(ctx).pop();
+                _copyText(context, message.text, '已复制消息全文');
+              },
+            ),
+            if (onQuote != null)
+              ListTile(
+                leading: Icon(
+                  Icons.format_quote_rounded,
+                  color: MobileTheme.accent,
+                ),
+                title: const Text('引用此消息回复'),
+                onTap: () {
+                  Navigator.of(ctx).pop();
+                  onQuote!(message.text);
+                },
+              ),
+            const SizedBox(height: 6),
+          ],
+        ),
       ),
     );
   }
@@ -628,6 +715,32 @@ class _CollapsibleBlockState extends State<_CollapsibleBlock> {
                       ),
                     ),
                   ),
+                  if (_expanded)
+                    InkWell(
+                      borderRadius: BorderRadius.circular(6),
+                      onTap: () {
+                        Clipboard.setData(ClipboardData(text: widget.content));
+                        ScaffoldMessenger.of(context)
+                          ..hideCurrentSnackBar()
+                          ..showSnackBar(
+                            const SnackBar(
+                              content: Text('已复制过程记录'),
+                              duration: Duration(milliseconds: 1200),
+                            ),
+                          );
+                      },
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 5,
+                          vertical: 2,
+                        ),
+                        child: Icon(
+                          Icons.copy_rounded,
+                          size: 13,
+                          color: MobileTheme.textMuted,
+                        ),
+                      ),
+                    ),
                   Icon(
                     _expanded
                         ? Icons.keyboard_arrow_up_rounded
@@ -640,14 +753,17 @@ class _CollapsibleBlockState extends State<_CollapsibleBlock> {
             ),
           ),
           if (_expanded)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
-              child: SelectableText(
-                widget.content,
-                style: TextStyle(
-                  fontSize: 12,
-                  color: MobileTheme.textSoft,
-                  height: 1.45,
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 240),
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
+                child: SelectableText(
+                  widget.content,
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: MobileTheme.textSoft,
+                    height: 1.45,
+                  ),
                 ),
               ),
             ),

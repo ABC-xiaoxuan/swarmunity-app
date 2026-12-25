@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../core/mobile_theme.dart';
@@ -67,21 +68,31 @@ class MobileBottomDock extends StatelessWidget {
               ),
               Expanded(
                 child: InkWell(
-                  onTap: onTapNew,
+                  onTap: () {
+                    HapticFeedback.lightImpact();
+                    onTapNew();
+                  },
                   child: Column(
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
                       Container(
-                        width: 34,
-                        height: 28,
+                        width: 38,
+                        height: 30,
                         decoration: BoxDecoration(
                           color: MobileTheme.accent,
-                          borderRadius: BorderRadius.circular(10),
+                          borderRadius: BorderRadius.circular(11),
+                          boxShadow: [
+                            BoxShadow(
+                              color: MobileTheme.accent.withValues(alpha: 0.28),
+                              blurRadius: 8,
+                              offset: const Offset(0, 2),
+                            ),
+                          ],
                         ),
                         child: Icon(
                           Icons.add_rounded,
                           color: MobileTheme.onAccent,
-                          size: 20,
+                          size: 21,
                         ),
                       ),
                       const SizedBox(height: 2),
@@ -147,7 +158,10 @@ class _DockButton extends StatelessWidget {
     final effectiveBadgeColor = badgeColor ?? MobileTheme.coral;
     return Expanded(
       child: InkWell(
-        onTap: onTap,
+        onTap: () {
+          HapticFeedback.selectionClick();
+          onTap();
+        },
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [

@@ -110,6 +110,20 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
     super.dispose();
   }
 
+  void _quoteIntoInput(String rawText) {
+    final cleaned = rawText.trim().replaceAll(RegExp(r'\s+'), ' ');
+    if (cleaned.isEmpty) return;
+    final excerpt =
+        cleaned.length > 120 ? '${cleaned.substring(0, 120)}…' : cleaned;
+    final quote = '> $excerpt\n\n';
+    final current = _inputCtrl.text;
+    _inputCtrl.text = current.isEmpty ? quote : '$quote$current';
+    _inputCtrl.selection = TextSelection.fromPosition(
+      TextPosition(offset: _inputCtrl.text.length),
+    );
+    _showSnack('已引用到输入框');
+  }
+
   Future<void> _loadPrediction() async {
     final map = await widget.api.fetchPredictions();
     if (!mounted) return;
@@ -643,13 +657,18 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
       body: SafeArea(
         child: Column(
           children: [
-            // 1:1 复刻 MobileApp.jsx 48px 精简单行顶栏 m-chat-header
+            // Apple 风格精简单行顶栏
             Container(
-              height: 50,
+              height: 52,
               padding: const EdgeInsets.symmetric(horizontal: 6),
               decoration: BoxDecoration(
-                color: MobileTheme.bgElev,
-                border: Border(bottom: BorderSide(color: MobileTheme.border)),
+                color: MobileTheme.bg,
+                border: Border(
+                  bottom: BorderSide(
+                    color: MobileTheme.border.withValues(alpha: 0.65),
+                    width: 0.6,
+                  ),
+                ),
               ),
               child: Row(
                 children: [
@@ -719,10 +738,13 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
                     FilledButton(
                       onPressed: _wakeOrHibernate,
                       style: FilledButton.styleFrom(
-                        backgroundColor: MobileTheme.amber,
+                        backgroundColor: MobileTheme.accent,
                         foregroundColor: MobileTheme.onAccent,
                         visualDensity: VisualDensity.compact,
-                        padding: const EdgeInsets.symmetric(horizontal: 10),
+                        padding: const EdgeInsets.symmetric(horizontal: 11),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(999),
+                        ),
                       ),
                       child: const Text(
                         '⚡ 唤醒',
@@ -804,7 +826,7 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
                               vertical: 1.5,
                             ),
                             decoration: BoxDecoration(
-                              color: MobileTheme.amberBg,
+                              color: MobileTheme.accentBg,
                               borderRadius: BorderRadius.circular(5),
                             ),
                             child: Text(
@@ -812,7 +834,7 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
                               style: TextStyle(
                                 fontSize: 10.5,
                                 fontWeight: FontWeight.w700,
-                                color: MobileTheme.amber,
+                                color: MobileTheme.accent,
                               ),
                             ),
                           ),
@@ -964,6 +986,7 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
                           api: widget.api,
                           assistantLabel: item?.engineLabel ?? 'Agent',
                           baseDir: item?.cwd,
+                          onQuote: _quoteIntoInput,
                         );
                       },
                     ),
@@ -971,23 +994,47 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
                     Positioned(
                       right: 12,
                       bottom: 10,
-                      child: FilledButton(
-                        onPressed: _scrollToBottomSoon,
-                        style: FilledButton.styleFrom(
-                          backgroundColor: MobileTheme.bgCard,
-                          foregroundColor: MobileTheme.amber,
-                          side: BorderSide(color: MobileTheme.amberBorder),
-                          visualDensity: VisualDensity.compact,
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 12,
-                            vertical: 6,
+                      child: Material(
+                        color: MobileTheme.bgCard,
+                        elevation: 3,
+                        shadowColor: Colors.black.withValues(alpha: 0.14),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(999),
+                          side: BorderSide(
+                            color: MobileTheme.accentBorder,
+                            width: 0.9,
                           ),
                         ),
-                        child: const Text(
-                          '↓ 回到底部',
-                          style: TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w700,
+                        clipBehavior: Clip.antiAlias,
+                        child: InkWell(
+                          onTap: () {
+                            HapticFeedback.selectionClick();
+                            _scrollToBottomSoon();
+                          },
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 7,
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  Icons.arrow_downward_rounded,
+                                  size: 14,
+                                  color: MobileTheme.accent,
+                                ),
+                                const SizedBox(width: 4),
+                                Text(
+                                  '回到最新',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w700,
+                                    color: MobileTheme.accent,
+                                  ),
+                                ),
+                              ],
+                            ),
                           ),
                         ),
                       ),
@@ -1691,33 +1738,39 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
                     ),
                     isDense: true,
                     contentPadding: const EdgeInsets.symmetric(
-                      horizontal: 11,
-                      vertical: 9,
+                      horizontal: 14,
+                      vertical: 9.5,
                     ),
                     filled: true,
                     fillColor: MobileTheme.bgSubtle,
                     border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(10),
-                      borderSide: BorderSide(color: MobileTheme.border),
+                      borderRadius: BorderRadius.circular(20),
+                      borderSide: BorderSide.none,
                     ),
                     enabledBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(10),
-                      borderSide: BorderSide(color: MobileTheme.border),
+                      borderRadius: BorderRadius.circular(20),
+                      borderSide: BorderSide.none,
                     ),
                     focusedBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(10),
-                      borderSide: BorderSide(color: MobileTheme.accent),
+                      borderRadius: BorderRadius.circular(20),
+                      borderSide: BorderSide(
+                        color: MobileTheme.accentBorder,
+                        width: 1,
+                      ),
                     ),
                   ),
                 ),
               ),
-              const SizedBox(width: 4),
+              const SizedBox(width: 5),
               _MiniIconBtn(
                 icon: Icons.settings_outlined,
                 active: _showOptPopover,
-                onTap: () => setState(() => _showOptPopover = !_showOptPopover),
+                onTap: () {
+                  HapticFeedback.selectionClick();
+                  setState(() => _showOptPopover = !_showOptPopover);
+                },
               ),
-              const SizedBox(width: 4),
+              const SizedBox(width: 5),
               ValueListenableBuilder<TextEditingValue>(
                 valueListenable: _inputCtrl,
                 builder: (ctx, val, _) {
@@ -1734,8 +1787,11 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
                       backgroundColor: MobileTheme.accent,
                       foregroundColor: MobileTheme.onAccent,
                       visualDensity: VisualDensity.compact,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(999),
+                      ),
                       padding: const EdgeInsets.symmetric(
-                        horizontal: 12,
+                        horizontal: 14,
                         vertical: 10,
                       ),
                     ),

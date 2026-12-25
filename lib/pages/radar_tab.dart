@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../core/mobile_theme.dart';
@@ -142,28 +143,26 @@ class _RadarTabState extends State<RadarTab> {
         bottom: false,
         child: Column(
           children: [
-            // 1:1 复刻 m-topbar
+            // Apple 风格精简顶栏
             Container(
               height: 54,
-              padding: const EdgeInsets.symmetric(horizontal: 12),
-              decoration: BoxDecoration(
-                color: MobileTheme.bgElev,
-                border: Border(bottom: BorderSide(color: MobileTheme.border)),
-              ),
+              padding: const EdgeInsets.symmetric(horizontal: 14),
+              color: MobileTheme.bg,
               child: Row(
                 children: [
-                  BrandAvatar(brand: widget.brand, api: widget.api, size: 32),
-                  const SizedBox(width: 9),
+                  BrandAvatar(brand: widget.brand, api: widget.api, size: 34),
+                  const SizedBox(width: 10),
                   Expanded(
                     child: Column(
                       mainAxisAlignment: MainAxisAlignment.center,
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          '📡 聊天提示板',
+                          '聊天提示板',
                           style: TextStyle(
-                            fontSize: 15,
-                            fontWeight: FontWeight.w700,
+                            fontSize: 16.5,
+                            fontWeight: FontWeight.w800,
+                            letterSpacing: -0.3,
                             color: MobileTheme.text,
                           ),
                         ),
@@ -185,61 +184,88 @@ class _RadarTabState extends State<RadarTab> {
                   ),
                   if (scanning)
                     FilledButton(
-                      onPressed: _cancelScan,
+                      onPressed: () {
+                        HapticFeedback.lightImpact();
+                        _cancelScan();
+                      },
                       style: FilledButton.styleFrom(
                         backgroundColor: MobileTheme.coral,
                         foregroundColor: Colors.white,
                         visualDensity: VisualDensity.compact,
-                        padding: const EdgeInsets.symmetric(horizontal: 10),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        padding: const EdgeInsets.symmetric(horizontal: 12),
                       ),
                       child: const Text('⏹ 停止', style: TextStyle(fontSize: 12)),
                     )
                   else
-                    FilledButton(
-                      onPressed: _busy ? null : _triggerScan,
+                    FilledButton.icon(
+                      onPressed: _busy
+                          ? null
+                          : () {
+                              HapticFeedback.lightImpact();
+                              _triggerScan();
+                            },
+                      icon: const Icon(Icons.radar_rounded, size: 15),
+                      label: Text(
+                        _busy ? '启动中…' : '扫一下',
+                        style: const TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
                       style: FilledButton.styleFrom(
                         backgroundColor: MobileTheme.accent,
                         foregroundColor: MobileTheme.onAccent,
                         visualDensity: VisualDensity.compact,
-                        padding: const EdgeInsets.symmetric(horizontal: 11),
+                        padding: const EdgeInsets.symmetric(horizontal: 12),
                         shape: RoundedRectangleBorder(
                           borderRadius: BorderRadius.circular(999),
-                        ),
-                      ),
-                      child: Text(
-                        _busy ? '启动中…' : '📡 扫一下',
-                        style: const TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w700,
                         ),
                       ),
                     ),
                 ],
               ),
             ),
-            // Filter pills
-            Container(
-              height: 44,
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-              child: Row(
-                children: [
-                  _RadarFilterPill(
-                    label: '待安排 (${r?.pendingCount ?? 0})',
-                    selected: _filter == 'pending',
-                    warn: (r?.pendingCount ?? 0) > 0,
-                    onTap: () => setState(() => _filter = 'pending'),
-                  ),
-                  _RadarFilterPill(
-                    label: '已安排 (${r?.scheduledCount ?? 0})',
-                    selected: _filter == 'scheduled',
-                    onTap: () => setState(() => _filter = 'scheduled'),
-                  ),
-                  _RadarFilterPill(
-                    label: '已忽略 (${r?.dismissedCount ?? 0})',
-                    selected: _filter == 'dismissed',
-                    onTap: () => setState(() => _filter = 'dismissed'),
-                  ),
-                ],
+            // 全宽 Apple iOS 分段控制器
+            Padding(
+              padding: const EdgeInsets.fromLTRB(14, 4, 14, 10),
+              child: Container(
+                padding: const EdgeInsets.all(3),
+                decoration: BoxDecoration(
+                  color: MobileTheme.bgSubtle,
+                  borderRadius: BorderRadius.circular(11),
+                ),
+                child: Row(
+                  children: [
+                    _RadarSegTab(
+                      label: '待安排 (${r?.pendingCount ?? 0})',
+                      selected: _filter == 'pending',
+                      warn: (r?.pendingCount ?? 0) > 0,
+                      onTap: () {
+                        HapticFeedback.selectionClick();
+                        setState(() => _filter = 'pending');
+                      },
+                    ),
+                    _RadarSegTab(
+                      label: '已安排 (${r?.scheduledCount ?? 0})',
+                      selected: _filter == 'scheduled',
+                      onTap: () {
+                        HapticFeedback.selectionClick();
+                        setState(() => _filter = 'scheduled');
+                      },
+                    ),
+                    _RadarSegTab(
+                      label: '已忽略 (${r?.dismissedCount ?? 0})',
+                      selected: _filter == 'dismissed',
+                      onTap: () {
+                        HapticFeedback.selectionClick();
+                        setState(() => _filter = 'dismissed');
+                      },
+                    ),
+                  ],
+                ),
               ),
             ),
             if (r?.lastScanLocal.isNotEmpty == true ||
@@ -429,8 +455,8 @@ class _RadarTabState extends State<RadarTab> {
   }
 }
 
-class _RadarFilterPill extends StatelessWidget {
-  const _RadarFilterPill({
+class _RadarSegTab extends StatelessWidget {
+  const _RadarSegTab({
     required this.label,
     required this.selected,
     required this.onTap,
@@ -445,31 +471,28 @@ class _RadarFilterPill extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     MobileTheme.watch(context);
-    return Padding(
-      padding: const EdgeInsets.only(right: 8),
-      child: InkWell(
+    return Expanded(
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
         onTap: onTap,
-        borderRadius: BorderRadius.circular(999),
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 160),
+          alignment: Alignment.center,
+          padding: const EdgeInsets.symmetric(vertical: 7),
           decoration: BoxDecoration(
-            color: selected ? MobileTheme.accent : MobileTheme.bgCard,
-            borderRadius: BorderRadius.circular(999),
-            border: selected
-                ? null
-                : Border.all(
-                    color: warn ? MobileTheme.coralBorder : MobileTheme.border,
-                    width: 0.8,
-                  ),
+            color: selected ? MobileTheme.bgCard : Colors.transparent,
+            borderRadius: BorderRadius.circular(8.5),
           ),
           child: Text(
             label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
             style: TextStyle(
-              fontSize: 12,
+              fontSize: 12.5,
               fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
               color: selected
-                  ? MobileTheme.onAccent
-                  : (warn ? MobileTheme.coral : MobileTheme.textSoft),
+                  ? (warn ? MobileTheme.coral : MobileTheme.text)
+                  : (warn ? MobileTheme.coral : MobileTheme.textMuted),
             ),
           ),
         ),

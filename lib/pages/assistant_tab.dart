@@ -60,6 +60,7 @@ class _AssistantTabState extends State<AssistantTab> {
   bool _sending = false;
   bool _recordingVoice = false;
   bool _transcribingVoice = false;
+  bool _showScrollToBottom = false;
   String? _error;
   Timer? _pollTimer;
   bool _fetchingState = false;
@@ -68,7 +69,131 @@ class _AssistantTabState extends State<AssistantTab> {
   @override
   void initState() {
     super.initState();
+    _scrollCtrl.addListener(_onScrollChanged);
     _loadState(scrollToBottom: true);
+  }
+
+  void _onScrollChanged() {
+    if (!_scrollCtrl.hasClients) return;
+    final show = _scrollCtrl.offset > 240;
+    if (show != _showScrollToBottom && mounted) {
+      setState(() => _showScrollToBottom = show);
+    }
+  }
+
+  void _quoteIntoInput(String rawText) {
+    final cleaned = rawText.trim().replaceAll(RegExp(r'\s+'), ' ');
+    if (cleaned.isEmpty) return;
+    final excerpt =
+        cleaned.length > 120 ? '${cleaned.substring(0, 120)}…' : cleaned;
+    final quote = '> $excerpt\n\n';
+    final current = _inputCtrl.text;
+    _inputCtrl.text = current.isEmpty ? quote : '$quote$current';
+    _inputCtrl.selection = TextSelection.fromPosition(
+      TextPosition(offset: _inputCtrl.text.length),
+    );
+    _showSnack('已引用到输入框');
+  }
+
+  Future<void> _showEnginePickerSheet(String currentResolvedLabel) async {
+    HapticFeedback.selectionClick();
+    final options = <(String, String, String)>[
+      ('auto', '自动 ($currentResolvedLabel)', '跟随节点默认推荐引擎'),
+      ('agy', '🐝 agy', 'Antigravity 托管助理引擎'),
+      ('codex', '⚡ Codex', 'OpenAI Codex 引擎'),
+      ('opencode', '🧩 OpenCode', 'OpenCode 多模型引擎'),
+    ];
+    final picked = await showModalBottomSheet<String>(
+      context: context,
+      backgroundColor: MobileTheme.bg,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 10, 16, 18),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Center(
+                child: Container(
+                  width: 36,
+                  height: 4,
+                  decoration: BoxDecoration(
+                    color: MobileTheme.textMuted.withValues(alpha: 0.35),
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 12),
+              Text(
+                '选择${widget.brand.assistantName}对话引擎',
+                style: TextStyle(
+                  fontSize: 16,
+                  fontWeight: FontWeight.w800,
+                  color: MobileTheme.text,
+                ),
+              ),
+              const SizedBox(height: 10),
+              Material(
+                color: MobileTheme.bgCard,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(15),
+                  side: BorderSide(
+                    color: MobileTheme.border.withValues(alpha: 0.7),
+                    width: 0.8,
+                  ),
+                ),
+                clipBehavior: Clip.antiAlias,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    for (var i = 0; i < options.length; i++) ...[
+                      if (i > 0)
+                        Divider(
+                          height: 0.6,
+                          indent: 14,
+                          color: MobileTheme.border,
+                        ),
+                      ListTile(
+                        dense: true,
+                        title: Text(
+                          options[i].$2,
+                          style: TextStyle(
+                            fontSize: 14.5,
+                            fontWeight: FontWeight.w600,
+                            color: MobileTheme.text,
+                          ),
+                        ),
+                        subtitle: Text(
+                          options[i].$3,
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: MobileTheme.textMuted,
+                          ),
+                        ),
+                        trailing: _selectedEngine == options[i].$1
+                            ? Icon(
+                                Icons.check_circle_rounded,
+                                size: 20,
+                                color: MobileTheme.accent,
+                              )
+                            : null,
+                        onTap: () => Navigator.of(ctx).pop(options[i].$1),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (picked != null && picked != _selectedEngine) {
+      await _switchEngine(picked);
+    }
   }
 
   @override
@@ -417,14 +542,11 @@ class _AssistantTabState extends State<AssistantTab> {
         bottom: false,
         child: Column(
           children: [
-            // 1:1 复刻 MobileApp.jsx 助理页 m-topbar
+            // Apple 风格精简顶栏
             Container(
               height: 54,
-              padding: const EdgeInsets.symmetric(horizontal: 12),
-              decoration: BoxDecoration(
-                color: MobileTheme.bgElev,
-                border: Border(bottom: BorderSide(color: MobileTheme.border)),
-              ),
+              padding: const EdgeInsets.symmetric(horizontal: 14),
+              color: MobileTheme.bg,
               child: Row(
                 children: [
                   Expanded(
@@ -439,9 +561,9 @@ class _AssistantTabState extends State<AssistantTab> {
                           BrandAvatar(
                             brand: widget.brand,
                             api: widget.api,
-                            size: 32,
+                            size: 34,
                           ),
-                          const SizedBox(width: 9),
+                          const SizedBox(width: 10),
                           Expanded(
                             child: Column(
                               mainAxisAlignment: MainAxisAlignment.center,
@@ -452,8 +574,9 @@ class _AssistantTabState extends State<AssistantTab> {
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                   style: TextStyle(
-                                    fontSize: 15,
-                                    fontWeight: FontWeight.w700,
+                                    fontSize: 16.5,
+                                    fontWeight: FontWeight.w800,
+                                    letterSpacing: -0.3,
                                     color: MobileTheme.text,
                                   ),
                                 ),
@@ -477,47 +600,76 @@ class _AssistantTabState extends State<AssistantTab> {
                       ),
                     ),
                   ),
-                  FilledButton(
+                  FilledButton.icon(
                     onPressed: widget.onOpenWebFallback,
+                    icon: const Icon(Icons.call_rounded, size: 14),
+                    label: const Text(
+                      '语音',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
                     style: FilledButton.styleFrom(
                       backgroundColor: MobileTheme.accent,
                       foregroundColor: MobileTheme.onAccent,
                       visualDensity: VisualDensity.compact,
-                      padding: const EdgeInsets.symmetric(horizontal: 9),
-                    ),
-                    child: const Text(
-                      '📞 语音',
-                      style: TextStyle(
-                        fontSize: 11.5,
-                        fontWeight: FontWeight.w700,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(999),
                       ),
+                      padding: const EdgeInsets.symmetric(horizontal: 11),
                     ),
                   ),
-                  const SizedBox(width: 6),
+                  const SizedBox(width: 7),
                   InkWell(
                     onTap: widget.onOpenA2A,
-                    borderRadius: BorderRadius.circular(9),
+                    borderRadius: BorderRadius.circular(10),
                     child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 8,
-                        vertical: 6,
-                      ),
+                      width: 34,
+                      height: 34,
                       decoration: BoxDecoration(
-                        color: widget.a2aUnreadCount > 0
-                            ? MobileTheme.accentBg
-                            : MobileTheme.bgCard,
-                        borderRadius: BorderRadius.circular(9),
+                        color: MobileTheme.bgCard,
+                        borderRadius: BorderRadius.circular(10),
                         border: Border.all(
-                          color: widget.a2aUnreadCount > 0
-                              ? MobileTheme.accentBorder
-                              : MobileTheme.border,
+                          color: MobileTheme.border.withValues(alpha: 0.7),
+                          width: 0.8,
                         ),
                       ),
-                      child: Text(
-                        widget.a2aUnreadCount > 0
-                            ? '✉️ ${widget.a2aUnreadCount}'
-                            : '✉️',
-                        style: const TextStyle(fontSize: 12),
+                      child: Stack(
+                        alignment: Alignment.center,
+                        clipBehavior: Clip.none,
+                        children: [
+                          Icon(
+                            Icons.mail_outline_rounded,
+                            size: 18,
+                            color: MobileTheme.textSoft,
+                          ),
+                          if (widget.a2aUnreadCount > 0)
+                            Positioned(
+                              right: -4,
+                              top: -4,
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 4.5,
+                                  vertical: 0.5,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: MobileTheme.coral,
+                                  borderRadius: BorderRadius.circular(999),
+                                ),
+                                child: Text(
+                                  widget.a2aUnreadCount > 99
+                                      ? '99+'
+                                      : '${widget.a2aUnreadCount}',
+                                  style: const TextStyle(
+                                    fontSize: 9,
+                                    fontWeight: FontWeight.w700,
+                                    color: Colors.white,
+                                  ),
+                                ),
+                              ),
+                            ),
+                        ],
                       ),
                     ),
                   ),
@@ -525,53 +677,22 @@ class _AssistantTabState extends State<AssistantTab> {
               ),
             ),
 
-            // 1:1 复刻 MobileApp.jsx 横向 m-quick-chips
+            // Apple 风格横向快捷胶囊栏（引擎切换改用 Apple 轻选单）
             SizedBox(
               height: 40,
               child: ListView(
                 scrollDirection: Axis.horizontal,
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 5),
                 children: [
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8),
-                    margin: const EdgeInsets.only(right: 6),
-                    decoration: BoxDecoration(
-                      color: MobileTheme.bgCard,
-                      borderRadius: BorderRadius.circular(999),
-                      border: Border.all(color: MobileTheme.border),
-                    ),
-                    child: DropdownButtonHideUnderline(
-                      child: DropdownButton<String>(
-                        value: _selectedEngine,
-                        isDense: true,
-                        dropdownColor: MobileTheme.bgCard,
-                        style: TextStyle(
-                          fontSize: 11.5,
-                          color: MobileTheme.textSoft,
-                        ),
-                        items: [
-                          DropdownMenuItem(
-                            value: 'auto',
-                            child: Text('自动 ($engLabel)'),
-                          ),
-                          const DropdownMenuItem(
-                            value: 'agy',
-                            child: Text('🐝 agy'),
-                          ),
-                          const DropdownMenuItem(
-                            value: 'codex',
-                            child: Text('⚡ Codex'),
-                          ),
-                          const DropdownMenuItem(
-                            value: 'opencode',
-                            child: Text('🧩 OpenCode'),
-                          ),
-                        ],
-                        onChanged: (v) {
-                          if (v != null) _switchEngine(v);
-                        },
-                      ),
-                    ),
+                  _QuickChip(
+                    label: switch (_selectedEngine) {
+                      'agy' => '🐝 agy ▾',
+                      'codex' => '⚡ Codex ▾',
+                      'opencode' => '🧩 OpenCode ▾',
+                      _ => '自动 ($engLabel) ▾',
+                    },
+                    highlighted: true,
+                    onTap: () => _showEnginePickerSheet(engLabel),
                   ),
                   _QuickChip(
                     label: '✨ 巡检简报',
@@ -663,17 +784,74 @@ class _AssistantTabState extends State<AssistantTab> {
                                 ),
                               ),
                             )
-                          : ListView.builder(
-                              controller: _scrollCtrl,
-                              reverse: true,
-                              padding:
-                                  const EdgeInsets.fromLTRB(10, 8, 10, 12),
-                              itemCount: messages.length,
-                              itemBuilder: (_, idx) => ChatMessageBubble(
-                                message: messages[messages.length - 1 - idx],
-                                api: widget.api,
-                                assistantLabel: widget.brand.assistantName,
-                              ),
+                          : Stack(
+                              children: [
+                                ListView.builder(
+                                  controller: _scrollCtrl,
+                                  reverse: true,
+                                  padding:
+                                      const EdgeInsets.fromLTRB(12, 8, 12, 12),
+                                  itemCount: messages.length,
+                                  itemBuilder: (_, idx) => ChatMessageBubble(
+                                    message:
+                                        messages[messages.length - 1 - idx],
+                                    api: widget.api,
+                                    assistantLabel: widget.brand.assistantName,
+                                    onQuote: _quoteIntoInput,
+                                  ),
+                                ),
+                                if (_showScrollToBottom)
+                                  Positioned(
+                                    right: 12,
+                                    bottom: 10,
+                                    child: Material(
+                                      color: MobileTheme.bgCard,
+                                      elevation: 3,
+                                      shadowColor:
+                                          Colors.black.withValues(alpha: 0.14),
+                                      shape: RoundedRectangleBorder(
+                                        borderRadius:
+                                            BorderRadius.circular(999),
+                                        side: BorderSide(
+                                          color: MobileTheme.accentBorder,
+                                          width: 0.9,
+                                        ),
+                                      ),
+                                      clipBehavior: Clip.antiAlias,
+                                      child: InkWell(
+                                        onTap: () {
+                                          HapticFeedback.selectionClick();
+                                          _scrollToBottomSoon();
+                                        },
+                                        child: Padding(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 12,
+                                            vertical: 7,
+                                          ),
+                                          child: Row(
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
+                                              Icon(
+                                                Icons.arrow_downward_rounded,
+                                                size: 14,
+                                                color: MobileTheme.accent,
+                                              ),
+                                              const SizedBox(width: 4),
+                                              Text(
+                                                '回到最新',
+                                                style: TextStyle(
+                                                  fontSize: 12,
+                                                  fontWeight: FontWeight.w700,
+                                                  color: MobileTheme.accent,
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                              ],
                             ),
             ),
 
@@ -863,30 +1041,30 @@ class _AssistantTabState extends State<AssistantTab> {
                             ),
                             isDense: true,
                             contentPadding: const EdgeInsets.symmetric(
-                              horizontal: 11,
-                              vertical: 9,
+                              horizontal: 14,
+                              vertical: 9.5,
                             ),
                             filled: true,
                             fillColor: MobileTheme.bgSubtle,
                             border: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(10),
-                              borderSide:
-                                  BorderSide(color: MobileTheme.border),
+                              borderRadius: BorderRadius.circular(20),
+                              borderSide: BorderSide.none,
                             ),
                             enabledBorder: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(10),
-                              borderSide:
-                                  BorderSide(color: MobileTheme.border),
+                              borderRadius: BorderRadius.circular(20),
+                              borderSide: BorderSide.none,
                             ),
                             focusedBorder: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(10),
-                              borderSide:
-                                  BorderSide(color: MobileTheme.accent),
+                              borderRadius: BorderRadius.circular(20),
+                              borderSide: BorderSide(
+                                color: MobileTheme.accentBorder,
+                                width: 1,
+                              ),
                             ),
                           ),
                         ),
                       ),
-                      const SizedBox(width: 5),
+                      const SizedBox(width: 6),
                       if (isRunning)
                         FilledButton(
                           onPressed: _cancel,
@@ -894,8 +1072,11 @@ class _AssistantTabState extends State<AssistantTab> {
                             backgroundColor: MobileTheme.coral,
                             foregroundColor: Colors.white,
                             visualDensity: VisualDensity.compact,
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(999),
+                            ),
                             padding: const EdgeInsets.symmetric(
-                              horizontal: 10,
+                              horizontal: 12,
                               vertical: 10,
                             ),
                           ),
@@ -908,8 +1089,11 @@ class _AssistantTabState extends State<AssistantTab> {
                             backgroundColor: MobileTheme.accent,
                             foregroundColor: MobileTheme.onAccent,
                             visualDensity: VisualDensity.compact,
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(999),
+                            ),
                             padding: const EdgeInsets.symmetric(
-                              horizontal: 12,
+                              horizontal: 14,
                               vertical: 10,
                             ),
                           ),
@@ -938,11 +1122,13 @@ class _QuickChip extends StatelessWidget {
     required this.label,
     required this.onTap,
     this.disabled = false,
+    this.highlighted = false,
   });
 
   final String label;
   final VoidCallback onTap;
   final bool disabled;
+  final bool highlighted;
 
   @override
   Widget build(BuildContext context) {
@@ -953,18 +1139,26 @@ class _QuickChip extends StatelessWidget {
         onTap: disabled ? null : onTap,
         borderRadius: BorderRadius.circular(999),
         child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+          padding: const EdgeInsets.symmetric(horizontal: 10.5, vertical: 4),
           decoration: BoxDecoration(
-            color: MobileTheme.bgCard,
+            color: highlighted ? MobileTheme.accentBg : MobileTheme.bgCard,
             borderRadius: BorderRadius.circular(999),
-            border: Border.all(color: MobileTheme.border),
+            border: Border.all(
+              color: highlighted
+                  ? MobileTheme.accentBorder
+                  : MobileTheme.border.withValues(alpha: 0.7),
+              width: 0.8,
+            ),
           ),
           alignment: Alignment.center,
           child: Text(
             label,
             style: TextStyle(
               fontSize: 11.5,
-              color: disabled ? MobileTheme.textMuted : MobileTheme.textSoft,
+              fontWeight: highlighted ? FontWeight.w700 : FontWeight.w500,
+              color: disabled
+                  ? MobileTheme.textMuted
+                  : (highlighted ? MobileTheme.accent : MobileTheme.textSoft),
             ),
           ),
         ),

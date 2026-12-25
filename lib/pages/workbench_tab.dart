@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../core/mobile_theme.dart';
@@ -27,6 +28,7 @@ class WorkbenchTab extends StatefulWidget {
     this.onOpenStyleMirror,
     required this.onOpenWebFallback,
     required this.onOpenNewModal,
+    this.scrollController,
   });
 
   final String nodeName;
@@ -44,6 +46,7 @@ class WorkbenchTab extends StatefulWidget {
   final VoidCallback? onOpenStyleMirror;
   final VoidCallback onOpenWebFallback;
   final VoidCallback onOpenNewModal;
+  final ScrollController? scrollController;
 
   @override
   State<WorkbenchTab> createState() => _WorkbenchTabState();
@@ -120,6 +123,7 @@ class _WorkbenchTabState extends State<WorkbenchTab> {
 
   Future<void> _wakeItem(ManagedWorkItem item) async {
     if (_busyIds.contains(item.workId)) return;
+    HapticFeedback.lightImpact();
     setState(() => _busyIds.add(item.workId));
     try {
       await widget.api.wakeSession(item.workId);
@@ -127,6 +131,21 @@ class _WorkbenchTabState extends State<WorkbenchTab> {
       _showSnack('已唤醒「${item.title}」');
     } catch (e) {
       _showSnack('唤醒失败：$e', isError: true);
+    } finally {
+      if (mounted) setState(() => _busyIds.remove(item.workId));
+    }
+  }
+
+  Future<void> _hibernateItem(ManagedWorkItem item) async {
+    if (_busyIds.contains(item.workId)) return;
+    HapticFeedback.lightImpact();
+    setState(() => _busyIds.add(item.workId));
+    try {
+      await widget.api.hibernateSession(item.workId);
+      await widget.onRefresh();
+      _showSnack('已休眠「${item.title}」');
+    } catch (e) {
+      _showSnack('休眠失败：$e', isError: true);
     } finally {
       if (mounted) setState(() => _busyIds.remove(item.workId));
     }
@@ -165,18 +184,15 @@ class _WorkbenchTabState extends State<WorkbenchTab> {
         bottom: false,
         child: Column(
           children: [
-            // 1:1 复刻 MobileApp.jsx 的 m-topbar
+            // Apple 风格精简顶栏（去掉重复网页版图标，给品牌名与额度留足空间）
             Container(
               height: 54,
-              padding: const EdgeInsets.symmetric(horizontal: 12),
-              decoration: BoxDecoration(
-                color: MobileTheme.bgElev,
-                border: Border(bottom: BorderSide(color: MobileTheme.border)),
-              ),
+              padding: const EdgeInsets.symmetric(horizontal: 14),
+              color: MobileTheme.bg,
               child: Row(
                 children: [
-                  BrandAvatar(brand: widget.brand, api: widget.api, size: 32),
-                  const SizedBox(width: 9),
+                  BrandAvatar(brand: widget.brand, api: widget.api, size: 34),
+                  const SizedBox(width: 10),
                   Expanded(
                     child: Column(
                       mainAxisAlignment: MainAxisAlignment.center,
@@ -190,8 +206,9 @@ class _WorkbenchTabState extends State<WorkbenchTab> {
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: TextStyle(
-                                  fontSize: 15,
-                                  fontWeight: FontWeight.w700,
+                                  fontSize: 16.5,
+                                  fontWeight: FontWeight.w800,
+                                  letterSpacing: -0.3,
                                   color: MobileTheme.text,
                                 ),
                               ),
@@ -214,7 +231,7 @@ class _WorkbenchTabState extends State<WorkbenchTab> {
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
-                            fontSize: 11,
+                            fontSize: 11.5,
                             color: MobileTheme.textMuted,
                           ),
                         ),
@@ -227,11 +244,12 @@ class _WorkbenchTabState extends State<WorkbenchTab> {
                       tooltip: '思维镜像',
                       onTap: widget.onOpenStyleMirror!,
                     ),
-                    const SizedBox(width: 6),
+                    const SizedBox(width: 7),
                   ],
                   // ✉️ 站内信按钮（带红点）
                   _TopIconBtn(
                     icon: Icons.mail_outline_rounded,
+                    tooltip: '站内信',
                     badge: widget.a2aUnreadCount > 0
                         ? (widget.a2aUnreadCount > 99
                             ? '99+'
@@ -239,101 +257,49 @@ class _WorkbenchTabState extends State<WorkbenchTab> {
                         : null,
                     onTap: widget.onOpenA2A,
                   ),
-                  const SizedBox(width: 6),
-                  // 1:1 复刻 usage-pill-btn compact
-                  InkWell(
-                    onTap: widget.onOpenUsage,
-                    borderRadius: BorderRadius.circular(999),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 9,
-                        vertical: 5,
-                      ),
-                      decoration: BoxDecoration(
+                  const SizedBox(width: 7),
+                  // 额度胶囊
+                  Material(
+                    color: widget.usage?.lowAlert == true
+                        ? MobileTheme.coralBg
+                        : MobileTheme.bgCard,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(999),
+                      side: BorderSide(
                         color: widget.usage?.lowAlert == true
-                            ? MobileTheme.coralBg
-                            : MobileTheme.bgCard,
-                        borderRadius: BorderRadius.circular(999),
-                        border: Border.all(
-                          color: widget.usage?.lowAlert == true
-                              ? MobileTheme.coralBorder
-                              : MobileTheme.border,
-                        ),
+                            ? MobileTheme.coralBorder
+                            : MobileTheme.border.withValues(alpha: 0.7),
+                        width: 0.8,
                       ),
-                      child: Text(
-                        MobileTheme.formatUsagePill(widget.usage),
-                        style: TextStyle(
-                          fontSize: 11.5,
-                          fontWeight: FontWeight.w600,
-                          color: widget.usage?.lowAlert == true
-                              ? MobileTheme.coral
-                              : MobileTheme.textSoft,
+                    ),
+                    clipBehavior: Clip.antiAlias,
+                    child: InkWell(
+                      onTap: widget.onOpenUsage,
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 6,
+                        ),
+                        child: Text(
+                          MobileTheme.formatUsagePill(widget.usage),
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w600,
+                            color: widget.usage?.lowAlert == true
+                                ? MobileTheme.coral
+                                : MobileTheme.textSoft,
+                          ),
                         ),
                       ),
                     ),
                   ),
-                  const SizedBox(width: 6),
-                  _TopIconBtn(
-                    icon: Icons.public_rounded,
-                    tooltip: '完整网页版',
-                    onTap: widget.onOpenWebFallback,
-                  ),
                 ],
               ),
             ),
 
-            // 1:1 复刻 m-filter-bar
-            SizedBox(
-              height: 44,
-              child: ListView(
-                scrollDirection: Axis.horizontal,
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                children: [
-                  _FilterChip(
-                    label:
-                        '🔔 待处理${attnCount > 0 ? ' ($attnCount)' : ''}',
-                    selected: _filter == _InboxFilter.attention,
-                    warn: attnCount > 0,
-                    onTap: () =>
-                        setState(() => _filter = _InboxFilter.attention),
-                  ),
-                  _FilterChip(
-                    label: '活跃 ($activeCount)',
-                    selected: _filter == _InboxFilter.active,
-                    onTap: () => setState(() => _filter = _InboxFilter.active),
-                  ),
-                  _FilterChip(
-                    label:
-                        '⚡ 运行中${runningCount > 0 ? ' ($runningCount)' : ''}',
-                    selected: _filter == _InboxFilter.running,
-                    onTap: () => setState(() => _filter = _InboxFilter.running),
-                  ),
-                  _FilterChip(
-                    label: '💡 有草稿',
-                    selected: _filter == _InboxFilter.ideas,
-                    onTap: () => setState(() => _filter = _InboxFilter.ideas),
-                  ),
-                  _FilterChip(
-                    label:
-                        '💤 已休眠${hibernatedCount > 0 ? ' ($hibernatedCount)' : ''}',
-                    selected: _filter == _InboxFilter.hibernated,
-                    onTap: () =>
-                        setState(() => _filter = _InboxFilter.hibernated),
-                  ),
-                  _FilterChip(
-                    label:
-                        '${_showManual ? '✓ ' : ''}📝 显示手动${manualCount > 0 ? ' ($manualCount)' : ''}',
-                    selected: _showManual,
-                    onTap: () => setState(() => _showManual = !_showManual),
-                  ),
-                ],
-              ),
-            ),
-
-            // 1:1 复刻 m-search-bar
+            // iOS 无边框圆角药丸搜索栏
             Padding(
-              padding: const EdgeInsets.fromLTRB(10, 0, 10, 6),
+              padding: const EdgeInsets.fromLTRB(14, 2, 14, 4),
               child: SizedBox(
                 height: 38,
                 child: TextField(
@@ -360,20 +326,94 @@ class _WorkbenchTabState extends State<WorkbenchTab> {
                           )
                         : null,
                     filled: true,
-                    fillColor: MobileTheme.bgSubtle,
+                    fillColor: MobileTheme.isDark
+                        ? MobileTheme.bgSubtle
+                        : MobileTheme.bgCard,
                     isDense: true,
                     contentPadding: const EdgeInsets.symmetric(vertical: 8),
                     border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(10),
-                      borderSide: BorderSide(color: MobileTheme.border),
+                      borderRadius: BorderRadius.circular(12),
+                      borderSide: BorderSide.none,
                     ),
                     enabledBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(10),
-                      borderSide: BorderSide(color: MobileTheme.border),
+                      borderRadius: BorderRadius.circular(12),
+                      borderSide: BorderSide.none,
+                    ),
+                    focusedBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(12),
+                      borderSide: BorderSide(
+                        color: MobileTheme.accentBorder,
+                        width: 1,
+                      ),
                     ),
                   ),
                   onChanged: (v) => setState(() => _query = v),
                 ),
+              ),
+            ),
+
+            // 横向筛选胶囊
+            SizedBox(
+              height: 42,
+              child: ListView(
+                scrollDirection: Axis.horizontal,
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 14, vertical: 5),
+                children: [
+                  _FilterChip(
+                    label:
+                        '🔔 待处理${attnCount > 0 ? ' ($attnCount)' : ''}',
+                    selected: _filter == _InboxFilter.attention,
+                    warn: attnCount > 0,
+                    onTap: () {
+                      HapticFeedback.selectionClick();
+                      setState(() => _filter = _InboxFilter.attention);
+                    },
+                  ),
+                  _FilterChip(
+                    label: '活跃 ($activeCount)',
+                    selected: _filter == _InboxFilter.active,
+                    onTap: () {
+                      HapticFeedback.selectionClick();
+                      setState(() => _filter = _InboxFilter.active);
+                    },
+                  ),
+                  _FilterChip(
+                    label:
+                        '⚡ 运行中${runningCount > 0 ? ' ($runningCount)' : ''}',
+                    selected: _filter == _InboxFilter.running,
+                    onTap: () {
+                      HapticFeedback.selectionClick();
+                      setState(() => _filter = _InboxFilter.running);
+                    },
+                  ),
+                  _FilterChip(
+                    label: '💡 有草稿',
+                    selected: _filter == _InboxFilter.ideas,
+                    onTap: () {
+                      HapticFeedback.selectionClick();
+                      setState(() => _filter = _InboxFilter.ideas);
+                    },
+                  ),
+                  _FilterChip(
+                    label:
+                        '💤 已休眠${hibernatedCount > 0 ? ' ($hibernatedCount)' : ''}',
+                    selected: _filter == _InboxFilter.hibernated,
+                    onTap: () {
+                      HapticFeedback.selectionClick();
+                      setState(() => _filter = _InboxFilter.hibernated);
+                    },
+                  ),
+                  _FilterChip(
+                    label:
+                        '${_showManual ? '✓ ' : ''}📝 显示手动${manualCount > 0 ? ' ($manualCount)' : ''}',
+                    selected: _showManual,
+                    onTap: () {
+                      HapticFeedback.selectionClick();
+                      setState(() => _showManual = !_showManual);
+                    },
+                  ),
+                ],
               ),
             ),
 
@@ -464,17 +504,66 @@ class _WorkbenchTabState extends State<WorkbenchTab> {
                                 ],
                               )
                             : ListView.builder(
+                                controller: widget.scrollController,
                                 padding:
-                                    const EdgeInsets.fromLTRB(10, 2, 10, 18),
+                                    const EdgeInsets.fromLTRB(14, 4, 14, 24),
                                 itemCount: filtered.length,
                                 itemBuilder: (_, idx) {
                                   final it = filtered[idx];
-                                  return _InboxRow(
+                                  final row = _InboxRow(
                                     item: it,
                                     prediction: widget.predictions[it.workId],
                                     busy: _busyIds.contains(it.workId),
                                     onTap: () => widget.onOpenSession(it),
                                     onWake: () => _wakeItem(it),
+                                  );
+                                  if (it.isManual) return row;
+                                  return Dismissible(
+                                    key: ValueKey('swipe-${it.workId}'),
+                                    direction: DismissDirection.endToStart,
+                                    confirmDismiss: (_) async {
+                                      if (it.isHibernated) {
+                                        await _wakeItem(it);
+                                      } else {
+                                        await _hibernateItem(it);
+                                      }
+                                      return false;
+                                    },
+                                    background: Container(
+                                      margin: const EdgeInsets.only(bottom: 9),
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 18,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: it.isHibernated
+                                            ? MobileTheme.accent
+                                            : const Color(0xFF6366F1),
+                                        borderRadius: BorderRadius.circular(15),
+                                      ),
+                                      alignment: Alignment.centerRight,
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Icon(
+                                            it.isHibernated
+                                                ? Icons.bolt_rounded
+                                                : Icons.bedtime_outlined,
+                                            color: Colors.white,
+                                            size: 18,
+                                          ),
+                                          const SizedBox(width: 4),
+                                          Text(
+                                            it.isHibernated ? '唤醒' : '休眠',
+                                            style: const TextStyle(
+                                              fontSize: 13,
+                                              fontWeight: FontWeight.w700,
+                                              color: Colors.white,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                    child: row,
                                   );
                                 },
                               ),
@@ -639,23 +728,26 @@ class _InboxRow extends StatelessWidget {
                 : '空白会话，点开直接聊';
 
     return Container(
-      margin: const EdgeInsets.only(bottom: 8),
+      margin: const EdgeInsets.only(bottom: 9),
       decoration: BoxDecoration(
         color: MobileTheme.bgCard,
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: BorderRadius.circular(15),
         border: Border.all(
           color: item.isAttentionRequired
               ? MobileTheme.amberBorder
               : item.isRunning
-                  ? MobileTheme.indigoBorder
-                  : MobileTheme.border,
+                  ? MobileTheme.accentBorder
+                  : (MobileTheme.isDark
+                      ? MobileTheme.border
+                      : MobileTheme.border.withValues(alpha: 0.6)),
+          width: item.isAttentionRequired || item.isRunning ? 1.0 : 0.75,
         ),
       ),
       child: InkWell(
         onTap: onTap,
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: BorderRadius.circular(15),
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(11, 10, 10, 10),
+          padding: const EdgeInsets.fromLTRB(13, 12, 11, 12),
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [

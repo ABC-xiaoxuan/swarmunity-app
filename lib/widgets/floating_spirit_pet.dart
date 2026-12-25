@@ -468,6 +468,10 @@ class _FloatingSpiritPetOverlayState extends State<FloatingSpiritPetOverlay> {
   Widget build(BuildContext context) {
     MobileTheme.watch(context);
     final media = MediaQuery.of(context);
+    // 软键盘弹起时自动暂时避让，绝不遮挡底部输入框与发送按钮
+    if (media.viewInsets.bottom > 80) {
+      return const SizedBox.shrink();
+    }
     final screen = media.size;
     _ensureInitialPos(screen);
 
