@@ -6,6 +6,7 @@ import '../core/node_storage.dart';
 import '../core/ota_update_service.dart';
 import '../core/sse_client.dart';
 import '../models/node_config.dart';
+import '../models/pet_models.dart';
 import '../models/style_mirror_models.dart';
 import '../models/swarm_models.dart';
 
@@ -26,6 +27,9 @@ class MoreTab extends StatelessWidget {
     required this.checkingOta,
     this.styleMirror,
     this.onOpenStyleMirror,
+    this.petState,
+    this.petWeather,
+    this.onOpenPetSheet,
     required this.onRefreshUsage,
     required this.onOpenDetailedUsage,
     required this.onOpenTokenReceipt,
@@ -54,6 +58,9 @@ class MoreTab extends StatelessWidget {
   final bool checkingOta;
   final StyleMirrorState? styleMirror;
   final VoidCallback? onOpenStyleMirror;
+  final PetState? petState;
+  final PetWeather? petWeather;
+  final VoidCallback? onOpenPetSheet;
   final VoidCallback onRefreshUsage;
   final VoidCallback onOpenDetailedUsage;
   final VoidCallback onOpenTokenReceipt;
@@ -105,6 +112,20 @@ class MoreTab extends StatelessWidget {
         ? ' · 命中 ${sm.metrics.adoptionRate.toStringAsFixed(0)}%'
         : '';
     return '$rules 条规则 · $reviews 轮复盘$rate';
+  }
+
+  String _petSummaryLine() {
+    final p = petState;
+    final wx = petWeather;
+    final parts = <String>[];
+    if (wx != null && wx.ok) {
+      parts.add('${wx.icon} ${wx.city} ${wx.tempDisplay}');
+    }
+    if (p != null) {
+      parts.add('饱食 ${p.vitals.hunger.round()}%');
+      parts.add('喝水 ${p.daily.waterToday}/${p.config.waterGoal}');
+    }
+    return parts.isNotEmpty ? parts.join(' · ') : '实时天气、互动喂饭与 6 套节日换装';
   }
 
   @override
@@ -282,6 +303,19 @@ class MoreTab extends StatelessWidget {
                       ? 'v${styleMirror!.profile.version}'
                       : null,
                   onTap: onOpenStyleMirror,
+                ),
+              ],
+              if (onOpenPetSheet != null) ...[
+                _InsetDivider(),
+                _SettingsRow(
+                  icon: Icons.pets_rounded,
+                  iconBg: const Color(0xFF32ADE6),
+                  title: '大肥鱼灵宠与天气',
+                  subtitle: _petSummaryLine(),
+                  trailingValue: petState != null
+                      ? '♥ ${petState!.vitals.affection}'
+                      : null,
+                  onTap: onOpenPetSheet,
                 ),
               ],
               _InsetDivider(),

@@ -25,6 +25,8 @@ class NodeStorage {
   static const String _otaUrlKey = 'swarmunity_ota_manifest_url';
   static const String _otaAutoCheckKey = 'swarmunity_ota_auto_check';
   static const String _brandCachePrefix = 'swarmunity_brand_cache_v1_';
+  static const String _petVisibleKey = 'swarmunity_pet_floating_visible_v1';
+  static const String _petNotifyKey = 'swarmunity_pet_notifications_v1';
 
   final FlutterSecureStorage _secureStorage;
 
@@ -150,5 +152,25 @@ class NodeStorage {
         jsonEncode(brand.toJson()),
       );
     } catch (_) {}
+  }
+
+  Future<bool> getPetFloatingVisible() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getBool(_petVisibleKey) ?? true;
+  }
+
+  Future<void> setPetFloatingVisible(bool visible) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_petVisibleKey, visible);
+  }
+
+  Future<bool> getPetNotificationsEnabled() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getBool(_petNotifyKey) ?? true;
+  }
+
+  Future<void> setPetNotificationsEnabled(bool enabled) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_petNotifyKey, enabled);
   }
 }

@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import '../models/node_config.dart';
+import '../models/pet_models.dart';
 import '../models/style_mirror_models.dart';
 import '../models/swarm_models.dart';
 import '../models/token_receipt_models.dart';
@@ -158,6 +159,165 @@ class SwarmApiClient {
       final data = await _requestJson('GET', '/api/brand');
       if (data.isEmpty) return null;
       return BrandInfo.fromJson(data);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  // ── 大肥鱼动态灵宠插件（/api/plugin-api/dafeiyu-pet/*） ──
+
+  /// 查询节点是否启用大肥鱼灵宠插件并获取完整状态；未安装（404）返回 `null`。
+  Future<PetState?> fetchPetState() async {
+    try {
+      final data = await _requestJson('GET', '/api/plugin-api/dafeiyu-pet/state');
+      if (data['ok'] != true) return null;
+      return PetState.fromJson(data);
+    } on SwarmApiException catch (e) {
+      if (e.statusCode == 404) return null;
+      rethrow;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 获取灵宠插件实时天气（免费 Open-Meteo / wttr 后端缓存）。
+  Future<PetWeather?> fetchPetWeather({
+    bool force = false,
+    String city = '',
+  }) async {
+    try {
+      final params = <String>[
+        if (force) 'force=true',
+        if (city.trim().isNotEmpty)
+          'city=${Uri.encodeQueryComponent(city.trim())}',
+      ];
+      final q = params.isNotEmpty ? '?${params.join('&')}' : '';
+      final data = await _requestJson(
+        'GET',
+        '/api/plugin-api/dafeiyu-pet/weather$q',
+        customTimeout: const Duration(seconds: 20),
+      );
+      return PetWeather.fromJson(data);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 执行灵宠互动动作（feed / drink_water / pat / play / stretch_done / sleep / wake / task_completed）。
+  Future<PetState?> performPetAction(
+    String action, {
+    String text = '',
+    String source = 'mobile_app',
+  }) async {
+    final data = await _requestJson(
+      'POST',
+      '/api/plugin-api/dafeiyu-pet/action',
+      body: <String, dynamic>{
+        'action': action,
+        'text': text,
+        'source': source,
+      },
+    );
+    return PetState.fromJson(data);
+  }
+
+  /// 更新灵宠配置（节日装扮 festival_theme、喝水目标、久坐/喝水提醒间隔、天气城市、生日等）。
+  Future<PetState?> patchPetConfig(Map<String, dynamic> patch) async {
+    final data = await _requestJson(
+      'PATCH',
+      '/api/plugin-api/dafeiyu-pet/config',
+      body: patch,
+    );
+    return PetState.fromJson(data);
+  }
+
+  /// 新增灵宠自定义定时提醒。
+  Future<PetState?> addPetReminder({
+    required String label,
+    required String kind,
+    String time = '',
+    int everyMinutes = 0,
+  }) async {
+    final data = await _requestJson(
+      'POST',
+      '/api/plugin-api/dafeiyu-pet/reminders',
+      body: <String, dynamic>{
+        'label': label,
+        'kind': kind,
+        'time': time,
+        'every_minutes': everyMinutes,
+      },
+    );
+    return PetState.fromJson(data);
+  }
+
+  /// 开关或标记已触发某条灵宠定时提醒。
+  Future<PetState?> patchPetReminder(
+    String rid, {
+    bool? enabled,
+    String? lastFiredKey,
+  }) async {
+    final data = await _requestJson(
+      'PATCH',
+      '/api/plugin-api/dafeiyu-pet/reminders/${Uri.encodeComponent(rid)}',
+      body: <String, dynamic>{
+        'enabled': ?enabled,
+        'last_fired_key': ?lastFiredKey,
+      },
+    );
+    return PetState.fromJson(data);
+  }
+
+  /// 删除灵宠定时提醒。
+  Future<PetState?> deletePetReminder(String rid) async {
+    final data = await _requestJson(
+      'DELETE',
+      '/api/plugin-api/dafeiyu-pet/reminders/${Uri.encodeComponent(rid)}',
+    );
+    return PetState.fromJson(data);
+  }
+
+  /// 拉取灵宠今日小结。
+  Future<PetDailyRecap?> fetchPetRecap() async {
+    try {
+      final data = await _requestJson('GET', '/api/plugin-api/dafeiyu-pet/recap');
+      return PetDailyRecap.fromJson(data);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 按需下载节点静态插件二进制资源（例如开源 `whale-girl` PNG 精灵图），自动带中继 Cookie 与 401 续期。
+  Future<Uint8List?> fetchPluginAssetBytes(
+    String path, {
+    bool allowRetryAuth = true,
+  }) async {
+    final uri = Uri.parse(resolveUrl(path));
+    final client = _getClient();
+    try {
+      final req = await client.getUrl(uri).timeout(const Duration(seconds: 20));
+      if (cookieHeader.isNotEmpty) {
+        req.headers.set(HttpHeaders.cookieHeader, cookieHeader);
+      }
+      final resp = await req.close().timeout(const Duration(seconds: 20));
+      if (resp.statusCode == 401 && allowRetryAuth && node.isRelay) {
+        await resp.drain<void>();
+        final refreshed = await reloginRelay();
+        if (refreshed) {
+          return await fetchPluginAssetBytes(path, allowRetryAuth: false);
+        }
+        return null;
+      }
+      if (resp.statusCode < 200 || resp.statusCode >= 300) {
+        await resp.drain<void>();
+        return null;
+      }
+      final builder = BytesBuilder(copy: false);
+      await for (final chunk in resp.timeout(const Duration(seconds: 25))) {
+        builder.add(chunk);
+        if (builder.length > 4 * 1024 * 1024) break;
+      }
+      return builder.takeBytes();
     } catch (_) {
       return null;
     }

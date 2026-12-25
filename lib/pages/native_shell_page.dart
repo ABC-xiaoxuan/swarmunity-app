@@ -8,17 +8,22 @@ import '../core/mobile_theme.dart';
 import '../core/node_storage.dart';
 import '../core/notification_service.dart';
 import '../core/ota_update_service.dart';
+import '../core/pet_reminder_scheduler.dart';
+import '../core/pet_sprite_cache.dart';
 import '../core/relay_auth_service.dart';
 import '../core/sse_client.dart';
 import '../core/swarm_api_client.dart';
 import '../models/node_config.dart';
+import '../models/pet_models.dart';
 import '../models/style_mirror_models.dart';
 import '../models/swarm_models.dart';
+import '../widgets/floating_spirit_pet.dart';
 import '../widgets/mobile_bottom_dock.dart';
 import '../widgets/ota_update_sheet.dart';
 import 'a2a_inbox_page.dart';
 import 'assistant_tab.dart';
 import 'more_tab.dart';
+import 'pet_weather_sheet.dart';
 import 'radar_tab.dart';
 import 'session_detail_page.dart';
 import 'style_mirror_page.dart';
@@ -51,6 +56,8 @@ class _NativeShellPageState extends State<NativeShellPage>
     with WidgetsBindingObserver {
   late final SwarmApiClient _api;
   late final SwarmSseClient _sse;
+  late final PetSpriteCache _petSpriteCache;
+  late final PetReminderScheduler _petScheduler;
   StreamSubscription<DashboardSnapshot>? _snapSub;
   StreamSubscription<SseConnectionState>? _stateSub;
   StreamSubscription<String>? _notifTapSub;
@@ -67,6 +74,15 @@ class _NativeShellPageState extends State<NativeShellPage>
   bool _loadingUsage = false;
   int _a2aUnreadCount = 0;
   bool _bgNotificationsEnabled = true;
+
+  // 大肥鱼动态灵宠插件状态（节点未安装插件时保持为 null，零界面侵入）
+  PetState? _petState;
+  PetWeather? _petWeather;
+  bool _petFloatingVisible = true;
+  bool _petNotificationsEnabled = true;
+  String? _petTransientAnim;
+  String? _petBubbleText;
+  Timer? _petTransientTimer;
 
   // OTA 更新状态
   AppVersionInfo _appVersion = OtaUpdateService.fallbackVersion;
@@ -90,6 +106,11 @@ class _NativeShellPageState extends State<NativeShellPage>
       initialCookies: widget.initialCookies,
     );
     _sse = SwarmSseClient(api: _api);
+    _petSpriteCache = PetSpriteCache(api: _api);
+    _petScheduler = PetReminderScheduler(
+      api: _api,
+      onBubble: _showPetReaction,
+    );
 
     _snapSub = _sse.snapshots.listen(_handleSnapshot);
     _stateSub = _sse.connectionStates.listen((st) {
@@ -104,6 +125,9 @@ class _NativeShellPageState extends State<NativeShellPage>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _petTransientTimer?.cancel();
+    _petScheduler.dispose();
+    _petSpriteCache.dispose();
     _snapSub?.cancel();
     _stateSub?.cancel();
     _notifTapSub?.cancel();
@@ -124,6 +148,7 @@ class _NativeShellPageState extends State<NativeShellPage>
         _refreshSnapshot();
         _loadBrand();
         _loadA2AUnread();
+        _loadPet();
       }
     }
   }
@@ -134,6 +159,8 @@ class _NativeShellPageState extends State<NativeShellPage>
     final otaAuto = await widget.storage.getOtaAutoCheck();
     final appVer = await OtaUpdateService.getAppVersion();
     final cachedBrand = await widget.storage.getCachedBrand(widget.node.id);
+    final petVisible = await widget.storage.getPetFloatingVisible();
+    final petNotify = await widget.storage.getPetNotificationsEnabled();
 
     if (mounted) {
       setState(() {
@@ -141,11 +168,14 @@ class _NativeShellPageState extends State<NativeShellPage>
         _otaManifestUrl = otaUrl;
         _otaAutoCheck = otaAuto;
         _appVersion = appVer;
+        _petFloatingVisible = petVisible;
+        _petNotificationsEnabled = petNotify;
         if (cachedBrand != null) {
           _brand = cachedBrand;
         }
       });
     }
+    _petScheduler.update(notificationsEnabled: petNotify);
 
     await Future.wait<void>([
       _refreshSnapshot(),
@@ -155,6 +185,7 @@ class _NativeShellPageState extends State<NativeShellPage>
       _loadRadar(),
       _loadPredictions(),
       _loadStyleMirror(),
+      _loadPet(),
     ]);
 
     _sse.start();
@@ -205,6 +236,103 @@ class _NativeShellPageState extends State<NativeShellPage>
       final sm = await _api.fetchStyleMirror();
       if (mounted) setState(() => _styleMirror = sm);
     } catch (_) {}
+  }
+
+  Future<void> _loadPet() async {
+    final st = await _api.fetchPetState();
+    if (!mounted || st == null) return;
+    final firstLoad = _petState == null;
+    setState(() => _petState = st);
+    _petScheduler.update(state: st);
+    if (firstLoad) {
+      _petScheduler.start();
+      unawaited(_petSpriteCache.prewarmEssentials());
+    }
+    if (st.config.weatherEnabled) {
+      final wx = await _api.fetchPetWeather();
+      if (mounted && wx != null) {
+        setState(() => _petWeather = wx);
+        _petScheduler.update(weather: wx);
+      }
+    }
+  }
+
+  void _showPetReaction(String animState, String bubbleText) {
+    if (!mounted) return;
+    _petTransientTimer?.cancel();
+    setState(() {
+      _petTransientAnim = animState;
+      _petBubbleText = bubbleText;
+    });
+    _petTransientTimer = Timer(const Duration(seconds: 5), () {
+      if (!mounted) return;
+      setState(() {
+        _petTransientAnim = null;
+        _petBubbleText = null;
+      });
+    });
+  }
+
+  Future<void> _patPetQuick() async {
+    _showPetReaction('joy', '嘿嘿～摸头好舒服，鲸鱼耳都要抖起来啦 ✨');
+    try {
+      final next = await _api.performPetAction('pat');
+      if (mounted && next != null) {
+        setState(() => _petState = next);
+        _petScheduler.update(state: next);
+      }
+    } catch (_) {}
+  }
+
+  String _computePetBaseAnim() {
+    final pet = _petState;
+    if (pet != null && pet.vitals.sleeping) return 'sleep';
+    final items = _snapshot?.items ?? const <ManagedWorkItem>[];
+    if (items.any((i) => i.isError)) return 'error';
+    if (items.any((i) => i.isWaitingApproval)) return 'wait';
+    if (items.any((i) => i.isRunning)) return 'working';
+    return 'idle';
+  }
+
+  Future<void> _openPetSheet() async {
+    final st = _petState ?? await _api.fetchPetState();
+    if (!mounted || st == null) return;
+    if (_petState == null) {
+      setState(() => _petState = st);
+    }
+    await showPetWeatherSheet(
+      context: context,
+      api: _api,
+      spriteCache: _petSpriteCache,
+      initialState: st,
+      initialWeather: _petWeather,
+      floatingVisible: _petFloatingVisible,
+      notificationsEnabled: _petNotificationsEnabled,
+      onStateUpdated: (next) {
+        if (!mounted) return;
+        setState(() => _petState = next);
+        _petScheduler.update(state: next);
+      },
+      onWeatherUpdated: (wx) {
+        if (!mounted) return;
+        setState(() => _petWeather = wx);
+        _petScheduler.update(weather: wx);
+      },
+      onToggleFloatingVisible: (v) async {
+        await widget.storage.setPetFloatingVisible(v);
+        if (mounted) setState(() => _petFloatingVisible = v);
+      },
+      onToggleNotificationsEnabled: (v) async {
+        await widget.storage.setPetNotificationsEnabled(v);
+        if (mounted) setState(() => _petNotificationsEnabled = v);
+        _petScheduler.update(notificationsEnabled: v);
+      },
+      onActionFeedback: (anim, bubble) {
+        if (anim == 'play') _petScheduler.resetWaterTimer();
+        if (anim == 'welcome') _petScheduler.resetSedentaryTimer();
+        _showPetReaction(anim, bubble);
+      },
+    );
   }
 
   Future<void> _openStyleMirror() async {
@@ -361,6 +489,9 @@ class _NativeShellPageState extends State<NativeShellPage>
     );
     setState(() => _snapshot = snap);
     if (newlyFinished) {
+      if (_petState != null) {
+        _showPetReaction('celebrate', '耶！有后台任务刚跑完啦，快去验收战果吧 🎉');
+      }
       Future<void>.delayed(const Duration(milliseconds: 1200), () {
         if (mounted) _loadPredictions();
       });
@@ -550,88 +681,109 @@ class _NativeShellPageState extends State<NativeShellPage>
         ),
         child: Scaffold(
           backgroundColor: MobileTheme.bg,
-          body: IndexedStack(
-            index: _tabIndex,
+          body: Stack(
             children: [
-              WorkbenchTab(
-                nodeName: widget.node.name,
-                brand: _brand,
-                api: _api,
-                snapshot: _snapshot,
-                sseState: _sseState,
-                usage: _usage,
-                a2aUnreadCount: _a2aUnreadCount,
-                predictions: _predictions,
-                onRefresh: () async {
-                  await Future.wait<void>([
-                    _refreshSnapshot(),
-                    _loadBrand(),
-                    _loadUsage(forceRefresh: false),
-                    _loadA2AUnread(),
-                    _loadPredictions(),
-                    _loadStyleMirror(),
-                  ]);
-                },
-                onOpenSession: _openSession,
-                onOpenA2A: _openA2AInbox,
-                onOpenUsage: () => _openUsageOrReceiptModal(initialTab: 0),
-                onOpenStyleMirror: _openStyleMirror,
-                onOpenWebFallback: _openWebFallback,
-                onOpenNewModal: _openNewOrAdoptModal,
+              IndexedStack(
+                index: _tabIndex,
+                children: [
+                  WorkbenchTab(
+                    nodeName: widget.node.name,
+                    brand: _brand,
+                    api: _api,
+                    snapshot: _snapshot,
+                    sseState: _sseState,
+                    usage: _usage,
+                    a2aUnreadCount: _a2aUnreadCount,
+                    predictions: _predictions,
+                    onRefresh: () async {
+                      await Future.wait<void>([
+                        _refreshSnapshot(),
+                        _loadBrand(),
+                        _loadUsage(forceRefresh: false),
+                        _loadA2AUnread(),
+                        _loadPredictions(),
+                        _loadStyleMirror(),
+                        _loadPet(),
+                      ]);
+                    },
+                    onOpenSession: _openSession,
+                    onOpenA2A: _openA2AInbox,
+                    onOpenUsage: () => _openUsageOrReceiptModal(initialTab: 0),
+                    onOpenStyleMirror: _openStyleMirror,
+                    onOpenWebFallback: _openWebFallback,
+                    onOpenNewModal: _openNewOrAdoptModal,
+                  ),
+                  RadarTab(
+                    api: _api,
+                    brand: _brand,
+                    radar: _radar,
+                    onRefresh: _loadRadar,
+                  ),
+                  AssistantTab(
+                    api: _api,
+                    brand: _brand,
+                    a2aUnreadCount: _a2aUnreadCount,
+                    onOpenA2A: _openA2AInbox,
+                    onOpenWebFallback: _openWebFallback,
+                    onOpenStyleMirror: _openStyleMirror,
+                    onRefreshBrand: () => _loadBrand(),
+                  ),
+                  MoreTab(
+                    node: widget.node,
+                    storage: widget.storage,
+                    snapshot: _snapshot,
+                    sseState: _sseState,
+                    usage: _usage,
+                    loadingUsage: _loadingUsage,
+                    a2aUnreadCount: _a2aUnreadCount,
+                    bgNotificationsEnabled: _bgNotificationsEnabled,
+                    appVersion: _appVersion,
+                    otaManifestUrl: _otaManifestUrl,
+                    otaAutoCheck: _otaAutoCheck,
+                    checkingOta: _checkingOta,
+                    styleMirror: _styleMirror,
+                    onOpenStyleMirror: _openStyleMirror,
+                    petState: _petState,
+                    petWeather: _petWeather,
+                    onOpenPetSheet: _petState != null ? _openPetSheet : null,
+                    onRefreshUsage: () => _loadUsage(forceRefresh: true),
+                    onOpenDetailedUsage: () =>
+                        _openUsageOrReceiptModal(initialTab: 0),
+                    onOpenTokenReceipt: () =>
+                        _openUsageOrReceiptModal(initialTab: 1),
+                    onConfigureOtaUrl: _configureOtaUrl,
+                    onToggleOtaAutoCheck: _toggleOtaAutoCheck,
+                    onCheckOtaUpdate: () => _checkOtaUpdate(silent: false),
+                    onOpenA2AInbox: _openA2AInbox,
+                    onToggleBgNotifications: _toggleBgNotifications,
+                    onTestNotification: _sendTestNotification,
+                    onOpenWebFallback: _openWebFallback,
+                    onSwitchNode: () => Navigator.of(context).pop(),
+                    onReconnect: () {
+                      _api.resetConnections();
+                      _sse.reconnectNow();
+                      _refreshSnapshot();
+                      _loadBrand();
+                      _loadA2AUnread();
+                      _loadRadar();
+                      _loadPet();
+                      _showSnack('已触发重新连接');
+                    },
+                  ),
+                ],
               ),
-              RadarTab(
-                api: _api,
-                brand: _brand,
-                radar: _radar,
-                onRefresh: _loadRadar,
-              ),
-              AssistantTab(
-                api: _api,
-                brand: _brand,
-                a2aUnreadCount: _a2aUnreadCount,
-                onOpenA2A: _openA2AInbox,
-                onOpenWebFallback: _openWebFallback,
-                onOpenStyleMirror: _openStyleMirror,
-                onRefreshBrand: () => _loadBrand(),
-              ),
-              MoreTab(
-                node: widget.node,
-                storage: widget.storage,
-                snapshot: _snapshot,
-                sseState: _sseState,
-                usage: _usage,
-                loadingUsage: _loadingUsage,
-                a2aUnreadCount: _a2aUnreadCount,
-                bgNotificationsEnabled: _bgNotificationsEnabled,
-                appVersion: _appVersion,
-                otaManifestUrl: _otaManifestUrl,
-                otaAutoCheck: _otaAutoCheck,
-                checkingOta: _checkingOta,
-                styleMirror: _styleMirror,
-                onOpenStyleMirror: _openStyleMirror,
-                onRefreshUsage: () => _loadUsage(forceRefresh: true),
-                onOpenDetailedUsage: () =>
-                    _openUsageOrReceiptModal(initialTab: 0),
-                onOpenTokenReceipt: () =>
-                    _openUsageOrReceiptModal(initialTab: 1),
-                onConfigureOtaUrl: _configureOtaUrl,
-                onToggleOtaAutoCheck: _toggleOtaAutoCheck,
-                onCheckOtaUpdate: () => _checkOtaUpdate(silent: false),
-                onOpenA2AInbox: _openA2AInbox,
-                onToggleBgNotifications: _toggleBgNotifications,
-                onTestNotification: _sendTestNotification,
-                onOpenWebFallback: _openWebFallback,
-                onSwitchNode: () => Navigator.of(context).pop(),
-                onReconnect: () {
-                  _api.resetConnections();
-                  _sse.reconnectNow();
-                  _refreshSnapshot();
-                  _loadBrand();
-                  _loadA2AUnread();
-                  _loadRadar();
-                  _showSnack('已触发重新连接');
-                },
-              ),
+              if (_petState != null &&
+                  _petFloatingVisible &&
+                  (_tabIndex == 0 || _tabIndex == 2))
+                FloatingSpiritPetOverlay(
+                  spriteCache: _petSpriteCache,
+                  petState: _petState!,
+                  baseAnimState: _computePetBaseAnim(),
+                  transientAnimState: _petTransientAnim,
+                  bubbleText: _petBubbleText,
+                  onTapOpenSheet: _openPetSheet,
+                  onDoubleTapPat: _patPetQuick,
+                ),
             ],
           ),
           bottomNavigationBar: MobileBottomDock(
