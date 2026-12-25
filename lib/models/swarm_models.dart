@@ -1314,6 +1314,56 @@ class A2AStateOverview {
   }
 }
 
+/// 电脑节点 `/api/plugins` 返回的已安装插件记录。
+class PluginRecord {
+  const PluginRecord({
+    required this.id,
+    required this.name,
+    this.version = '',
+    this.author = '',
+    this.description = '',
+    this.enabled = false,
+    this.hasFrontend = false,
+    this.hasBackend = false,
+    this.backendLoaded = false,
+    this.backendError = '',
+    this.manifestError = '',
+  });
+
+  final String id;
+  final String name;
+  final String version;
+  final String author;
+  final String description;
+  final bool enabled;
+  final bool hasFrontend;
+  final bool hasBackend;
+  final bool backendLoaded;
+  final String backendError;
+  final String manifestError;
+
+  bool get hasNativeMobileSupport =>
+      id == 'dafeiyu-pet' || id == 'token-receipt';
+
+  factory PluginRecord.fromJson(Map<String, dynamic> json) {
+    final id = (json['id'] as String?)?.trim() ?? '';
+    final name = (json['name'] as String?)?.trim() ?? '';
+    return PluginRecord(
+      id: id,
+      name: name.isNotEmpty ? name : id,
+      version: (json['version'] as String?)?.trim() ?? '',
+      author: (json['author'] as String?)?.trim() ?? '',
+      description: (json['description'] as String?)?.trim() ?? '',
+      enabled: json['enabled'] == true,
+      hasFrontend: json['has_frontend'] == true,
+      hasBackend: json['has_backend'] == true,
+      backendLoaded: json['backend_loaded'] == true,
+      backendError: (json['backend_error'] as String?)?.trim() ?? '',
+      manifestError: (json['manifest_error'] as String?)?.trim() ?? '',
+    );
+  }
+}
+
 List<CatalogOption> _parseCatalog(dynamic raw) {
   final list = <CatalogOption>[];
   if (raw is List) {

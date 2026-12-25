@@ -30,6 +30,8 @@ class MoreTab extends StatelessWidget {
     this.petState,
     this.petWeather,
     this.onOpenPetSheet,
+    this.pluginPrefs = const MobilePluginPrefs(),
+    this.onOpenPluginManager,
     required this.onRefreshUsage,
     required this.onOpenDetailedUsage,
     required this.onOpenTokenReceipt,
@@ -61,6 +63,8 @@ class MoreTab extends StatelessWidget {
   final PetState? petState;
   final PetWeather? petWeather;
   final VoidCallback? onOpenPetSheet;
+  final MobilePluginPrefs pluginPrefs;
+  final VoidCallback? onOpenPluginManager;
   final VoidCallback onRefreshUsage;
   final VoidCallback onOpenDetailedUsage;
   final VoidCallback onOpenTokenReceipt;
@@ -250,39 +254,41 @@ class MoreTab extends StatelessWidget {
                 trailing: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    GestureDetector(
-                      onTap: onOpenTokenReceipt,
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 9,
-                          vertical: 5,
-                        ),
-                        decoration: BoxDecoration(
-                          color: MobileTheme.accentBg,
-                          borderRadius: BorderRadius.circular(8),
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(
-                              Icons.receipt_long_rounded,
-                              size: 13.5,
-                              color: MobileTheme.accent,
-                            ),
-                            const SizedBox(width: 4),
-                            Text(
-                              '小票',
-                              style: TextStyle(
-                                fontSize: 12,
-                                fontWeight: FontWeight.w700,
+                    if (pluginPrefs.tokenReceiptEnabled) ...[
+                      GestureDetector(
+                        onTap: onOpenTokenReceipt,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 9,
+                            vertical: 5,
+                          ),
+                          decoration: BoxDecoration(
+                            color: MobileTheme.accentBg,
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                Icons.receipt_long_rounded,
+                                size: 13.5,
                                 color: MobileTheme.accent,
                               ),
-                            ),
-                          ],
+                              const SizedBox(width: 4),
+                              Text(
+                                '小票',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w700,
+                                  color: MobileTheme.accent,
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
                       ),
-                    ),
-                    const SizedBox(width: 4),
+                      const SizedBox(width: 4),
+                    ],
                     Icon(
                       Icons.chevron_right_rounded,
                       size: 19,
@@ -316,6 +322,17 @@ class MoreTab extends StatelessWidget {
                       ? '♥ ${petState!.vitals.affection}'
                       : null,
                   onTap: onOpenPetSheet,
+                ),
+              ],
+              if (onOpenPluginManager != null) ...[
+                _InsetDivider(),
+                _SettingsRow(
+                  icon: Icons.extension_rounded,
+                  iconBg: const Color(0xFFAF52DE),
+                  title: '插件管理',
+                  subtitle: '手机端插件开关与电脑节点远程启停',
+                  trailingValue: '${pluginPrefs.enabledCount}/3 已开',
+                  onTap: onOpenPluginManager,
                 ),
               ],
               _InsetDivider(),

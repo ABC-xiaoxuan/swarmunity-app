@@ -35,6 +35,7 @@ class SessionDetailPage extends StatefulWidget {
     required this.snapshotStream,
     required this.getLatestSnapshot,
     this.initialPrediction,
+    this.enablePredictions = true,
     this.onPredictionsUpdated,
   });
 
@@ -44,6 +45,7 @@ class SessionDetailPage extends StatefulWidget {
   final Stream<DashboardSnapshot> snapshotStream;
   final DashboardSnapshot? Function() getLatestSnapshot;
   final SessionPrediction? initialPrediction;
+  final bool enablePredictions;
   final void Function(Map<String, SessionPrediction> predictions)?
       onPredictionsUpdated;
 
@@ -83,14 +85,16 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
     super.initState();
     _item = widget.initialItem ??
         widget.getLatestSnapshot()?.findItem(widget.workId);
-    _prediction = widget.initialPrediction;
+    _prediction = widget.enablePredictions ? widget.initialPrediction : null;
     _lastKnownMsgCount = _item?.messageCount ?? -1;
     _wasRunning = _item?.isRunning ?? false;
 
     _scrollCtrl.addListener(_onScrollChanged);
     _snapSub = widget.snapshotStream.listen(_onSnapshotUpdate);
     _fetchMessages(limit: 80, scrollToBottom: true);
-    _loadPrediction();
+    if (widget.enablePredictions) {
+      _loadPrediction();
+    }
   }
 
   @override
@@ -1076,7 +1080,7 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           // 1:1 复刻完整 PredictionBar（含加载态、展开/收起、多条切换、含笔记、置信度与反馈回传）
-          if (showPrediction || _refreshingPred)
+          if (widget.enablePredictions && (showPrediction || _refreshingPred))
             PredictionBar(
               prediction: _predictionDismissed ? null : _prediction,
               predicting: _refreshingPred,

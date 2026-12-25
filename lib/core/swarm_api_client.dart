@@ -323,28 +323,75 @@ class SwarmApiClient {
     }
   }
 
-  /// 优先请求 `token-receipt` 插件的多引擎精细额度接口；若节点未安装该插件则自动退回 `/api/usage`。
+  /// 优先请求 `token-receipt` 插件的多引擎精细额度接口；若关闭插件或节点未安装则自动退回 `/api/usage`。
   Future<DetailedQuotaOverview> fetchDetailedQuota({
     bool forceRefresh = false,
+    bool usePlugin = true,
   }) async {
-    try {
-      final data = await _requestJson(
-        forceRefresh ? 'POST' : 'GET',
-        forceRefresh
-            ? '/api/plugin-api/token-receipt/quota/refresh'
-            : '/api/plugin-api/token-receipt/quota',
-        customTimeout: const Duration(seconds: 25),
-      );
-      return DetailedQuotaOverview.fromJson(data, fromPlugin: true);
-    } on SwarmApiException catch (e) {
-      if (e.statusCode != 404) rethrow;
-      final fallback = await _requestJson(
-        forceRefresh ? 'POST' : 'GET',
-        forceRefresh ? '/api/usage/refresh' : '/api/usage',
-        customTimeout: const Duration(seconds: 25),
-      );
-      return DetailedQuotaOverview.fromJson(fallback, fromPlugin: false);
+    if (usePlugin) {
+      try {
+        final data = await _requestJson(
+          forceRefresh ? 'POST' : 'GET',
+          forceRefresh
+              ? '/api/plugin-api/token-receipt/quota/refresh'
+              : '/api/plugin-api/token-receipt/quota',
+          customTimeout: const Duration(seconds: 25),
+        );
+        return DetailedQuotaOverview.fromJson(data, fromPlugin: true);
+      } on SwarmApiException catch (e) {
+        if (e.statusCode != 404) rethrow;
+      }
     }
+    final fallback = await _requestJson(
+      forceRefresh ? 'POST' : 'GET',
+      forceRefresh ? '/api/usage/refresh' : '/api/usage',
+      customTimeout: const Duration(seconds: 25),
+    );
+    return DetailedQuotaOverview.fromJson(fallback, fromPlugin: false);
+  }
+
+  // ── 节点插件管理（/api/plugins/*） ──
+
+  List<PluginRecord> _parsePluginList(Map<String, dynamic> data) {
+    final raw = data['plugins'];
+    final out = <PluginRecord>[];
+    if (raw is List) {
+      for (final item in raw) {
+        if (item is Map) {
+          out.add(
+            PluginRecord.fromJson(
+              item.map((k, v) => MapEntry(k.toString(), v)),
+            ),
+          );
+        }
+      }
+    }
+    return out;
+  }
+
+  /// 获取电脑节点上已安装的 Swarmunity 插件列表。
+  Future<List<PluginRecord>> fetchPlugins() async {
+    final data = await _requestJson('GET', '/api/plugins');
+    return _parsePluginList(data);
+  }
+
+  /// 远程启停电脑节点上的指定插件。
+  Future<List<PluginRecord>> toggleNodePlugin(
+    String pluginId, {
+    required bool enabled,
+  }) async {
+    final data = await _requestJson(
+      'POST',
+      '/api/plugins/${Uri.encodeComponent(pluginId)}/toggle',
+      body: <String, dynamic>{'enabled': enabled},
+    );
+    return _parsePluginList(data);
+  }
+
+  /// 触发电脑节点热重载插件列表。
+  Future<List<PluginRecord>> reloadNodePlugins() async {
+    final data = await _requestJson('POST', '/api/plugins/reload');
+    return _parsePluginList(data);
   }
 
   /// 拉取 `token-receipt` 插件生成的 Token 小票明细。

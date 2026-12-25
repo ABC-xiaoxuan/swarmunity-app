@@ -112,12 +112,17 @@ class PetSpriteCache {
     }
   }
 
-  void dispose() {
-    _disposed = true;
+  /// 立即释放当前常驻内存中的已解码精灵纹理（关闭灵宠开关时调用，磁盘缓存保留以便再次秒开）。
+  void clearMemory() {
     for (final img in _memCache.values) {
       img.dispose();
     }
     _memCache.clear();
+  }
+
+  void dispose() {
+    _disposed = true;
+    clearMemory();
     _inFlight.clear();
   }
 }

@@ -24,6 +24,7 @@ import 'a2a_inbox_page.dart';
 import 'assistant_tab.dart';
 import 'more_tab.dart';
 import 'pet_weather_sheet.dart';
+import 'plugin_manager_page.dart';
 import 'radar_tab.dart';
 import 'session_detail_page.dart';
 import 'style_mirror_page.dart';
@@ -75,7 +76,10 @@ class _NativeShellPageState extends State<NativeShellPage>
   int _a2aUnreadCount = 0;
   bool _bgNotificationsEnabled = true;
 
-  // 大肥鱼动态灵宠插件状态（节点未安装插件时保持为 null，零界面侵入）
+  // 手机端本地插件功能开关
+  MobilePluginPrefs _pluginPrefs = const MobilePluginPrefs();
+
+  // 大肥鱼动态灵宠插件状态（节点未安装插件或关闭开关时保持静默）
   PetState? _petState;
   PetWeather? _petWeather;
   bool _petFloatingVisible = true;
@@ -161,6 +165,7 @@ class _NativeShellPageState extends State<NativeShellPage>
     final cachedBrand = await widget.storage.getCachedBrand(widget.node.id);
     final petVisible = await widget.storage.getPetFloatingVisible();
     final petNotify = await widget.storage.getPetNotificationsEnabled();
+    final pluginPrefs = await widget.storage.getMobilePluginPrefs();
 
     if (mounted) {
       setState(() {
@@ -170,6 +175,7 @@ class _NativeShellPageState extends State<NativeShellPage>
         _appVersion = appVer;
         _petFloatingVisible = petVisible;
         _petNotificationsEnabled = petNotify;
+        _pluginPrefs = pluginPrefs;
         if (cachedBrand != null) {
           _brand = cachedBrand;
         }
@@ -183,9 +189,9 @@ class _NativeShellPageState extends State<NativeShellPage>
       _loadUsage(forceRefresh: false),
       _loadA2AUnread(),
       _loadRadar(),
-      _loadPredictions(),
-      _loadStyleMirror(),
-      _loadPet(),
+      if (pluginPrefs.styleMirrorEnabled) _loadPredictions(),
+      if (pluginPrefs.styleMirrorEnabled) _loadStyleMirror(),
+      if (pluginPrefs.petEnabled) _loadPet(),
     ]);
 
     _sse.start();
@@ -239,8 +245,20 @@ class _NativeShellPageState extends State<NativeShellPage>
   }
 
   Future<void> _loadPet() async {
+    if (!_pluginPrefs.petEnabled) return;
     final st = await _api.fetchPetState();
-    if (!mounted || st == null) return;
+    if (!mounted) return;
+    if (st == null) {
+      _petScheduler.stop();
+      _petSpriteCache.clearMemory();
+      if (_petState != null) {
+        setState(() {
+          _petState = null;
+          _petWeather = null;
+        });
+      }
+      return;
+    }
     final firstLoad = _petState == null;
     setState(() => _petState = st);
     _petScheduler.update(state: st);
@@ -255,6 +273,51 @@ class _NativeShellPageState extends State<NativeShellPage>
         _petScheduler.update(weather: wx);
       }
     }
+  }
+
+  Future<void> _applyPluginPrefs(MobilePluginPrefs next) async {
+    final prev = _pluginPrefs;
+    await widget.storage.saveMobilePluginPrefs(next);
+    if (!mounted) return;
+    setState(() => _pluginPrefs = next);
+
+    if (prev.petEnabled != next.petEnabled) {
+      if (!next.petEnabled) {
+        _petScheduler.stop();
+        _petSpriteCache.clearMemory();
+        setState(() {
+          _petTransientAnim = null;
+          _petBubbleText = null;
+        });
+      } else {
+        unawaited(_loadPet());
+      }
+    }
+    if (prev.styleMirrorEnabled != next.styleMirrorEnabled) {
+      if (next.styleMirrorEnabled) {
+        unawaited(_loadStyleMirror());
+        unawaited(_loadPredictions());
+      }
+    }
+    if (prev.tokenReceiptEnabled != next.tokenReceiptEnabled) {
+      unawaited(_loadUsage(forceRefresh: false));
+    }
+  }
+
+  Future<void> _openPluginManager() async {
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => PluginManagerPage(
+          api: _api,
+          initialPrefs: _pluginPrefs,
+          onUpdatePrefs: _applyPluginPrefs,
+          onNodePluginsChanged: () {
+            if (_pluginPrefs.petEnabled) unawaited(_loadPet());
+            unawaited(_loadUsage(forceRefresh: false));
+          },
+        ),
+      ),
+    );
   }
 
   void _showPetReaction(String animState, String bubbleText) {
@@ -352,8 +415,10 @@ class _NativeShellPageState extends State<NativeShellPage>
     if (_loadingUsage) return;
     if (mounted) setState(() => _loadingUsage = true);
     try {
-      final detailed =
-          await _api.fetchDetailedQuota(forceRefresh: forceRefresh);
+      final detailed = await _api.fetchDetailedQuota(
+        forceRefresh: forceRefresh,
+        usePlugin: _pluginPrefs.tokenReceiptEnabled,
+      );
       if (mounted) {
         setState(() {
           _usage = detailed.summary;
@@ -489,12 +554,14 @@ class _NativeShellPageState extends State<NativeShellPage>
     );
     setState(() => _snapshot = snap);
     if (newlyFinished) {
-      if (_petState != null) {
+      if (_pluginPrefs.petEnabled && _petState != null) {
         _showPetReaction('celebrate', '耶！有后台任务刚跑完啦，快去验收战果吧 🎉');
       }
-      Future<void>.delayed(const Duration(milliseconds: 1200), () {
-        if (mounted) _loadPredictions();
-      });
+      if (_pluginPrefs.styleMirrorEnabled) {
+        Future<void>.delayed(const Duration(milliseconds: 1200), () {
+          if (mounted) _loadPredictions();
+        });
+      }
     }
 
     if (!_seededInitialAlerts) {
@@ -598,7 +665,9 @@ class _NativeShellPageState extends State<NativeShellPage>
           api: _api,
           snapshotStream: _sse.snapshots,
           getLatestSnapshot: () => _snapshot,
-          initialPrediction: _predictions[workId],
+          initialPrediction:
+              _pluginPrefs.styleMirrorEnabled ? _predictions[workId] : null,
+          enablePredictions: _pluginPrefs.styleMirrorEnabled,
           onPredictionsUpdated: (map) {
             if (mounted) setState(() => _predictions = map);
           },
@@ -694,22 +763,26 @@ class _NativeShellPageState extends State<NativeShellPage>
                     sseState: _sseState,
                     usage: _usage,
                     a2aUnreadCount: _a2aUnreadCount,
-                    predictions: _predictions,
+                    predictions: _pluginPrefs.styleMirrorEnabled
+                        ? _predictions
+                        : const <String, SessionPrediction>{},
                     onRefresh: () async {
                       await Future.wait<void>([
                         _refreshSnapshot(),
                         _loadBrand(),
                         _loadUsage(forceRefresh: false),
                         _loadA2AUnread(),
-                        _loadPredictions(),
-                        _loadStyleMirror(),
-                        _loadPet(),
+                        if (_pluginPrefs.styleMirrorEnabled) _loadPredictions(),
+                        if (_pluginPrefs.styleMirrorEnabled) _loadStyleMirror(),
+                        if (_pluginPrefs.petEnabled) _loadPet(),
                       ]);
                     },
                     onOpenSession: _openSession,
                     onOpenA2A: _openA2AInbox,
                     onOpenUsage: () => _openUsageOrReceiptModal(initialTab: 0),
-                    onOpenStyleMirror: _openStyleMirror,
+                    onOpenStyleMirror: _pluginPrefs.styleMirrorEnabled
+                        ? _openStyleMirror
+                        : null,
                     onOpenWebFallback: _openWebFallback,
                     onOpenNewModal: _openNewOrAdoptModal,
                   ),
@@ -725,7 +798,9 @@ class _NativeShellPageState extends State<NativeShellPage>
                     a2aUnreadCount: _a2aUnreadCount,
                     onOpenA2A: _openA2AInbox,
                     onOpenWebFallback: _openWebFallback,
-                    onOpenStyleMirror: _openStyleMirror,
+                    onOpenStyleMirror: _pluginPrefs.styleMirrorEnabled
+                        ? _openStyleMirror
+                        : null,
                     onRefreshBrand: () => _loadBrand(),
                   ),
                   MoreTab(
@@ -741,11 +816,19 @@ class _NativeShellPageState extends State<NativeShellPage>
                     otaManifestUrl: _otaManifestUrl,
                     otaAutoCheck: _otaAutoCheck,
                     checkingOta: _checkingOta,
-                    styleMirror: _styleMirror,
-                    onOpenStyleMirror: _openStyleMirror,
-                    petState: _petState,
-                    petWeather: _petWeather,
-                    onOpenPetSheet: _petState != null ? _openPetSheet : null,
+                    styleMirror:
+                        _pluginPrefs.styleMirrorEnabled ? _styleMirror : null,
+                    onOpenStyleMirror: _pluginPrefs.styleMirrorEnabled
+                        ? _openStyleMirror
+                        : null,
+                    petState: _pluginPrefs.petEnabled ? _petState : null,
+                    petWeather: _pluginPrefs.petEnabled ? _petWeather : null,
+                    onOpenPetSheet:
+                        (_pluginPrefs.petEnabled && _petState != null)
+                            ? _openPetSheet
+                            : null,
+                    pluginPrefs: _pluginPrefs,
+                    onOpenPluginManager: _openPluginManager,
                     onRefreshUsage: () => _loadUsage(forceRefresh: true),
                     onOpenDetailedUsage: () =>
                         _openUsageOrReceiptModal(initialTab: 0),
@@ -772,7 +855,8 @@ class _NativeShellPageState extends State<NativeShellPage>
                   ),
                 ],
               ),
-              if (_petState != null &&
+              if (_pluginPrefs.petEnabled &&
+                  _petState != null &&
                   _petFloatingVisible &&
                   (_tabIndex == 0 || _tabIndex == 2))
                 FloatingSpiritPetOverlay(

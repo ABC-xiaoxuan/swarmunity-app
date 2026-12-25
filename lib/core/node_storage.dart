@@ -27,6 +27,9 @@ class NodeStorage {
   static const String _brandCachePrefix = 'swarmunity_brand_cache_v1_';
   static const String _petVisibleKey = 'swarmunity_pet_floating_visible_v1';
   static const String _petNotifyKey = 'swarmunity_pet_notifications_v1';
+  static const String _pluginPetKey = 'swarmunity_plugin_pet_enabled_v1';
+  static const String _pluginReceiptKey = 'swarmunity_plugin_receipt_enabled_v1';
+  static const String _pluginStyleKey = 'swarmunity_plugin_style_enabled_v1';
 
   final FlutterSecureStorage _secureStorage;
 
@@ -172,5 +175,51 @@ class NodeStorage {
   Future<void> setPetNotificationsEnabled(bool enabled) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_petNotifyKey, enabled);
+  }
+
+  Future<MobilePluginPrefs> getMobilePluginPrefs() async {
+    final prefs = await SharedPreferences.getInstance();
+    return MobilePluginPrefs(
+      petEnabled: prefs.getBool(_pluginPetKey) ?? true,
+      tokenReceiptEnabled: prefs.getBool(_pluginReceiptKey) ?? true,
+      styleMirrorEnabled: prefs.getBool(_pluginStyleKey) ?? true,
+    );
+  }
+
+  Future<void> saveMobilePluginPrefs(MobilePluginPrefs value) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_pluginPetKey, value.petEnabled);
+    await prefs.setBool(_pluginReceiptKey, value.tokenReceiptEnabled);
+    await prefs.setBool(_pluginStyleKey, value.styleMirrorEnabled);
+  }
+}
+
+/// 手机端本地插件功能总开关（互不影响电脑网页端配置）。
+class MobilePluginPrefs {
+  const MobilePluginPrefs({
+    this.petEnabled = true,
+    this.tokenReceiptEnabled = true,
+    this.styleMirrorEnabled = true,
+  });
+
+  final bool petEnabled;
+  final bool tokenReceiptEnabled;
+  final bool styleMirrorEnabled;
+
+  int get enabledCount =>
+      (petEnabled ? 1 : 0) +
+      (tokenReceiptEnabled ? 1 : 0) +
+      (styleMirrorEnabled ? 1 : 0);
+
+  MobilePluginPrefs copyWith({
+    bool? petEnabled,
+    bool? tokenReceiptEnabled,
+    bool? styleMirrorEnabled,
+  }) {
+    return MobilePluginPrefs(
+      petEnabled: petEnabled ?? this.petEnabled,
+      tokenReceiptEnabled: tokenReceiptEnabled ?? this.tokenReceiptEnabled,
+      styleMirrorEnabled: styleMirrorEnabled ?? this.styleMirrorEnabled,
+    );
   }
 }
