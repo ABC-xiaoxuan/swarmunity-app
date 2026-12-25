@@ -1,0 +1,2031 @@
+import 'dart:async';
+import 'dart:typed_data';
+
+import 'package:image_picker/image_picker.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../core/audio_recorder_service.dart';
+import '../core/mobile_theme.dart';
+import '../core/swarm_api_client.dart';
+import '../models/swarm_models.dart';
+import '../widgets/markdown_bubble.dart';
+
+class _PendingUploadImage {
+  const _PendingUploadImage({
+    required this.name,
+    required this.mimeType,
+    required this.bytes,
+  });
+
+  final String name;
+  final String mimeType;
+  final Uint8List bytes;
+}
+
+/// 1:1 复刻 `MobileApp.jsx` 的全屏会话详情页：
+/// 48px 精简顶栏 + 可折叠备忘条 + 权限审批条 + 倒序防白屏消息流 +
+/// AI 预测回复条 + 排队/草稿条 + 内联选项面板(⚙) + 双栏会话管理抽屉(⋯)。
+class SessionDetailPage extends StatefulWidget {
+  const SessionDetailPage({
+    super.key,
+    required this.workId,
+    required this.initialItem,
+    required this.api,
+    required this.snapshotStream,
+    required this.getLatestSnapshot,
+    this.initialPrediction,
+  });
+
+  final String workId;
+  final ManagedWorkItem? initialItem;
+  final SwarmApiClient api;
+  final Stream<DashboardSnapshot> snapshotStream;
+  final DashboardSnapshot? Function() getLatestSnapshot;
+  final SessionPrediction? initialPrediction;
+
+  @override
+  State<SessionDetailPage> createState() => _SessionDetailPageState();
+}
+
+class _SessionDetailPageState extends State<SessionDetailPage> {
+  final ScrollController _scrollCtrl = ScrollController();
+  final TextEditingController _inputCtrl = TextEditingController();
+  final ImagePicker _picker = ImagePicker();
+
+  StreamSubscription<DashboardSnapshot>? _snapSub;
+  ManagedWorkItem? _item;
+  List<ChatMessage> _messages = <ChatMessage>[];
+  SessionPrediction? _prediction;
+  bool _loading = true;
+  bool _loadingOlder = false;
+  bool _hasMore = false;
+  bool _sending = false;
+  bool _resolvingPerm = false;
+  bool _showScrollToBottom = false;
+  bool _recapOpen = false;
+  bool _showOptPopover = false;
+  bool _predictionDismissed = false;
+  bool _refreshingPred = false;
+  bool _recordingVoice = false;
+  bool _transcribingVoice = false;
+  String? _loadError;
+  int _lastKnownMsgCount = -1;
+  bool _wasRunning = false;
+  final List<_PendingUploadImage> _pendingImages = <_PendingUploadImage>[];
+
+  @override
+  void initState() {
+    super.initState();
+    _item = widget.initialItem ??
+        widget.getLatestSnapshot()?.findItem(widget.workId);
+    _prediction = widget.initialPrediction;
+    _lastKnownMsgCount = _item?.messageCount ?? -1;
+    _wasRunning = _item?.isRunning ?? false;
+
+    _scrollCtrl.addListener(_onScrollChanged);
+    _inputCtrl.addListener(() {
+      if (mounted) setState(() {});
+    });
+    _snapSub = widget.snapshotStream.listen(_onSnapshotUpdate);
+    _fetchMessages(limit: 80, scrollToBottom: true);
+    if (_prediction == null) {
+      _loadPrediction();
+    }
+  }
+
+  @override
+  void dispose() {
+    if (_recordingVoice) {
+      AudioRecorderService.cancelRecording();
+    }
+    _snapSub?.cancel();
+    _scrollCtrl.dispose();
+    _inputCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _loadPrediction() async {
+    final map = await widget.api.fetchPredictions();
+    if (!mounted) return;
+    final p = map[widget.workId];
+    if (p != null) {
+      setState(() => _prediction = p);
+    }
+  }
+
+  Future<void> _refreshPrediction() async {
+    if (_refreshingPred) return;
+    setState(() => _refreshingPred = true);
+    try {
+      await widget.api.refreshPrediction(widget.workId);
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+      await _loadPrediction();
+    } catch (_) {
+    } finally {
+      if (mounted) setState(() => _refreshingPred = false);
+    }
+  }
+
+  void _onScrollChanged() {
+    if (!_scrollCtrl.hasClients) return;
+    final shouldShow = _scrollCtrl.position.pixels > 240;
+    if (shouldShow != _showScrollToBottom) {
+      setState(() => _showScrollToBottom = shouldShow);
+    }
+  }
+
+  void _onSnapshotUpdate(DashboardSnapshot snap) {
+    final nextItem = snap.findItem(widget.workId);
+    if (nextItem == null || !mounted) return;
+
+    final prevCount = _lastKnownMsgCount;
+    final prevRunning = _wasRunning;
+    _lastKnownMsgCount = nextItem.messageCount;
+    _wasRunning = nextItem.isRunning;
+
+    setState(() {
+      _item = nextItem;
+    });
+
+    if ((prevCount >= 0 && nextItem.messageCount != prevCount) ||
+        (prevRunning && !nextItem.isRunning)) {
+      _fetchMessages(
+        limit: _hasMore ? 80 : 0,
+        scrollToBottom: !_showScrollToBottom,
+      );
+      if (prevRunning && !nextItem.isRunning) {
+        _predictionDismissed = false;
+        _loadPrediction();
+      }
+    } else if (nextItem.worker?.streamingMessage != null &&
+        !_showScrollToBottom) {
+      _scrollToBottomSoon();
+    }
+  }
+
+  Future<void> _fetchMessages({
+    required int limit,
+    bool scrollToBottom = false,
+  }) async {
+    try {
+      final page = await widget.api.fetchMessages(widget.workId, limit: limit);
+      if (!mounted) return;
+      setState(() {
+        _messages = page.messages;
+        _hasMore = page.hasMore;
+        _loading = false;
+        _loadingOlder = false;
+        _loadError = null;
+      });
+      if (scrollToBottom) {
+        _scrollToBottomSoon();
+      }
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _loadingOlder = false;
+        _loadError = '$e';
+      });
+    }
+  }
+
+  void _scrollToBottomSoon() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!_scrollCtrl.hasClients) return;
+      if (_scrollCtrl.position.pixels <= 1.0) return;
+      _scrollCtrl.animateTo(
+        0.0,
+        duration: const Duration(milliseconds: 220),
+        curve: Curves.easeOut,
+      );
+    });
+  }
+
+  List<ChatMessage> _displayMessages() {
+    final streamMsg = _item?.worker?.streamingMessage;
+    if (streamMsg == null) return _messages;
+
+    final merged = List<ChatMessage>.from(_messages);
+    final idx = merged.indexWhere((m) => m.streaming || m.id == streamMsg.id);
+    if (idx >= 0) {
+      merged[idx] = streamMsg;
+    } else {
+      merged.add(streamMsg);
+    }
+    return merged;
+  }
+
+  Future<void> _pickImage(ImageSource source) async {
+    try {
+      final file = await _picker.pickImage(
+        source: source,
+        imageQuality: 88,
+        maxWidth: 2048,
+      );
+      if (file == null) return;
+      final bytes = await file.readAsBytes();
+      final lower = file.name.toLowerCase();
+      final mime = lower.endsWith('.png')
+          ? 'image/png'
+          : lower.endsWith('.webp')
+              ? 'image/webp'
+              : 'image/jpeg';
+      if (!mounted) return;
+      setState(() {
+        _pendingImages.add(
+          _PendingUploadImage(name: file.name, mimeType: mime, bytes: bytes),
+        );
+      });
+    } catch (e) {
+      _showSnack('选取图片失败：$e', isError: true);
+    }
+  }
+
+  void _showMediaSourcePicker() {
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: MobileTheme.bgElev,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+      ),
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: Icon(
+                Icons.photo_library_outlined,
+                color: MobileTheme.amber,
+              ),
+              title: const Text('从相册选图'),
+              onTap: () {
+                Navigator.of(ctx).pop();
+                _pickImage(ImageSource.gallery);
+              },
+            ),
+            ListTile(
+              leading: Icon(
+                Icons.camera_alt_outlined,
+                color: MobileTheme.amber,
+              ),
+              title: const Text('拍照直接发送'),
+              onTap: () {
+                Navigator.of(ctx).pop();
+                _pickImage(ImageSource.camera);
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _toggleVoiceRecording() async {
+    if (_transcribingVoice) return;
+    if (!_recordingVoice) {
+      try {
+        final started = await AudioRecorderService.startRecording();
+        if (!started) {
+          _showSnack('未获得麦克风权限，无法录音', isError: true);
+          return;
+        }
+        if (mounted) setState(() => _recordingVoice = true);
+      } catch (e) {
+        _showSnack('启动录音失败：$e', isError: true);
+      }
+      return;
+    }
+
+    setState(() {
+      _recordingVoice = false;
+      _transcribingVoice = true;
+    });
+    try {
+      final clip = await AudioRecorderService.stopRecording();
+      if (clip == null || clip.durationMs < 400) {
+        if (mounted) {
+          setState(() => _transcribingVoice = false);
+          _showSnack('录音时间太短，已取消');
+        }
+        return;
+      }
+      final text = await widget.api.transcribeAudio(
+        bytes: clip.bytes,
+        fileName: clip.fileName,
+        mimeType: clip.mimeType,
+      );
+      if (!mounted) return;
+      setState(() => _transcribingVoice = false);
+      if (text.isEmpty) {
+        _showSnack('未识别出清晰语音文字');
+        return;
+      }
+      final existing = _inputCtrl.text.trim();
+      _inputCtrl.text = existing.isEmpty ? text : '$existing $text';
+      _inputCtrl.selection = TextSelection.fromPosition(
+        TextPosition(offset: _inputCtrl.text.length),
+      );
+      _showSnack('已识别语音并填入输入框');
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _transcribingVoice = false);
+      _showSnack('语音转文字失败：$e', isError: true);
+    }
+  }
+
+  /// 1:1 匹配 MobileApp.jsx：运行中点发送自动进入「⏳ 排队」队列，空闲时直接发送。
+  Future<void> _handleSendOrQueue({
+    String? overridePrompt,
+    String? ideaId,
+    bool forceDirectSend = false,
+  }) async {
+    final text = (overridePrompt ?? _inputCtrl.text).trim();
+    if (text.isEmpty && _pendingImages.isEmpty) return;
+    if (_sending) return;
+
+    final isRun = _item?.isRunning ?? false;
+    setState(() => _sending = true);
+    try {
+      if (isRun && !forceDirectSend && overridePrompt == null) {
+        await widget.api.addSessionIdea(
+          widget.workId,
+          text: text,
+          status: 'ready',
+        );
+        if (!mounted) return;
+        _inputCtrl.clear();
+        setState(() => _sending = false);
+        _showSnack('已加入排队，当前轮次跑完自动发出');
+        return;
+      }
+
+      final uploadedImages = <Map<String, dynamic>>[];
+      if (overridePrompt == null) {
+        for (final img in _pendingImages) {
+          final meta = await widget.api.uploadGeneralFile(
+            bytes: img.bytes,
+            fileName: img.name,
+            mimeType: img.mimeType,
+          );
+          uploadedImages.add(<String, dynamic>{
+            'url': meta['url'] ?? '',
+            'mime_type': meta['mime_type'] ?? img.mimeType,
+            'name': meta['name'] ?? img.name,
+          });
+        }
+      }
+
+      await widget.api.sendManagedMessage(
+        widget.workId,
+        prompt: text,
+        images: uploadedImages,
+        ideaId: ideaId,
+      );
+      if (!mounted) return;
+      if (overridePrompt == null) {
+        _inputCtrl.clear();
+        _pendingImages.clear();
+      }
+      setState(() {
+        _sending = false;
+        _predictionDismissed = true;
+      });
+      await _fetchMessages(limit: _hasMore ? 80 : 0, scrollToBottom: true);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _sending = false);
+      _showSnack('发送失败：$e', isError: true);
+    }
+  }
+
+  Future<void> _saveCurrentAsDraft() async {
+    final text = _inputCtrl.text.trim();
+    if (text.isEmpty) return;
+    try {
+      await widget.api.addSessionIdea(
+        widget.workId,
+        text: text,
+        status: 'draft',
+      );
+      _inputCtrl.clear();
+      _showSnack('已存为草稿');
+    } catch (e) {
+      _showSnack('存草稿失败：$e', isError: true);
+    }
+  }
+
+  Future<void> _cancelRunning() async {
+    try {
+      await widget.api.cancelSession(widget.workId);
+      _showSnack('已发送打断指令');
+    } catch (e) {
+      _showSnack('打断失败：$e', isError: true);
+    }
+  }
+
+  Future<void> _resolvePermission(String permId, String optionId) async {
+    if (_resolvingPerm) return;
+    setState(() => _resolvingPerm = true);
+    try {
+      await widget.api.resolvePermission(
+        widget.workId,
+        permId: permId,
+        optionId: optionId,
+      );
+      _showSnack('已提交权限审批');
+    } catch (e) {
+      _showSnack('审批提交失败：$e', isError: true);
+    } finally {
+      if (mounted) setState(() => _resolvingPerm = false);
+    }
+  }
+
+  Future<void> _wakeOrHibernate() async {
+    final it = _item;
+    if (it == null) return;
+    try {
+      if (it.isHibernated) {
+        await widget.api.wakeSession(widget.workId);
+        _showSnack('已唤醒回活跃区');
+      } else {
+        await widget.api.hibernateSession(widget.workId);
+        _showSnack('已休眠（放一放）');
+      }
+    } catch (e) {
+      _showSnack('操作失败：$e', isError: true);
+    }
+  }
+
+  void _openMoreSheet({int initialTab = 0}) {
+    final it = _item;
+    if (it == null) return;
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: MobileTheme.bgElev,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (_) => _SessionMoreSheet(
+        item: it,
+        initialTab: initialTab,
+        onPatchMemory: ({
+          String? title,
+          String? project,
+          String? priority,
+          String? recapOneLine,
+          String? currentStatusNote,
+          String? suggestedNext,
+        }) async {
+          await widget.api.patchSessionMemory(
+            widget.workId,
+            title: title,
+            project: project,
+            priority: priority,
+            recapOneLine: recapOneLine,
+            currentStatusNote: currentStatusNote,
+            suggestedNext: suggestedNext,
+          );
+          _showSnack('已保存');
+        },
+        onToggleWake: _wakeOrHibernate,
+        onRemoveManaged: () async {
+          await widget.api.deleteSession(widget.workId);
+          if (mounted) Navigator.of(context).pop();
+        },
+        onAddIdea: (txt) => widget.api.addSessionIdea(widget.workId, text: txt),
+        onDeleteIdea: (id) => widget.api.deleteSessionIdea(widget.workId, id),
+        onPopDraft: (idea) {
+          _inputCtrl.text = idea.text;
+          widget.api.deleteSessionIdea(widget.workId, idea.id).catchError((_) {});
+        },
+      ),
+    );
+  }
+
+  void _showSnack(String msg, {bool isError = false}) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(msg),
+          backgroundColor: isError ? MobileTheme.coral : null,
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    MobileTheme.watch(context);
+    final item = _item;
+    final messages = _displayMessages();
+    final pendingPerm = item?.worker?.pendingPermission;
+    final isRunning = item?.isRunning ?? false;
+    final displayState = item?.displayState ?? 'hibernated';
+    final statusText = (isRunning
+            ? (item?.worker?.statusDetail.isNotEmpty == true
+                ? item!.worker!.statusDetail
+                : '运行中…')
+            : (item?.stateLabel ?? ''))
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+
+    final allIdeas = item?.ideas ?? const <IdeaItem>[];
+    final queuedIdeas = allIdeas.where((i) => i.status == 'ready').toList();
+    final draftIdeas = allIdeas.where((i) => i.status == 'draft').toList();
+
+    final snap = widget.getLatestSnapshot();
+    final models = (item?.worker?.availableModels.isNotEmpty == true)
+        ? item!.worker!.availableModels
+        : (snap?.modelsForEngine(item?.sourceType ?? 'agy') ??
+            const <CatalogOption>[]);
+    final modes = (item?.worker?.availableModes.isNotEmpty == true)
+        ? item!.worker!.availableModes
+        : (snap?.modesForEngine(item?.sourceType ?? 'agy') ??
+            const <CatalogOption>[]);
+
+    final showPrediction = !isRunning &&
+        !_predictionDismissed &&
+        _prediction != null &&
+        (_prediction!.isReplyReady || _prediction!.isParkReady);
+
+    return Scaffold(
+      backgroundColor: MobileTheme.bg,
+      resizeToAvoidBottomInset: true,
+      body: SafeArea(
+        child: Column(
+          children: [
+            // 1:1 复刻 MobileApp.jsx 48px 精简单行顶栏 m-chat-header
+            Container(
+              height: 50,
+              padding: const EdgeInsets.symmetric(horizontal: 6),
+              decoration: BoxDecoration(
+                color: MobileTheme.bgElev,
+                border: Border(bottom: BorderSide(color: MobileTheme.border)),
+              ),
+              child: Row(
+                children: [
+                  IconButton(
+                    icon: Icon(
+                      Icons.arrow_back_rounded,
+                      size: 21,
+                      color: MobileTheme.text,
+                    ),
+                    onPressed: () => Navigator.of(context).pop(),
+                  ),
+                  Expanded(
+                    child: InkWell(
+                      onTap: item == null
+                          ? null
+                          : () => _openMoreSheet(initialTab: 0),
+                      borderRadius: BorderRadius.circular(8),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 4,
+                          vertical: 4,
+                        ),
+                        child: Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Container(
+                                  width: 8,
+                                  height: 8,
+                                  decoration: BoxDecoration(
+                                    color: MobileTheme.stateDotColor(displayState),
+                                    shape: BoxShape.circle,
+                                  ),
+                                ),
+                                const SizedBox(width: 6),
+                                Expanded(
+                                  child: Text(
+                                    item?.title ?? '会话详情',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 14.5,
+                                      fontWeight: FontWeight.w700,
+                                      color: MobileTheme.text,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            Text(
+                              '${item?.engineLabel ?? 'agy'} · $statusText',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 11,
+                                color: MobileTheme.textMuted,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                  if (item != null && !item.isManual && item.isHibernated)
+                    FilledButton(
+                      onPressed: _wakeOrHibernate,
+                      style: FilledButton.styleFrom(
+                        backgroundColor: MobileTheme.amber,
+                        foregroundColor: MobileTheme.onAccent,
+                        visualDensity: VisualDensity.compact,
+                        padding: const EdgeInsets.symmetric(horizontal: 10),
+                      ),
+                      child: const Text(
+                        '⚡ 唤醒',
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    )
+                  else if (isRunning)
+                    FilledButton(
+                      onPressed: _cancelRunning,
+                      style: FilledButton.styleFrom(
+                        backgroundColor: MobileTheme.coral,
+                        foregroundColor: Colors.white,
+                        visualDensity: VisualDensity.compact,
+                        padding: const EdgeInsets.symmetric(horizontal: 10),
+                      ),
+                      child: const Text('⏹', style: TextStyle(fontSize: 12)),
+                    ),
+                  IconButton(
+                    tooltip: '更多操作与记忆',
+                    icon: Icon(
+                      Icons.more_horiz_rounded,
+                      size: 22,
+                      color: MobileTheme.textSoft,
+                    ),
+                    onPressed:
+                        item == null ? null : () => _openMoreSheet(initialTab: 0),
+                  ),
+                ],
+              ),
+            ),
+
+            // 1:1 复刻 m-error-handoff-bar
+            if (item != null && item.isError)
+              Container(
+                width: double.infinity,
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                decoration: BoxDecoration(
+                  color: MobileTheme.coralBg,
+                  border: Border(
+                    bottom: BorderSide(color: MobileTheme.coralBorder),
+                  ),
+                ),
+                child: Text(
+                  '✗ ${item.worker?.lastError ?? item.worker?.statusDetail ?? '当前会话异常或额度受限'}',
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: MobileTheme.coral,
+                  ),
+                ),
+              ),
+
+            // 1:1 复刻 m-recap-strip（可折叠单行备忘条）
+            if (item != null && item.recapOneLine.isNotEmpty)
+              InkWell(
+                onTap: () => setState(() => _recapOpen = !_recapOpen),
+                child: Container(
+                  width: double.infinity,
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                  decoration: BoxDecoration(
+                    color: MobileTheme.bgSubtle,
+                    border:
+                        Border(bottom: BorderSide(color: MobileTheme.border)),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 1.5,
+                            ),
+                            decoration: BoxDecoration(
+                              color: MobileTheme.amberBg,
+                              borderRadius: BorderRadius.circular(5),
+                            ),
+                            child: Text(
+                              '备忘',
+                              style: TextStyle(
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w700,
+                                color: MobileTheme.amber,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 7),
+                          Expanded(
+                            child: Text(
+                              item.recapOneLine,
+                              maxLines: _recapOpen ? 4 : 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: MobileTheme.textSoft,
+                              ),
+                            ),
+                          ),
+                          Icon(
+                            _recapOpen
+                                ? Icons.keyboard_arrow_up_rounded
+                                : Icons.keyboard_arrow_down_rounded,
+                            size: 16,
+                            color: MobileTheme.textMuted,
+                          ),
+                        ],
+                      ),
+                      if (_recapOpen && item.recapParagraph.isNotEmpty) ...[
+                        const SizedBox(height: 6),
+                        Text(
+                          item.recapParagraph,
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: MobileTheme.textMuted,
+                            height: 1.45,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+
+            // 1:1 复刻 m-perm-bar
+            if (pendingPerm != null) _buildPermissionBanner(pendingPerm),
+
+            // 核心倒序防白屏消息流
+            Expanded(
+              child: Stack(
+                children: [
+                  if (_loading)
+                    Center(
+                      child:
+                          CircularProgressIndicator(color: MobileTheme.amber),
+                    )
+                  else if (_loadError != null && messages.isEmpty)
+                    Center(
+                      child: Padding(
+                        padding: const EdgeInsets.all(24),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              _loadError!,
+                              textAlign: TextAlign.center,
+                              style: TextStyle(color: MobileTheme.coral),
+                            ),
+                            const SizedBox(height: 12),
+                            FilledButton(
+                              onPressed: () => _fetchMessages(
+                                limit: 80,
+                                scrollToBottom: true,
+                              ),
+                              child: const Text('重试加载'),
+                            ),
+                          ],
+                        ),
+                      ),
+                    )
+                  else if (messages.isEmpty)
+                    Center(
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 28),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.chat_bubble_outline_rounded,
+                              size: 40,
+                              color: MobileTheme.textMuted,
+                            ),
+                            const SizedBox(height: 10),
+                            Text(
+                              (item?.isHibernated == true)
+                                  ? '该会话处于休眠状态，暂未缓存历史消息'
+                                  : '空白会话，在下方直接发消息开始聊',
+                              textAlign: TextAlign.center,
+                              style:
+                                  TextStyle(color: MobileTheme.textMuted),
+                            ),
+                            if (item?.isHibernated == true &&
+                                item?.isManual == false) ...[
+                              const SizedBox(height: 14),
+                              FilledButton(
+                                onPressed: () async {
+                                  await _wakeOrHibernate();
+                                  await _fetchMessages(
+                                    limit: 80,
+                                    scrollToBottom: true,
+                                  );
+                                },
+                                style: FilledButton.styleFrom(
+                                  backgroundColor: MobileTheme.amber,
+                                  foregroundColor: MobileTheme.onAccent,
+                                ),
+                                child: const Text('⚡ 唤醒并加载历史消息'),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    )
+                  else
+                    ListView.builder(
+                      controller: _scrollCtrl,
+                      reverse: true,
+                      padding: const EdgeInsets.fromLTRB(10, 10, 10, 14),
+                      itemCount: messages.length + (_hasMore ? 1 : 0),
+                      itemBuilder: (_, idx) {
+                        if (_hasMore && idx == messages.length) {
+                          return Padding(
+                            padding: const EdgeInsets.only(bottom: 10),
+                            child: Center(
+                              child: OutlinedButton(
+                                onPressed: _loadingOlder
+                                    ? null
+                                    : () {
+                                        setState(() => _loadingOlder = true);
+                                        _fetchMessages(
+                                          limit: 0,
+                                          scrollToBottom: false,
+                                        );
+                                      },
+                                child: Text(_loadingOlder ? '加载中…' : '加载更早的消息'),
+                              ),
+                            ),
+                          );
+                        }
+                        final msg = messages[messages.length - 1 - idx];
+                        return ChatMessageBubble(
+                          message: msg,
+                          api: widget.api,
+                          assistantLabel: item?.engineLabel ?? 'Agent',
+                        );
+                      },
+                    ),
+                  if (_showScrollToBottom)
+                    Positioned(
+                      right: 12,
+                      bottom: 10,
+                      child: FilledButton(
+                        onPressed: _scrollToBottomSoon,
+                        style: FilledButton.styleFrom(
+                          backgroundColor: MobileTheme.bgCard,
+                          foregroundColor: MobileTheme.amber,
+                          side: BorderSide(color: MobileTheme.amberBorder),
+                          visualDensity: VisualDensity.compact,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 6,
+                          ),
+                        ),
+                        child: const Text(
+                          '↓ 回到底部',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+
+            // 1:1 复刻底部 Composer 区域（PredictionBar + 排队条 + 草稿条 + 选项浮层 + 输入行）
+            _buildComposerArea(
+              item: item,
+              isRunning: isRunning,
+              showPrediction: showPrediction,
+              queuedIdeas: queuedIdeas,
+              draftIdeas: draftIdeas,
+              models: models,
+              modes: modes,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildPermissionBanner(PendingPermission perm) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.fromLTRB(12, 9, 12, 10),
+      decoration: BoxDecoration(
+        color: MobileTheme.amberBg,
+        border: Border(bottom: BorderSide(color: MobileTheme.amberBorder)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            '🔐 等待批准：${perm.toolTitle}',
+            style: TextStyle(
+              fontSize: 13,
+              fontWeight: FontWeight.w700,
+              color: MobileTheme.amber,
+            ),
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            children: perm.options.map((opt) {
+              final reject = opt.isReject;
+              return FilledButton(
+                onPressed: _resolvingPerm
+                    ? null
+                    : () => _resolvePermission(perm.permId, opt.optionId),
+                style: FilledButton.styleFrom(
+                  backgroundColor:
+                      reject ? MobileTheme.coralBg : MobileTheme.amber,
+                  foregroundColor:
+                      reject ? MobileTheme.coral : MobileTheme.onAccent,
+                  visualDensity: VisualDensity.compact,
+                ),
+                child: Text(
+                  opt.displayLabel,
+                  style: const TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              );
+            }).toList(),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildComposerArea({
+    required ManagedWorkItem? item,
+    required bool isRunning,
+    required bool showPrediction,
+    required List<IdeaItem> queuedIdeas,
+    required List<IdeaItem> draftIdeas,
+    required List<CatalogOption> models,
+    required List<CatalogOption> modes,
+  }) {
+    final hasInput =
+        _inputCtrl.text.trim().isNotEmpty || _pendingImages.isNotEmpty;
+
+    return Container(
+      padding: const EdgeInsets.fromLTRB(8, 6, 8, 8),
+      decoration: BoxDecoration(
+        color: MobileTheme.bgElev,
+        border: Border(top: BorderSide(color: MobileTheme.border)),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          // 1:1 复刻 compact PredictionBar
+          if (showPrediction) _buildPredictionBar(_prediction!),
+
+          // 1:1 复刻 queue-strip compact
+          if (queuedIdeas.isNotEmpty)
+            Container(
+              margin: const EdgeInsets.only(bottom: 6),
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+              decoration: BoxDecoration(
+                color: MobileTheme.bgCard,
+                borderRadius: BorderRadius.circular(9),
+                border: Border.all(color: MobileTheme.indigoBorder),
+              ),
+              child: Column(
+                children: queuedIdeas.map((q) {
+                  return Row(
+                    children: [
+                      Text(
+                        isRunning ? '⏳ 跑完发 ' : '⏳ 待发 ',
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                          color: MobileTheme.indigo,
+                        ),
+                      ),
+                      Expanded(
+                        child: Text(
+                          q.text,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: MobileTheme.text,
+                          ),
+                        ),
+                      ),
+                      if (!isRunning)
+                        TextButton(
+                          onPressed: () => _handleSendOrQueue(
+                            overridePrompt: q.text,
+                            ideaId: q.id,
+                            forceDirectSend: true,
+                          ),
+                          style: TextButton.styleFrom(
+                            visualDensity: VisualDensity.compact,
+                            padding: const EdgeInsets.symmetric(horizontal: 6),
+                          ),
+                          child: const Text('发', style: TextStyle(fontSize: 12)),
+                        ),
+                      TextButton(
+                        onPressed: () => widget.api
+                            .patchSessionIdeaStatus(
+                              widget.workId,
+                              q.id,
+                              status: 'draft',
+                            )
+                            .catchError((_) {}),
+                        style: TextButton.styleFrom(
+                          visualDensity: VisualDensity.compact,
+                          padding: const EdgeInsets.symmetric(horizontal: 6),
+                        ),
+                        child: const Text('撤回', style: TextStyle(fontSize: 12)),
+                      ),
+                    ],
+                  );
+                }).toList(),
+              ),
+            ),
+
+          // 1:1 复刻 m-idea-strip（+ 存草稿 + 草稿胶囊）
+          if (draftIdeas.isNotEmpty || _inputCtrl.text.trim().isNotEmpty)
+            SizedBox(
+              height: 32,
+              child: ListView(
+                scrollDirection: Axis.horizontal,
+                padding: const EdgeInsets.only(bottom: 5),
+                children: [
+                  if (_inputCtrl.text.trim().isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(right: 6),
+                      child: InkWell(
+                        onTap: _saveCurrentAsDraft,
+                        borderRadius: BorderRadius.circular(999),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 9),
+                          decoration: BoxDecoration(
+                            color: MobileTheme.amberBg,
+                            borderRadius: BorderRadius.circular(999),
+                            border: Border.all(color: MobileTheme.amberBorder),
+                          ),
+                          alignment: Alignment.center,
+                          child: Text(
+                            '+ 存草稿',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w600,
+                              color: MobileTheme.amber,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ...draftIdeas.map((idea) {
+                    return Padding(
+                      padding: const EdgeInsets.only(right: 6),
+                      child: Container(
+                        padding: const EdgeInsets.only(left: 8, right: 4),
+                        decoration: BoxDecoration(
+                          color: MobileTheme.bgCard,
+                          borderRadius: BorderRadius.circular(999),
+                          border: Border.all(color: MobileTheme.border),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            InkWell(
+                              onTap: () {
+                                _inputCtrl.text = idea.text;
+                                widget.api
+                                    .deleteSessionIdea(widget.workId, idea.id)
+                                    .catchError((_) {});
+                              },
+                              child: Text(
+                                '💡 ${idea.text.length > 18 ? '${idea.text.substring(0, 18)}…' : idea.text}',
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  color: MobileTheme.textSoft,
+                                ),
+                              ),
+                            ),
+                            if (isRunning)
+                              InkWell(
+                                onTap: () => widget.api
+                                    .patchSessionIdeaStatus(
+                                      widget.workId,
+                                      idea.id,
+                                      status: 'ready',
+                                    )
+                                    .catchError((_) {}),
+                                child: const Padding(
+                                  padding: EdgeInsets.symmetric(horizontal: 4),
+                                  child: Text('⏳', style: TextStyle(fontSize: 11)),
+                                ),
+                              ),
+                            InkWell(
+                              onTap: () => widget.api
+                                  .deleteSessionIdea(widget.workId, idea.id)
+                                  .catchError((_) {}),
+                              child: Padding(
+                                padding: EdgeInsets.symmetric(horizontal: 3),
+                                child: Icon(
+                                  Icons.close_rounded,
+                                  size: 13,
+                                  color: MobileTheme.textMuted,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    );
+                  }),
+                ],
+              ),
+            ),
+
+          // 1:1 复刻 m-opt-popover（点 ⚙ 展开模型/模式/自动放行）
+          if (_showOptPopover && item != null)
+            Container(
+              margin: const EdgeInsets.only(bottom: 8),
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: MobileTheme.bgCard,
+                borderRadius: BorderRadius.circular(11),
+                border: Border.all(color: MobileTheme.borderStrong),
+              ),
+              child: Column(
+                children: [
+                  if (models.isNotEmpty)
+                    Row(
+                      children: [
+                        SizedBox(
+                          width: 48,
+                          child: Text(
+                            '模型',
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              color: MobileTheme.textSoft,
+                            ),
+                          ),
+                        ),
+                        Expanded(
+                          child: DropdownButton<String>(
+                            isExpanded: true,
+                            isDense: true,
+                            dropdownColor: MobileTheme.bgCard,
+                            underline: const SizedBox.shrink(),
+                            value: models.any(
+                              (m) => m.id == (item.worker?.model ?? item.model),
+                            )
+                                ? (item.worker?.model ?? item.model)
+                                : null,
+                            hint: const Text(
+                              '默认',
+                              style: TextStyle(fontSize: 12.5),
+                            ),
+                            items: models
+                                .map(
+                                  (m) => DropdownMenuItem<String>(
+                                    value: m.id,
+                                    child: Text(
+                                      m.label,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(fontSize: 12.5),
+                                    ),
+                                  ),
+                                )
+                                .toList(),
+                            onChanged: (v) {
+                              if (v != null) {
+                                widget.api
+                                    .patchSessionMemory(widget.workId, model: v)
+                                    .catchError((_) {});
+                              }
+                            },
+                          ),
+                        ),
+                      ],
+                    ),
+                  if (modes.isNotEmpty) ...[
+                    const SizedBox(height: 6),
+                    Row(
+                      children: [
+                        SizedBox(
+                          width: 48,
+                          child: Text(
+                            '模式',
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              color: MobileTheme.textSoft,
+                            ),
+                          ),
+                        ),
+                        Expanded(
+                          child: DropdownButton<String>(
+                            isExpanded: true,
+                            isDense: true,
+                            dropdownColor: MobileTheme.bgCard,
+                            underline: const SizedBox.shrink(),
+                            value: modes.any(
+                              (m) => m.id == (item.worker?.mode ?? item.mode),
+                            )
+                                ? (item.worker?.mode ?? item.mode)
+                                : null,
+                            items: modes
+                                .map(
+                                  (m) => DropdownMenuItem<String>(
+                                    value: m.id,
+                                    child: Text(
+                                      m.label,
+                                      style: const TextStyle(fontSize: 12.5),
+                                    ),
+                                  ),
+                                )
+                                .toList(),
+                            onChanged: (v) {
+                              if (v != null) {
+                                widget.api
+                                    .patchSessionMemory(widget.workId, mode: v)
+                                    .catchError((_) {});
+                              }
+                            },
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                  const SizedBox(height: 4),
+                  Row(
+                    children: [
+                      Checkbox(
+                        value: item.worker?.autoApprove ?? item.autoApprove,
+                        activeColor: MobileTheme.amber,
+                        visualDensity: VisualDensity.compact,
+                        onChanged: (v) {
+                          if (v != null) {
+                            widget.api
+                                .patchSessionMemory(
+                                  widget.workId,
+                                  autoApprove: v,
+                                )
+                                .catchError((_) {});
+                          }
+                        },
+                      ),
+                      Text(
+                        '自动放行权限',
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          color: MobileTheme.textSoft,
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+
+          if (_recordingVoice || _transcribingVoice)
+            Container(
+              margin: const EdgeInsets.only(bottom: 6),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              decoration: BoxDecoration(
+                color: _recordingVoice
+                    ? MobileTheme.coralBg
+                    : MobileTheme.amberBg,
+                borderRadius: BorderRadius.circular(9),
+                border: Border.all(
+                  color: _recordingVoice
+                      ? MobileTheme.coralBorder
+                      : MobileTheme.amberBorder,
+                ),
+              ),
+              child: Row(
+                children: [
+                  Icon(
+                    _recordingVoice ? Icons.mic_rounded : Icons.auto_awesome,
+                    size: 15,
+                    color: _recordingVoice
+                        ? MobileTheme.coral
+                        : MobileTheme.amber,
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      _recordingVoice
+                          ? '正在录音… 再点麦克风结束并转文字'
+                          : '正在识别语音…',
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: MobileTheme.text,
+                      ),
+                    ),
+                  ),
+                  if (_recordingVoice)
+                    TextButton(
+                      onPressed: () {
+                        AudioRecorderService.cancelRecording();
+                        setState(() => _recordingVoice = false);
+                      },
+                      style: TextButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                      ),
+                      child: const Text('取消'),
+                    ),
+                ],
+              ),
+            ),
+
+          if (_pendingImages.isNotEmpty)
+            SizedBox(
+              height: 58,
+              child: ListView.separated(
+                scrollDirection: Axis.horizontal,
+                padding: const EdgeInsets.only(bottom: 6),
+                itemCount: _pendingImages.length,
+                separatorBuilder: (_, _) => const SizedBox(width: 6),
+                itemBuilder: (_, idx) {
+                  final img = _pendingImages[idx];
+                  return Stack(
+                    children: [
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(8),
+                        child: Image.memory(
+                          img.bytes,
+                          width: 52,
+                          height: 52,
+                          fit: BoxFit.cover,
+                        ),
+                      ),
+                      Positioned(
+                        top: -3,
+                        right: -3,
+                        child: GestureDetector(
+                          onTap: () =>
+                              setState(() => _pendingImages.removeAt(idx)),
+                          child: Container(
+                            decoration: const BoxDecoration(
+                              color: Colors.black87,
+                              shape: BoxShape.circle,
+                            ),
+                            padding: const EdgeInsets.all(2),
+                            child: const Icon(
+                              Icons.close_rounded,
+                              size: 13,
+                              color: Colors.white,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  );
+                },
+              ),
+            ),
+
+          // 1:1 复刻 m-composer-row：📎 + 🎤 + textarea + ⚙ + 发送/排队
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              _MiniIconBtn(
+                icon: Icons.attach_file_rounded,
+                onTap: _sending ? null : _showMediaSourcePicker,
+              ),
+              const SizedBox(width: 4),
+              _MiniIconBtn(
+                icon: _recordingVoice
+                    ? Icons.stop_circle_rounded
+                    : Icons.mic_none_rounded,
+                color: _recordingVoice ? MobileTheme.coral : MobileTheme.textSoft,
+                onTap: (_sending || _transcribingVoice)
+                    ? null
+                    : _toggleVoiceRecording,
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: TextField(
+                  controller: _inputCtrl,
+                  minLines: 1,
+                  maxLines: 5,
+                  style: TextStyle(fontSize: 14, color: MobileTheme.text),
+                  decoration: InputDecoration(
+                    hintText: isRunning ? '运行中… 输入后可排队发' : '发消息或图片给 Agent…',
+                    hintStyle: TextStyle(
+                      fontSize: 13,
+                      color: MobileTheme.textMuted,
+                    ),
+                    isDense: true,
+                    contentPadding: const EdgeInsets.symmetric(
+                      horizontal: 11,
+                      vertical: 9,
+                    ),
+                    filled: true,
+                    fillColor: MobileTheme.bgSubtle,
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(10),
+                      borderSide: BorderSide(color: MobileTheme.border),
+                    ),
+                    enabledBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(10),
+                      borderSide: BorderSide(color: MobileTheme.border),
+                    ),
+                    focusedBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(10),
+                      borderSide: BorderSide(color: MobileTheme.amber),
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 4),
+              _MiniIconBtn(
+                icon: Icons.settings_outlined,
+                active: _showOptPopover,
+                onTap: () => setState(() => _showOptPopover = !_showOptPopover),
+              ),
+              const SizedBox(width: 4),
+              FilledButton(
+                onPressed: (_sending || !hasInput)
+                    ? null
+                    : () => _handleSendOrQueue(),
+                style: FilledButton.styleFrom(
+                  backgroundColor: MobileTheme.amber,
+                  foregroundColor: MobileTheme.onAccent,
+                  visualDensity: VisualDensity.compact,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 10,
+                  ),
+                ),
+                child: Text(
+                  _sending ? '…' : (isRunning ? '⏳ 排队' : '发送'),
+                  style: const TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildPredictionBar(SessionPrediction pred) {
+    if (pred.isParkReady) {
+      return Container(
+        margin: const EdgeInsets.only(bottom: 6),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+        decoration: BoxDecoration(
+          color: MobileTheme.bgCard,
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: MobileTheme.border),
+        ),
+        child: Row(
+          children: [
+            Text(
+              '💤 建议先休眠',
+              style: TextStyle(
+                fontSize: 11.5,
+                fontWeight: FontWeight.w700,
+                color: MobileTheme.jade,
+              ),
+            ),
+            const SizedBox(width: 6),
+            Expanded(
+              child: Text(
+                pred.parkReason.isNotEmpty ? pred.parkReason : '当前阶段已告一段落',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 11.5,
+                  color: MobileTheme.textMuted,
+                ),
+              ),
+            ),
+            TextButton(
+              onPressed: _wakeOrHibernate,
+              style: TextButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+                padding: const EdgeInsets.symmetric(horizontal: 6),
+              ),
+              child: const Text('休眠', style: TextStyle(fontSize: 11.5)),
+            ),
+            InkWell(
+              onTap: () => setState(() => _predictionDismissed = true),
+              child: Icon(
+                Icons.close_rounded,
+                size: 15,
+                color: MobileTheme.textMuted,
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 6),
+      padding: const EdgeInsets.fromLTRB(8, 6, 6, 6),
+      decoration: BoxDecoration(
+        color: MobileTheme.bgCard,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: MobileTheme.amberBorder),
+      ),
+      child: Row(
+        children: [
+          const Text('🔮', style: TextStyle(fontSize: 13)),
+          const SizedBox(width: 6),
+          Expanded(
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: pred.suggestions.take(3).map((txt) {
+                  return Padding(
+                    padding: const EdgeInsets.only(right: 6),
+                    child: InkWell(
+                      onTap: () {
+                        _inputCtrl.text = txt;
+                        _inputCtrl.selection = TextSelection.fromPosition(
+                          TextPosition(offset: txt.length),
+                        );
+                      },
+                      onLongPress: () => _handleSendOrQueue(
+                        overridePrompt: txt,
+                        forceDirectSend: true,
+                      ),
+                      borderRadius: BorderRadius.circular(999),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 9,
+                          vertical: 4,
+                        ),
+                        decoration: BoxDecoration(
+                          color: MobileTheme.amberBg,
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: Text(
+                          txt.length > 22 ? '${txt.substring(0, 22)}…' : txt,
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            color: MobileTheme.amber,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ),
+                  );
+                }).toList(),
+              ),
+            ),
+          ),
+          InkWell(
+            onTap: _refreshPrediction,
+            child: Padding(
+              padding: const EdgeInsets.all(4),
+              child: _refreshingPred
+                  ? SizedBox(
+                      width: 12,
+                      height: 12,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 1.6,
+                        color: MobileTheme.amber,
+                      ),
+                    )
+                  : Icon(
+                      Icons.refresh_rounded,
+                      size: 15,
+                      color: MobileTheme.textMuted,
+                    ),
+            ),
+          ),
+          InkWell(
+            onTap: () => setState(() => _predictionDismissed = true),
+            child: Padding(
+              padding: EdgeInsets.all(4),
+              child: Icon(
+                Icons.close_rounded,
+                size: 15,
+                color: MobileTheme.textMuted,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _MiniIconBtn extends StatelessWidget {
+  const _MiniIconBtn({
+    required this.icon,
+    this.color,
+    this.active = false,
+    this.onTap,
+  });
+
+  final IconData icon;
+  final Color? color;
+  final bool active;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    MobileTheme.watch(context);
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(9),
+      child: Container(
+        width: 36,
+        height: 36,
+        decoration: BoxDecoration(
+          color: active ? MobileTheme.amberBg : MobileTheme.bgCard,
+          borderRadius: BorderRadius.circular(9),
+          border: Border.all(
+            color: active ? MobileTheme.amberBorder : MobileTheme.border,
+          ),
+        ),
+        alignment: Alignment.center,
+        child: Icon(
+          icon,
+          size: 19,
+          color: active ? MobileTheme.amber : (color ?? MobileTheme.textSoft),
+        ),
+      ),
+    );
+  }
+}
+
+/// 1:1 复刻 `MobileApp.jsx` 的 `⋯` 双栏底部抽屉（操作与信息 / 记忆 & 草稿箱）。
+class _SessionMoreSheet extends StatefulWidget {
+  const _SessionMoreSheet({
+    required this.item,
+    required this.initialTab,
+    required this.onPatchMemory,
+    required this.onToggleWake,
+    required this.onRemoveManaged,
+    required this.onAddIdea,
+    required this.onDeleteIdea,
+    required this.onPopDraft,
+  });
+
+  final ManagedWorkItem item;
+  final int initialTab;
+  final Future<void> Function({
+    String? title,
+    String? project,
+    String? priority,
+    String? recapOneLine,
+    String? currentStatusNote,
+    String? suggestedNext,
+  }) onPatchMemory;
+  final Future<void> Function() onToggleWake;
+  final Future<void> Function() onRemoveManaged;
+  final Future<void> Function(String text) onAddIdea;
+  final Future<void> Function(String ideaId) onDeleteIdea;
+  final void Function(IdeaItem idea) onPopDraft;
+
+  @override
+  State<_SessionMoreSheet> createState() => _SessionMoreSheetState();
+}
+
+class _SessionMoreSheetState extends State<_SessionMoreSheet> {
+  late int _tab;
+  late final TextEditingController _titleCtrl;
+  late final TextEditingController _projectCtrl;
+  late final TextEditingController _recapCtrl;
+  late final TextEditingController _noteCtrl;
+  late final TextEditingController _nextCtrl;
+  final TextEditingController _ideaCtrl = TextEditingController();
+  late String _priority;
+  late List<IdeaItem> _ideas;
+  bool _confirmRemove = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _tab = widget.initialTab;
+    _titleCtrl = TextEditingController(text: widget.item.title);
+    _projectCtrl = TextEditingController(text: widget.item.project);
+    _recapCtrl = TextEditingController(text: widget.item.recapOneLine);
+    _noteCtrl = TextEditingController(text: widget.item.currentStatusNote);
+    _nextCtrl = TextEditingController(text: widget.item.suggestedNext);
+    _priority = widget.item.priority;
+    _ideas = List<IdeaItem>.from(widget.item.ideas);
+  }
+
+  @override
+  void dispose() {
+    _titleCtrl.dispose();
+    _projectCtrl.dispose();
+    _recapCtrl.dispose();
+    _noteCtrl.dispose();
+    _nextCtrl.dispose();
+    _ideaCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    MobileTheme.watch(context);
+    final bottomInset = MediaQuery.of(context).viewInsets.bottom;
+    final used = widget.item.worker?.usedTokens ?? 0;
+    final ctx = widget.item.worker?.contextSize ?? 0;
+    final ratio = ctx > 0 ? (used / ctx).clamp(0.0, 1.0) : 0.0;
+
+    return Padding(
+      padding: EdgeInsets.fromLTRB(16, 14, 16, bottomInset + 18),
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.of(context).size.height * 0.78,
+        ),
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  const Text(
+                    '会话管理',
+                    style: TextStyle(fontSize: 16.5, fontWeight: FontWeight.w700),
+                  ),
+                  const Spacer(),
+                  IconButton(
+                    onPressed: () => Navigator.of(context).pop(),
+                    icon: const Icon(Icons.close_rounded),
+                  ),
+                ],
+              ),
+              SegmentedButton<int>(
+                segments: const [
+                  ButtonSegment<int>(
+                    value: 0,
+                    label: Text('⚙️ 操作与信息'),
+                  ),
+                  ButtonSegment<int>(
+                    value: 1,
+                    label: Text('🧠 记忆 & 草稿箱'),
+                  ),
+                ],
+                selected: <int>{_tab},
+                onSelectionChanged: (sel) => setState(() => _tab = sel.first),
+              ),
+              const SizedBox(height: 12),
+              if (_tab == 0) ...[
+                if (ctx > 0) ...[
+                  Container(
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: MobileTheme.bgCard,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: MobileTheme.border),
+                    ),
+                    child: Column(
+                      children: [
+                        Row(
+                          children: [
+                            Text(
+                              '上下文占用',
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: MobileTheme.textSoft,
+                              ),
+                            ),
+                            const Spacer(),
+                            Text(
+                              '${(used / 1000).toStringAsFixed(1)}k / ${(ctx / 1000).toStringAsFixed(0)}k (${(ratio * 100).round()}%)',
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                                color: MobileTheme.amber,
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 6),
+                        LinearProgressIndicator(
+                          value: ratio,
+                          minHeight: 5,
+                          backgroundColor: MobileTheme.bgSubtle,
+                          color: ratio > 0.85
+                              ? MobileTheme.coral
+                              : MobileTheme.amber,
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                ],
+                TextField(
+                  controller: _titleCtrl,
+                  decoration: const InputDecoration(labelText: '标题'),
+                ),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: _projectCtrl,
+                        decoration: const InputDecoration(labelText: '项目'),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    SizedBox(
+                      width: 110,
+                      child: DropdownButtonFormField<String>(
+                        initialValue: _priority,
+                        dropdownColor: MobileTheme.bgCard,
+                        decoration: const InputDecoration(labelText: '优先级'),
+                        items: const [
+                          DropdownMenuItem(value: 'high', child: Text('高')),
+                          DropdownMenuItem(value: 'normal', child: Text('普通')),
+                          DropdownMenuItem(value: 'low', child: Text('低')),
+                        ],
+                        onChanged: (v) {
+                          if (v != null) setState(() => _priority = v);
+                        },
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                FilledButton(
+                  onPressed: () async {
+                    await widget.onPatchMemory(
+                      title: _titleCtrl.text.trim(),
+                      project: _projectCtrl.text.trim(),
+                      priority: _priority,
+                    );
+                    if (context.mounted) Navigator.of(context).pop();
+                  },
+                  style: FilledButton.styleFrom(
+                    backgroundColor: MobileTheme.amber,
+                    foregroundColor: MobileTheme.onAccent,
+                  ),
+                  child: const Text('保存元数据'),
+                ),
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    OutlinedButton(
+                      onPressed: () async {
+                        Navigator.of(context).pop();
+                        await widget.onToggleWake();
+                      },
+                      child: Text(
+                        widget.item.isHibernated ? '⚡ 唤醒回活跃区' : '💤 休眠（放一放）',
+                      ),
+                    ),
+                    OutlinedButton(
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: MobileTheme.coral,
+                        side: BorderSide(color: MobileTheme.coralBorder),
+                      ),
+                      onPressed: () async {
+                        if (!_confirmRemove) {
+                          setState(() => _confirmRemove = true);
+                          return;
+                        }
+                        Navigator.of(context).pop();
+                        await widget.onRemoveManaged();
+                      },
+                      child: Text(_confirmRemove ? '再点确认移出列表' : '🗑 移出列表'),
+                    ),
+                  ],
+                ),
+              ] else ...[
+                TextField(
+                  controller: _recapCtrl,
+                  decoration: const InputDecoration(labelText: '一句话备忘'),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: _noteCtrl,
+                  maxLines: 2,
+                  decoration: const InputDecoration(labelText: '当前现状备注'),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: _nextCtrl,
+                  decoration: const InputDecoration(labelText: '下一步计划'),
+                ),
+                const SizedBox(height: 10),
+                FilledButton(
+                  onPressed: () async {
+                    await widget.onPatchMemory(
+                      recapOneLine: _recapCtrl.text.trim(),
+                      currentStatusNote: _noteCtrl.text.trim(),
+                      suggestedNext: _nextCtrl.text.trim(),
+                    );
+                    if (context.mounted) Navigator.of(context).pop();
+                  },
+                  style: FilledButton.styleFrom(
+                    backgroundColor: MobileTheme.amber,
+                    foregroundColor: MobileTheme.onAccent,
+                  ),
+                  child: const Text('保存会话记忆'),
+                ),
+                const SizedBox(height: 14),
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: _ideaCtrl,
+                        decoration: const InputDecoration(
+                          hintText: '新增草稿或想法…',
+                          isDense: true,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    FilledButton(
+                      onPressed: () async {
+                        final t = _ideaCtrl.text.trim();
+                        if (t.isEmpty) return;
+                        await widget.onAddIdea(t);
+                        _ideaCtrl.clear();
+                        if (context.mounted) Navigator.of(context).pop();
+                      },
+                      child: const Text('添加'),
+                    ),
+                  ],
+                ),
+                if (_ideas.isNotEmpty) ...[
+                  const SizedBox(height: 10),
+                  ..._ideas.map((idea) {
+                    return ListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      title: Text(idea.text, style: const TextStyle(fontSize: 13)),
+                      subtitle: Text(
+                        idea.statusLabel,
+                        style: TextStyle(
+                          fontSize: 11,
+                          color: MobileTheme.amber,
+                        ),
+                      ),
+                      trailing: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          IconButton(
+                            icon: Icon(
+                              Icons.edit_note_rounded,
+                              size: 18,
+                              color: MobileTheme.amber,
+                            ),
+                            onPressed: () {
+                              Navigator.of(context).pop();
+                              widget.onPopDraft(idea);
+                            },
+                          ),
+                          IconButton(
+                            icon: Icon(
+                              Icons.delete_outline_rounded,
+                              size: 18,
+                              color: MobileTheme.coral,
+                            ),
+                            onPressed: () async {
+                              await widget.onDeleteIdea(idea.id);
+                              setState(() {
+                                _ideas.removeWhere((x) => x.id == idea.id);
+                              });
+                            },
+                          ),
+                        ],
+                      ),
+                    );
+                  }),
+                ],
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}

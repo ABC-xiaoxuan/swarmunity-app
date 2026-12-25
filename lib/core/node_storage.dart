@@ -1,0 +1,123 @@
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import '../models/node_config.dart';
+import 'mobile_theme.dart';
+
+/// 本地持久化节点配置（含中继密码加密存储）、主题模式、小票偏好与 OTA 更新配置。
+class NodeStorage {
+  NodeStorage({
+    FlutterSecureStorage? secureStorage,
+  }) : _secureStorage = secureStorage ??
+            const FlutterSecureStorage(
+              aOptions: AndroidOptions(resetOnError: true),
+            );
+
+  static const String _nodesKey = 'swarmunity_nodes_v1';
+  static const String _lastNodeIdKey = 'swarmunity_last_node_id';
+  static const String _autoEnterKey = 'swarmunity_auto_enter_last_node';
+  static const String _bgNotifyKey = 'swarmunity_bg_notifications_enabled';
+  static const String _themeModeKey = 'swarmunity_theme_mode_v1';
+  static const String _receiptDarkKey = 'swarmunity_receipt_dark_mode';
+  static const String _otaUrlKey = 'swarmunity_ota_manifest_url';
+  static const String _otaAutoCheckKey = 'swarmunity_ota_auto_check';
+
+  final FlutterSecureStorage _secureStorage;
+
+  Future<List<NodeConfig>> loadNodes() async {
+    try {
+      final raw = await _secureStorage.read(key: _nodesKey);
+      if (raw == null || raw.trim().isEmpty) return <NodeConfig>[];
+      return NodeConfig.decodeList(raw);
+    } catch (_) {
+      return <NodeConfig>[];
+    }
+  }
+
+  Future<void> saveNodes(List<NodeConfig> nodes) async {
+    final normalized = <NodeConfig>[
+      for (var i = 0; i < nodes.length; i++) nodes[i].copyWith(order: i),
+    ];
+    final encoded = NodeConfig.encodeList(normalized);
+    await _secureStorage.write(key: _nodesKey, value: encoded);
+  }
+
+  Future<String?> getLastNodeId() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getString(_lastNodeIdKey);
+  }
+
+  Future<void> setLastNodeId(String? nodeId) async {
+    final prefs = await SharedPreferences.getInstance();
+    if (nodeId == null || nodeId.isEmpty) {
+      await prefs.remove(_lastNodeIdKey);
+    } else {
+      await prefs.setString(_lastNodeIdKey, nodeId);
+    }
+  }
+
+  Future<bool> getAutoEnterLastNode() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getBool(_autoEnterKey) ?? false;
+  }
+
+  Future<void> setAutoEnterLastNode(bool enabled) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_autoEnterKey, enabled);
+  }
+
+  Future<bool> getBackgroundNotificationsEnabled() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getBool(_bgNotifyKey) ?? true;
+  }
+
+  Future<void> setBackgroundNotificationsEnabled(bool enabled) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_bgNotifyKey, enabled);
+  }
+
+  Future<AppThemeMode> getThemeMode() async {
+    final prefs = await SharedPreferences.getInstance();
+    return AppThemeMode.fromStorage(prefs.getString(_themeModeKey));
+  }
+
+  Future<void> setThemeMode(AppThemeMode mode) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_themeModeKey, mode.storageValue);
+  }
+
+  Future<bool> getReceiptDarkMode() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getBool(_receiptDarkKey) ?? false;
+  }
+
+  Future<void> setReceiptDarkMode(bool dark) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_receiptDarkKey, dark);
+  }
+
+  Future<String> getOtaManifestUrl() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getString(_otaUrlKey)?.trim() ?? '';
+  }
+
+  Future<void> setOtaManifestUrl(String url) async {
+    final prefs = await SharedPreferences.getInstance();
+    final trimmed = url.trim();
+    if (trimmed.isEmpty) {
+      await prefs.remove(_otaUrlKey);
+    } else {
+      await prefs.setString(_otaUrlKey, trimmed);
+    }
+  }
+
+  Future<bool> getOtaAutoCheck() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getBool(_otaAutoCheckKey) ?? true;
+  }
+
+  Future<void> setOtaAutoCheck(bool enabled) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_otaAutoCheckKey, enabled);
+  }
+}

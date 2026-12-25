@@ -1,0 +1,638 @@
+import 'package:flutter/services.dart';
+import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
+import 'package:markdown/markdown.dart' as md;
+import 'package:material_ui/material_ui.dart';
+import 'package:url_launcher/url_launcher.dart';
+
+import '../core/download_service.dart';
+import '../core/mobile_theme.dart';
+import '../core/swarm_api_client.dart';
+import '../models/swarm_models.dart';
+
+/// 通用消息气泡（同时服务于「会话详情」与「常驻助理」），支持 Markdown 渲染、
+/// 代码块一键复制、思考/工具/进度过程折叠与图片缩略图预览，全面适配浅/深色主题。
+class ChatMessageBubble extends StatelessWidget {
+  const ChatMessageBubble({
+    super.key,
+    required this.message,
+    required this.api,
+    this.assistantLabel = 'Agent',
+  });
+
+  final ChatMessage message;
+  final SwarmApiClient api;
+  final String assistantLabel;
+
+  @override
+  Widget build(BuildContext context) {
+    MobileTheme.watch(context);
+    final isUser = message.isUser;
+    final isError = message.isError;
+
+    final bubbleColor = isUser
+        ? MobileTheme.userBubbleBg
+        : isError
+            ? MobileTheme.coralBg
+            : MobileTheme.bgCard;
+    final borderColor = isUser
+        ? MobileTheme.userBubbleBorder
+        : isError
+            ? MobileTheme.coralBorder
+            : MobileTheme.border;
+
+    final imageUrls = _collectImageUrls();
+    final nonImageFiles =
+        message.files.where((f) => !f.isImage && f.name.isNotEmpty).toList();
+
+    return Align(
+      alignment: isUser ? Alignment.centerRight : Alignment.centerLeft,
+      child: Container(
+        constraints: BoxConstraints(
+          maxWidth: MediaQuery.of(context).size.width * (isUser ? 0.86 : 0.94),
+        ),
+        margin: const EdgeInsets.only(bottom: 10),
+        padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+        decoration: BoxDecoration(
+          color: bubbleColor,
+          borderRadius: BorderRadius.only(
+            topLeft: const Radius.circular(14),
+            topRight: const Radius.circular(14),
+            bottomLeft: Radius.circular(isUser ? 14 : 4),
+            bottomRight: Radius.circular(isUser ? 4 : 14),
+          ),
+          border: Border.all(color: borderColor),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  isUser
+                      ? '你'
+                      : isError
+                          ? '错误'
+                          : assistantLabel,
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w700,
+                    color: isUser
+                        ? MobileTheme.accent
+                        : isError
+                            ? MobileTheme.coral
+                            : MobileTheme.indigo,
+                  ),
+                ),
+                if (message.streaming) ...[
+                  const SizedBox(width: 6),
+                  SizedBox(
+                    width: 10,
+                    height: 10,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 1.6,
+                      color: MobileTheme.amber,
+                    ),
+                  ),
+                  const SizedBox(width: 4),
+                  Text(
+                    '输出中…',
+                    style: TextStyle(fontSize: 10.5, color: MobileTheme.amber),
+                  ),
+                ],
+                const Spacer(),
+                if (message.text.trim().isNotEmpty)
+                  InkWell(
+                    borderRadius: BorderRadius.circular(6),
+                    onTap: () => _copyText(context, message.text, '已复制消息全文'),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 4,
+                        vertical: 2,
+                      ),
+                      child: Icon(
+                        Icons.copy_rounded,
+                        size: 14,
+                        color: MobileTheme.textMuted,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+            if (message.thinking.isNotEmpty) ...[
+              const SizedBox(height: 6),
+              _CollapsibleBlock(
+                title: '思考过程',
+                icon: Icons.psychology_outlined,
+                content: message.thinking,
+              ),
+            ],
+            if (message.progressLogs.isNotEmpty) ...[
+              const SizedBox(height: 6),
+              _CollapsibleBlock(
+                title: '过程记录（${message.progressLogs.length} 条）',
+                icon: Icons.timeline_rounded,
+                content: message.progressLogs.join('\n\n'),
+              ),
+            ],
+            if (message.tools.isNotEmpty) ...[
+              const SizedBox(height: 6),
+              _CollapsibleBlock(
+                title: message.streaming
+                    ? '工具调用（${message.tools.length} 次 · ${message.tools.last.title}）'
+                    : '工具调用（${message.tools.length} 次）',
+                icon: Icons.build_circle_outlined,
+                content: message.tools
+                    .map(
+                      (t) => t.status.isNotEmpty
+                          ? '• ${t.title} [${t.status}]'
+                          : '• ${t.title}',
+                    )
+                    .join('\n'),
+              ),
+            ],
+            if (imageUrls.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: imageUrls.map((url) {
+                  return GestureDetector(
+                    onTap: () => _openImagePreview(context, url),
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(8),
+                      child: Image.network(
+                        url,
+                        headers: api.imageAuthHeaders,
+                        width: 112,
+                        height: 112,
+                        fit: BoxFit.cover,
+                        errorBuilder: (_, _, _) => Container(
+                          width: 112,
+                          height: 80,
+                          color: MobileTheme.bgSubtle,
+                          alignment: Alignment.center,
+                          child: Icon(
+                            Icons.broken_image_outlined,
+                            color: MobileTheme.textMuted,
+                          ),
+                        ),
+                      ),
+                    ),
+                  );
+                }).toList(),
+              ),
+            ],
+            if (nonImageFiles.isNotEmpty) ...[
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: nonImageFiles.map((f) {
+                  return Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 4,
+                    ),
+                    decoration: BoxDecoration(
+                      color: MobileTheme.bgSubtle,
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.attach_file_rounded,
+                          size: 13,
+                          color: MobileTheme.textMuted,
+                        ),
+                        const SizedBox(width: 4),
+                        Text(
+                          f.name,
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            color: MobileTheme.textSoft,
+                          ),
+                        ),
+                      ],
+                    ),
+                  );
+                }).toList(),
+              ),
+            ],
+            if (message.text.trim().isNotEmpty) ...[
+              const SizedBox(height: 6),
+              if (isUser)
+                SelectableText(
+                  message.text,
+                  style: TextStyle(
+                    fontSize: 14.5,
+                    color: MobileTheme.text,
+                    height: 1.5,
+                  ),
+                )
+              else
+                MarkdownBody(
+                  data: message.text,
+                  selectable: true,
+                  softLineBreak: true,
+                  builders: <String, MarkdownElementBuilder>{
+                    'pre': _CodeBlockBuilder(
+                      onCopy: (code) => _copyText(context, code, '已复制代码块'),
+                    ),
+                  },
+                  styleSheet: _markdownStyleSheet(context),
+                  onTapLink: (_, href, _) {
+                    if (href == null || href.isEmpty) return;
+                    final resolved = Uri.tryParse(api.resolveUrl(href));
+                    if (resolved != null) {
+                      launchUrl(
+                        resolved,
+                        mode: LaunchMode.externalApplication,
+                      );
+                    }
+                  },
+                ),
+            ] else if (message.streaming) ...[
+              const SizedBox(height: 6),
+              Text(
+                '正在思考与执行工具…',
+                style: TextStyle(
+                  fontSize: 13,
+                  color: MobileTheme.textMuted,
+                  fontStyle: FontStyle.italic,
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  List<String> _collectImageUrls() {
+    final urls = <String>[];
+    for (final img in message.images) {
+      if (img.url.isNotEmpty) {
+        urls.add(api.resolveUrl(img.url));
+      }
+    }
+    for (final f in message.files) {
+      if (f.isImage && f.url.isNotEmpty) {
+        final resolved = api.resolveUrl(f.url);
+        if (!urls.contains(resolved)) {
+          urls.add(resolved);
+        }
+      }
+    }
+    return urls;
+  }
+
+  void _copyText(BuildContext context, String text, String hint) {
+    Clipboard.setData(ClipboardData(text: text));
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(hint),
+          duration: const Duration(milliseconds: 1400),
+        ),
+      );
+  }
+
+  void _openImagePreview(BuildContext context, String url) {
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => Dialog(
+        backgroundColor: Colors.black,
+        insetPadding: const EdgeInsets.all(12),
+        child: Stack(
+          children: [
+            InteractiveViewer(
+              minScale: 0.5,
+              maxScale: 4.0,
+              child: Center(
+                child: Image.network(
+                  url,
+                  headers: api.imageAuthHeaders,
+                  fit: BoxFit.contain,
+                ),
+              ),
+            ),
+            Positioned(
+              top: 8,
+              right: 8,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  IconButton.filled(
+                    tooltip: '保存到下载目录',
+                    style: IconButton.styleFrom(
+                      backgroundColor: Colors.black54,
+                      foregroundColor: MobileTheme.amber,
+                    ),
+                    icon: const Icon(Icons.download_rounded),
+                    onPressed: () async {
+                      final res = await DownloadService.downloadHttpUrl(
+                        url: url,
+                        cookieHeader: api.cookieHeader,
+                      );
+                      if (!context.mounted) return;
+                      ScaffoldMessenger.of(context)
+                        ..hideCurrentSnackBar()
+                        ..showSnackBar(
+                          SnackBar(
+                            content: Text(res.message),
+                            backgroundColor: res.success
+                                ? null
+                                : MobileTheme.coral,
+                          ),
+                        );
+                    },
+                  ),
+                  const SizedBox(width: 8),
+                  IconButton.filled(
+                    style: IconButton.styleFrom(
+                      backgroundColor: Colors.black54,
+                      foregroundColor: Colors.white,
+                    ),
+                    icon: const Icon(Icons.close_rounded),
+                    onPressed: () => Navigator.of(ctx).pop(),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  MarkdownStyleSheet _markdownStyleSheet(BuildContext context) {
+    return MarkdownStyleSheet(
+      p: TextStyle(
+        fontSize: 14.5,
+        color: MobileTheme.text,
+        height: 1.52,
+      ),
+      h1: TextStyle(
+        fontSize: 18,
+        fontWeight: FontWeight.w700,
+        color: MobileTheme.text,
+      ),
+      h2: TextStyle(
+        fontSize: 16.5,
+        fontWeight: FontWeight.w700,
+        color: MobileTheme.text,
+      ),
+      h3: TextStyle(
+        fontSize: 15,
+        fontWeight: FontWeight.w600,
+        color: MobileTheme.accent,
+      ),
+      h4: TextStyle(
+        fontSize: 14.5,
+        fontWeight: FontWeight.w600,
+        color: MobileTheme.text,
+      ),
+      strong: TextStyle(
+        fontWeight: FontWeight.w700,
+        color: MobileTheme.text,
+      ),
+      em: TextStyle(
+        fontStyle: FontStyle.italic,
+        color: MobileTheme.textSoft,
+      ),
+      code: TextStyle(
+        fontFamily: 'monospace',
+        fontSize: 12.5,
+        color: MobileTheme.isDark
+            ? const Color(0xFFFFD580)
+            : const Color(0xFFB45309),
+        backgroundColor: MobileTheme.codeBg,
+      ),
+      codeblockDecoration: BoxDecoration(
+        color: MobileTheme.codeBg,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: MobileTheme.border),
+      ),
+      blockquote: TextStyle(
+        fontSize: 13.8,
+        color: MobileTheme.textSoft,
+        height: 1.48,
+      ),
+      blockquoteDecoration: BoxDecoration(
+        color: MobileTheme.bgSubtle,
+        border: Border(
+          left: BorderSide(color: MobileTheme.accent, width: 3),
+        ),
+        borderRadius: BorderRadius.circular(6),
+      ),
+      blockquotePadding: const EdgeInsets.symmetric(
+        horizontal: 10,
+        vertical: 6,
+      ),
+      listBullet: TextStyle(
+        fontSize: 14.5,
+        color: MobileTheme.accent,
+      ),
+      horizontalRuleDecoration: BoxDecoration(
+        border: Border(
+          top: BorderSide(color: MobileTheme.border, width: 1),
+        ),
+      ),
+      tableHead: TextStyle(
+        fontWeight: FontWeight.w700,
+        color: MobileTheme.text,
+      ),
+      tableBody: TextStyle(
+        color: MobileTheme.textSoft,
+      ),
+      tableBorder: TableBorder.all(color: MobileTheme.border, width: 1),
+      a: TextStyle(
+        color: MobileTheme.indigo,
+        decoration: TextDecoration.underline,
+      ),
+    );
+  }
+}
+
+class _CodeBlockBuilder extends MarkdownElementBuilder {
+  _CodeBlockBuilder({required this.onCopy});
+
+  final void Function(String code) onCopy;
+
+  @override
+  Widget? visitElementAfterWithContext(
+    BuildContext context,
+    md.Element element,
+    TextStyle? preferredStyle,
+    TextStyle? parentStyle,
+  ) {
+    final code = element.textContent.trimRight();
+    var language = '';
+    if (element.children != null && element.children!.isNotEmpty) {
+      final first = element.children!.first;
+      if (first is md.Element) {
+        final cls = first.attributes['class'] ?? '';
+        if (cls.startsWith('language-')) {
+          language = cls.substring('language-'.length);
+        }
+      }
+    }
+
+    return Container(
+      margin: const EdgeInsets.symmetric(vertical: 6),
+      decoration: BoxDecoration(
+        color: MobileTheme.codeBg,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: MobileTheme.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+            decoration: BoxDecoration(
+              color: MobileTheme.codeHeaderBg,
+              borderRadius:
+                  const BorderRadius.vertical(top: Radius.circular(9)),
+            ),
+            child: Row(
+              children: [
+                Text(
+                  language.isEmpty ? 'code' : language,
+                  style: TextStyle(
+                    fontSize: 11,
+                    color: MobileTheme.textMuted,
+                    fontFamily: 'monospace',
+                  ),
+                ),
+                const Spacer(),
+                InkWell(
+                  onTap: () => onCopy(code),
+                  borderRadius: BorderRadius.circular(6),
+                  child: Padding(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.copy_rounded,
+                          size: 13,
+                          color: MobileTheme.accent,
+                        ),
+                        const SizedBox(width: 4),
+                        Text(
+                          '复制代码',
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: MobileTheme.accent,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.all(10),
+            child: SelectableText(
+              code,
+              style: TextStyle(
+                fontFamily: 'monospace',
+                fontSize: 12.2,
+                color: MobileTheme.text,
+                height: 1.45,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _CollapsibleBlock extends StatefulWidget {
+  const _CollapsibleBlock({
+    required this.title,
+    required this.icon,
+    required this.content,
+  });
+
+  final String title;
+  final IconData icon;
+  final String content;
+
+  @override
+  State<_CollapsibleBlock> createState() => _CollapsibleBlockState();
+}
+
+class _CollapsibleBlockState extends State<_CollapsibleBlock> {
+  bool _expanded = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      decoration: BoxDecoration(
+        color: MobileTheme.bgSubtle,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: MobileTheme.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          InkWell(
+            borderRadius: BorderRadius.circular(8),
+            onTap: () => setState(() => _expanded = !_expanded),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+              child: Row(
+                children: [
+                  Icon(widget.icon, size: 13, color: MobileTheme.textMuted),
+                  const SizedBox(width: 5),
+                  Expanded(
+                    child: Text(
+                      widget.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        color: MobileTheme.textSoft,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                  ),
+                  Icon(
+                    _expanded
+                        ? Icons.keyboard_arrow_up_rounded
+                        : Icons.keyboard_arrow_down_rounded,
+                    size: 16,
+                    color: MobileTheme.textMuted,
+                  ),
+                ],
+              ),
+            ),
+          ),
+          if (_expanded)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
+              child: SelectableText(
+                widget.content,
+                style: TextStyle(
+                  fontSize: 12,
+                  color: MobileTheme.textSoft,
+                  height: 1.45,
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}

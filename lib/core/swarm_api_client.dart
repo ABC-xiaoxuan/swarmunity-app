@@ -1,0 +1,769 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import '../models/node_config.dart';
+import '../models/swarm_models.dart';
+import '../models/token_receipt_models.dart';
+import 'cookie_parser.dart';
+import 'notification_service.dart';
+import 'relay_auth_service.dart';
+
+class SwarmApiException implements Exception {
+  const SwarmApiException(this.message, {this.statusCode});
+
+  final String message;
+  final int? statusCode;
+
+  @override
+  String toString() => message;
+}
+
+/// Swarmunity 原生 HTTP 接口客户端（支持子路径 `/zl`、局域网明文与中继 Cookie 自动续期）。
+class SwarmApiClient {
+  SwarmApiClient({
+    required this.node,
+    required this.authService,
+    List<ParsedCookie> initialCookies = const <ParsedCookie>[],
+    this.timeout = const Duration(seconds: 20),
+  }) {
+    _storeCookies(initialCookies);
+  }
+
+  final NodeConfig node;
+  final RelayAuthService authService;
+  final Duration timeout;
+
+  final Map<String, String> _cookies = <String, String>{};
+  Completer<bool>? _reloginInFlight;
+
+  String get baseUrl => node.normalizedBaseUrl;
+
+  String get cookieHeader => NotificationService.buildCookieHeader(_cookies);
+
+  Map<String, String> get imageAuthHeaders {
+    final hdr = cookieHeader;
+    if (hdr.isEmpty) return const <String, String>{};
+    return <String, String>{HttpHeaders.cookieHeader: hdr};
+  }
+
+  void updateCookies(List<ParsedCookie> cookies) {
+    _storeCookies(cookies);
+  }
+
+  void _storeCookies(List<ParsedCookie> cookies) {
+    for (final c in cookies) {
+      if (c.name.trim().isNotEmpty) {
+        _cookies[c.name.trim()] = c.value;
+      }
+    }
+  }
+
+  /// 将相对路径（如 `/api/uploads/xxx.png`）拼接到当前节点地址（兼容 `/zl` 子路径）。
+  String resolveUrl(String path) {
+    final trimmed = path.trim();
+    if (trimmed.isEmpty) return baseUrl;
+    if (trimmed.startsWith('http://') ||
+        trimmed.startsWith('https://') ||
+        trimmed.startsWith('data:')) {
+      return trimmed;
+    }
+    final cleanPath = trimmed.startsWith('/') ? trimmed : '/$trimmed';
+    return '$baseUrl$cleanPath';
+  }
+
+  /// 在中继模式下主动刷新登录 Cookie 并同步回 WebView CookieManager。
+  Future<bool> reloginRelay() async {
+    if (!node.isRelay) return false;
+    if (_reloginInFlight != null) {
+      return _reloginInFlight!.future;
+    }
+    final completer = Completer<bool>();
+    _reloginInFlight = completer;
+    try {
+      final res = await authService.login(node);
+      if (res.ok) {
+        _storeCookies(res.cookies);
+        try {
+          await authService.injectCookies(node, res.cookies);
+        } catch (_) {}
+        completer.complete(true);
+        return true;
+      }
+      completer.complete(false);
+      return false;
+    } catch (_) {
+      completer.complete(false);
+      return false;
+    } finally {
+      _reloginInFlight = null;
+    }
+  }
+
+  Future<DashboardSnapshot> fetchSnapshot() async {
+    final data = await _requestJson('GET', '/api/snapshot');
+    return DashboardSnapshot.fromJson(data);
+  }
+
+  Future<BrandInfo> fetchBrand() async {
+    try {
+      final data = await _requestJson('GET', '/api/brand');
+      return BrandInfo.fromJson(data);
+    } catch (_) {
+      return const BrandInfo();
+    }
+  }
+
+  /// 优先请求 `token-receipt` 插件的多引擎精细额度接口；若节点未安装该插件则自动退回 `/api/usage`。
+  Future<DetailedQuotaOverview> fetchDetailedQuota({
+    bool forceRefresh = false,
+  }) async {
+    try {
+      final data = await _requestJson(
+        forceRefresh ? 'POST' : 'GET',
+        forceRefresh
+            ? '/api/plugin-api/token-receipt/quota/refresh'
+            : '/api/plugin-api/token-receipt/quota',
+        customTimeout: const Duration(seconds: 25),
+      );
+      return DetailedQuotaOverview.fromJson(data, fromPlugin: true);
+    } on SwarmApiException catch (e) {
+      if (e.statusCode != 404) rethrow;
+      final fallback = await _requestJson(
+        forceRefresh ? 'POST' : 'GET',
+        forceRefresh ? '/api/usage/refresh' : '/api/usage',
+        customTimeout: const Duration(seconds: 25),
+      );
+      return DetailedQuotaOverview.fromJson(fallback, fromPlugin: false);
+    }
+  }
+
+  /// 拉取 `token-receipt` 插件生成的 Token 小票明细。
+  Future<TokenReceiptData> fetchTokenReceipt({
+    String range = 'today',
+    String engine = 'all',
+    bool force = false,
+  }) async {
+    final qs = <String>[
+      'range=${Uri.encodeQueryComponent(range)}',
+      'engine=${Uri.encodeQueryComponent(engine)}',
+      if (force) 'force=1',
+    ].join('&');
+    final data = await _requestJson(
+      'GET',
+      '/api/plugin-api/token-receipt/receipt?$qs',
+      customTimeout: const Duration(seconds: 30),
+    );
+    return TokenReceiptData.fromJson(data);
+  }
+
+  Future<SessionMessagesPageData> fetchMessages(
+    String workId, {
+    int limit = 80,
+  }) async {
+    final q = limit > 0 ? '?limit=$limit' : '';
+    final data = await _requestJson(
+      'GET',
+      '/api/managed/${Uri.encodeComponent(workId)}/messages$q',
+    );
+    return SessionMessagesPageData.fromJson(data);
+  }
+
+  Future<void> sendManagedMessage(
+    String workId, {
+    required String prompt,
+    List<Map<String, dynamic>> images = const <Map<String, dynamic>>[],
+    List<Map<String, dynamic>> files = const <Map<String, dynamic>>[],
+    String? ideaId,
+  }) async {
+    await _requestJson(
+      'POST',
+      '/api/managed/${Uri.encodeComponent(workId)}/send',
+      body: <String, dynamic>{
+        'prompt': prompt,
+        if (images.isNotEmpty) 'images': images,
+        if (files.isNotEmpty) 'files': files,
+        if (ideaId != null && ideaId.isNotEmpty) 'idea_id': ideaId,
+      },
+      customTimeout: const Duration(seconds: 35),
+    );
+  }
+
+  Future<Map<String, dynamic>> uploadGeneralFile({
+    required Uint8List bytes,
+    required String fileName,
+    required String mimeType,
+  }) async {
+    final path =
+        '/api/uploads/file?filename=${Uri.encodeQueryComponent(fileName)}';
+    final data = await _requestRawUpload(
+      path: path,
+      bytes: bytes,
+      mimeType: mimeType,
+    );
+    final file = data['file'];
+    if (file is Map) {
+      return file.map((k, v) => MapEntry(k.toString(), v));
+    }
+    throw const SwarmApiException('服务端未返回附件信息');
+  }
+
+  Future<void> wakeSession(String workId) async {
+    await _requestJson(
+      'POST',
+      '/api/managed/${Uri.encodeComponent(workId)}/wake',
+      customTimeout: const Duration(seconds: 30),
+    );
+  }
+
+  Future<void> hibernateSession(String workId) async {
+    await _requestJson(
+      'POST',
+      '/api/managed/${Uri.encodeComponent(workId)}/hibernate',
+    );
+  }
+
+  Future<void> cancelSession(String workId) async {
+    await _requestJson(
+      'POST',
+      '/api/managed/${Uri.encodeComponent(workId)}/cancel',
+    );
+  }
+
+  Future<void> resolvePermission(
+    String workId, {
+    required String permId,
+    required String optionId,
+  }) async {
+    await _requestJson(
+      'POST',
+      '/api/managed/${Uri.encodeComponent(workId)}/permission',
+      body: <String, dynamic>{
+        'perm_id': permId,
+        'option_id': optionId,
+      },
+    );
+  }
+
+  Future<void> deleteSession(String workId) async {
+    await _requestJson(
+      'DELETE',
+      '/api/managed/${Uri.encodeComponent(workId)}',
+    );
+  }
+
+  Future<void> patchSessionMemory(
+    String workId, {
+    String? title,
+    String? project,
+    String? priority,
+    String? model,
+    String? mode,
+    bool? autoApprove,
+    String? userStage,
+    String? recapOneLine,
+    String? currentStatusNote,
+    String? suggestedNext,
+  }) async {
+    final body = <String, dynamic>{};
+    if (title != null) body['title'] = title;
+    if (project != null) body['project'] = project;
+    if (priority != null) body['priority'] = priority;
+    if (model != null) body['model'] = model;
+    if (mode != null) body['mode'] = mode;
+    if (autoApprove != null) body['auto_approve'] = autoApprove;
+    if (userStage != null) body['user_stage'] = userStage;
+    if (recapOneLine != null) body['recap_one_line'] = recapOneLine;
+    if (currentStatusNote != null) {
+      body['current_status_note'] = currentStatusNote;
+    }
+    if (suggestedNext != null) body['suggested_next'] = suggestedNext;
+    if (body.isEmpty) return;
+    await _requestJson(
+      'PATCH',
+      '/api/managed/${Uri.encodeComponent(workId)}/memory',
+      body: body,
+    );
+  }
+
+  Future<void> patchSessionIdeaStatus(
+    String workId,
+    String ideaId, {
+    required String status,
+  }) async {
+    await _requestJson(
+      'PATCH',
+      '/api/managed/${Uri.encodeComponent(workId)}/ideas/${Uri.encodeComponent(ideaId)}',
+      body: <String, dynamic>{'status': status},
+    );
+  }
+
+  Future<void> addSessionIdea(
+    String workId, {
+    required String text,
+    String status = 'draft',
+  }) async {
+    await _requestJson(
+      'POST',
+      '/api/managed/${Uri.encodeComponent(workId)}/ideas',
+      body: <String, dynamic>{
+        'text': text,
+        'status': status,
+      },
+    );
+  }
+
+  Future<void> deleteSessionIdea(String workId, String ideaId) async {
+    await _requestJson(
+      'DELETE',
+      '/api/managed/${Uri.encodeComponent(workId)}/ideas/${Uri.encodeComponent(ideaId)}',
+    );
+  }
+
+  Future<List<DiscoveredSessionItem>> discoverSessions({
+    String engine = 'all',
+    int limit = 40,
+  }) async {
+    final data = await _requestJson(
+      'GET',
+      '/api/discover/sessions?engine=${Uri.encodeQueryComponent(engine)}&limit=$limit',
+    );
+    final raw = data['sessions'];
+    final list = <DiscoveredSessionItem>[];
+    if (raw is List) {
+      for (final item in raw) {
+        if (item is Map) {
+          list.add(
+            DiscoveredSessionItem.fromJson(
+              item.map((k, v) => MapEntry(k.toString(), v)),
+            ),
+          );
+        }
+      }
+    }
+    return list;
+  }
+
+  Future<String> adoptSession(DiscoveredSessionItem session) async {
+    final data = await _requestJson(
+      'POST',
+      '/api/managed/adopt',
+      body: <String, dynamic>{
+        'session_id': session.sessionId,
+        'engine': session.engine,
+        'cwd': session.cwd,
+        'title': session.title,
+        'project': session.project,
+        'mode': 'auto',
+        'auto_approve': true,
+      },
+      customTimeout: const Duration(seconds: 35),
+    );
+    return (data['work_id'] as String?) ?? '';
+  }
+
+  Future<String> transcribeAudio({
+    required Uint8List bytes,
+    String fileName = 'speech.m4a',
+    String mimeType = 'audio/mp4',
+  }) async {
+    final path =
+        '/api/voice/stt?filename=${Uri.encodeQueryComponent(fileName)}';
+    final data = await _requestRawUpload(
+      path: path,
+      bytes: bytes,
+      mimeType: mimeType,
+    );
+    return (data['text'] as String?)?.trim() ?? '';
+  }
+
+  Future<UsageOverview> fetchUsage({bool forceRefresh = false}) async {
+    final data = forceRefresh
+        ? await _requestJson(
+            'POST',
+            '/api/usage/refresh',
+            customTimeout: const Duration(seconds: 30),
+          )
+        : await _requestJson(
+            'GET',
+            '/api/usage',
+            customTimeout: const Duration(seconds: 25),
+          );
+    return UsageOverview.fromJson(data);
+  }
+
+  Future<A2AStateOverview> fetchA2AState() async {
+    final data = await _requestJson('GET', '/api/a2a/state');
+    return A2AStateOverview.fromJson(data);
+  }
+
+  Future<void> syncA2A() async {
+    await _requestJson('POST', '/api/a2a/sync');
+  }
+
+  Future<void> markA2AThreadRead(String threadId) async {
+    await _requestJson(
+      'POST',
+      '/api/a2a/threads/${Uri.encodeComponent(threadId)}/read',
+    );
+  }
+
+  Future<void> sendA2AMessage({
+    required String to,
+    required String body,
+    String summary = '',
+    String kind = 'reply',
+    String? threadId,
+    String? replyTo,
+    bool expectReply = true,
+  }) async {
+    await _requestJson(
+      'POST',
+      '/api/a2a/send',
+      body: <String, dynamic>{
+        'to': to.trim(),
+        'summary': summary.trim().isNotEmpty
+            ? summary.trim()
+            : body.trim().split('\n').first,
+        'body': body.trim(),
+        'kind': kind,
+        if (threadId != null && threadId.isNotEmpty) 'thread_id': threadId,
+        if (replyTo != null && replyTo.isNotEmpty) 'reply_to': replyTo,
+        'expect_reply': expectReply,
+        'source': 'user',
+      },
+    );
+  }
+
+  Future<String> createManagedSession({
+    required String engine,
+    required String cwd,
+    String title = '',
+    String project = '',
+    String? prompt,
+    bool autoApprove = true,
+  }) async {
+    final data = await _requestJson(
+      'POST',
+      '/api/managed/new',
+      body: <String, dynamic>{
+        'engine': engine,
+        'cwd': cwd,
+        'title': title,
+        'project': project,
+        'mode': 'auto',
+        'auto_approve': autoApprove,
+        if (prompt != null && prompt.trim().isNotEmpty) 'prompt': prompt.trim(),
+      },
+      customTimeout: const Duration(seconds: 35),
+    );
+    return (data['work_id'] as String?) ?? '';
+  }
+
+  Future<List<String>> listRecentDirs({String path = ''}) async {
+    try {
+      final q = path.isNotEmpty ? '?path=${Uri.encodeQueryComponent(path)}' : '';
+      final data = await _requestJson('GET', '/api/fs/dirs$q');
+      final dirs = <String>[];
+      final current = (data['current'] as String?)?.trim() ?? '';
+      if (current.isNotEmpty) dirs.add(current);
+      final rawEntries = data['dirs'] ?? data['entries'];
+      if (rawEntries is List) {
+        for (final item in rawEntries) {
+          if (item is String && item.trim().isNotEmpty) {
+            dirs.add(item.trim());
+          } else if (item is Map) {
+            final p = (item['path'] as String?)?.trim() ?? '';
+            if (p.isNotEmpty) dirs.add(p);
+          }
+        }
+      }
+      return dirs.toSet().toList();
+    } catch (_) {
+      return const <String>[];
+    }
+  }
+
+  Future<AssistantState> fetchAssistantState() async {
+    final data = await _requestJson('GET', '/api/chat');
+    return AssistantState.fromJson(data);
+  }
+
+  Future<AssistantState> sendAssistantMessage({
+    required String message,
+    List<Map<String, dynamic>> attachments = const <Map<String, dynamic>>[],
+  }) async {
+    final data = await _requestJson(
+      'POST',
+      '/api/chat',
+      body: <String, dynamic>{
+        'message': message,
+        'attachments': attachments,
+      },
+      customTimeout: const Duration(seconds: 35),
+    );
+    return AssistantState.fromJson(data);
+  }
+
+  Future<void> cancelAssistant() async {
+    await _requestJson('POST', '/api/chat/cancel');
+  }
+
+  Future<void> clearAssistant() async {
+    await _requestJson('DELETE', '/api/chat');
+  }
+
+  Future<void> runBriefing() async {
+    await _requestJson(
+      'POST',
+      '/api/briefing',
+      body: const <String, dynamic>{},
+      customTimeout: const Duration(seconds: 35),
+    );
+  }
+
+  Future<void> patchAssistantEngine(String engine) async {
+    await _requestJson(
+      'PATCH',
+      '/api/chat/config',
+      body: <String, dynamic>{'engine': engine},
+    );
+  }
+
+  Future<RadarOverview> fetchRadar() async {
+    final data = await _requestJson('GET', '/api/radar');
+    return RadarOverview.fromJson(data);
+  }
+
+  Future<void> triggerRadarScan() async {
+    await _requestJson(
+      'POST',
+      '/api/radar/scan',
+      body: const <String, dynamic>{},
+    );
+  }
+
+  Future<void> cancelRadarScan() async {
+    await _requestJson('POST', '/api/radar/cancel');
+  }
+
+  Future<void> dismissRadarItem(String itemId) async {
+    await _requestJson(
+      'PATCH',
+      '/api/radar/items/${Uri.encodeComponent(itemId)}',
+      body: const <String, dynamic>{'status': 'dismissed'},
+    );
+  }
+
+  Future<void> deleteRadarItem(String itemId) async {
+    await _requestJson(
+      'DELETE',
+      '/api/radar/items/${Uri.encodeComponent(itemId)}',
+    );
+  }
+
+  Future<Map<String, SessionPrediction>> fetchPredictions() async {
+    try {
+      final data = await _requestJson('GET', '/api/style/predictions');
+      final raw = data['predictions'];
+      final map = <String, SessionPrediction>{};
+      if (raw is Map) {
+        raw.forEach((k, v) {
+          if (v is Map) {
+            map[k.toString()] = SessionPrediction.fromJson(
+              v.map((ek, ev) => MapEntry(ek.toString(), ev)),
+            );
+          }
+        });
+      }
+      return map;
+    } catch (_) {
+      return const <String, SessionPrediction>{};
+    }
+  }
+
+  Future<void> refreshPrediction(String workId) async {
+    await _requestJson(
+      'POST',
+      '/api/style/predict/${Uri.encodeComponent(workId)}',
+      body: const <String, dynamic>{},
+    );
+  }
+
+  Future<Map<String, dynamic>> uploadAssistantMedia({
+    required Uint8List bytes,
+    required String fileName,
+    required String mimeType,
+  }) async {
+    final path =
+        '/api/chat/upload?filename=${Uri.encodeQueryComponent(fileName)}';
+    final data = await _requestRawUpload(
+      path: path,
+      bytes: bytes,
+      mimeType: mimeType,
+    );
+    final att = data['attachment'];
+    if (att is Map) {
+      return att.map((k, v) => MapEntry(k.toString(), v));
+    }
+    throw const SwarmApiException('服务端未返回附件信息');
+  }
+
+  Future<Map<String, dynamic>> _requestJson(
+    String method,
+    String path, {
+    Map<String, dynamic>? body,
+    Duration? customTimeout,
+    bool allowRetryAuth = true,
+  }) async {
+    final uri = Uri.parse(resolveUrl(path));
+    final effTimeout = customTimeout ?? timeout;
+    final client = HttpClient()..connectionTimeout = effTimeout;
+    try {
+      final request = await client.openUrl(method, uri).timeout(effTimeout);
+      request.headers.set(HttpHeaders.acceptHeader, 'application/json');
+      if (cookieHeader.isNotEmpty) {
+        request.headers.set(HttpHeaders.cookieHeader, cookieHeader);
+      }
+      if (body != null) {
+        request.headers.set(
+          HttpHeaders.contentTypeHeader,
+          'application/json; charset=utf-8',
+        );
+        request.add(utf8.encode(jsonEncode(body)));
+      }
+
+      final response = await request.close().timeout(effTimeout);
+      final rawText =
+          await response.transform(utf8.decoder).join().timeout(effTimeout);
+
+      // 捕获服务端刷新的 Cookie
+      final setCookies = response.headers['set-cookie'];
+      if (setCookies != null && setCookies.isNotEmpty) {
+        _storeCookies(
+          CookieParser.parseHeaders(
+            setCookies,
+            defaultPath: node.cookiePathPrefix,
+          ),
+        );
+      }
+
+      if (response.statusCode == 401 && allowRetryAuth && node.isRelay) {
+        client.close(force: true);
+        final refreshed = await reloginRelay();
+        if (refreshed) {
+          return await _requestJson(
+            method,
+            path,
+            body: body,
+            customTimeout: customTimeout,
+            allowRetryAuth: false,
+          );
+        }
+        throw const SwarmApiException('登录已失效，请检查密码或重新连接节点', statusCode: 401);
+      }
+
+      Map<String, dynamic> decodedMap = <String, dynamic>{};
+      if (rawText.trim().isNotEmpty) {
+        try {
+          final dynamic decoded = jsonDecode(rawText);
+          if (decoded is Map<String, dynamic>) {
+            decodedMap = decoded;
+          } else if (decoded is Map) {
+            decodedMap = decoded.map((k, v) => MapEntry(k.toString(), v));
+          }
+        } catch (_) {
+          // 非 JSON 响应
+        }
+      }
+
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        final detail = (decodedMap['detail'] as String?)?.trim();
+        throw SwarmApiException(
+          (detail != null && detail.isNotEmpty)
+              ? detail
+              : '请求失败（HTTP ${response.statusCode}）',
+          statusCode: response.statusCode,
+        );
+      }
+      return decodedMap;
+    } on SwarmApiException {
+      rethrow;
+    } on TimeoutException {
+      throw const SwarmApiException('请求超时，请检查网络连接');
+    } on SocketException catch (e) {
+      throw SwarmApiException('无法连接到节点（${e.message}）');
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  Future<Map<String, dynamic>> _requestRawUpload({
+    required String path,
+    required Uint8List bytes,
+    required String mimeType,
+    bool allowRetryAuth = true,
+  }) async {
+    final uri = Uri.parse(resolveUrl(path));
+    const uploadTimeout = Duration(seconds: 45);
+    final client = HttpClient()..connectionTimeout = uploadTimeout;
+    try {
+      final request = await client.postUrl(uri).timeout(uploadTimeout);
+      request.headers.set(HttpHeaders.acceptHeader, 'application/json');
+      request.headers.set(
+        HttpHeaders.contentTypeHeader,
+        mimeType.isNotEmpty ? mimeType : 'application/octet-stream',
+      );
+      if (cookieHeader.isNotEmpty) {
+        request.headers.set(HttpHeaders.cookieHeader, cookieHeader);
+      }
+      request.add(bytes);
+
+      final response = await request.close().timeout(uploadTimeout);
+      final rawText =
+          await response.transform(utf8.decoder).join().timeout(uploadTimeout);
+
+      if (response.statusCode == 401 && allowRetryAuth && node.isRelay) {
+        client.close(force: true);
+        final refreshed = await reloginRelay();
+        if (refreshed) {
+          return await _requestRawUpload(
+            path: path,
+            bytes: bytes,
+            mimeType: mimeType,
+            allowRetryAuth: false,
+          );
+        }
+        throw const SwarmApiException('登录已失效，上传失败', statusCode: 401);
+      }
+
+      Map<String, dynamic> decodedMap = <String, dynamic>{};
+      try {
+        final dynamic decoded = jsonDecode(rawText);
+        if (decoded is Map) {
+          decodedMap = decoded.map((k, v) => MapEntry(k.toString(), v));
+        }
+      } catch (_) {}
+
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        final detail = (decodedMap['detail'] as String?)?.trim();
+        throw SwarmApiException(
+          (detail != null && detail.isNotEmpty)
+              ? detail
+              : '上传失败（HTTP ${response.statusCode}）',
+          statusCode: response.statusCode,
+        );
+      }
+      return decodedMap;
+    } on SwarmApiException {
+      rethrow;
+    } on TimeoutException {
+      throw const SwarmApiException('上传超时，请稍后重试');
+    } on SocketException catch (e) {
+      throw SwarmApiException('上传中断（${e.message}）');
+    } finally {
+      client.close(force: true);
+    }
+  }
+}

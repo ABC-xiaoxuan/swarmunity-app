@@ -1,0 +1,564 @@
+import 'dart:async';
+
+import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../core/cookie_parser.dart';
+import '../core/mobile_theme.dart';
+import '../core/node_storage.dart';
+import '../core/notification_service.dart';
+import '../core/ota_update_service.dart';
+import '../core/relay_auth_service.dart';
+import '../core/sse_client.dart';
+import '../core/swarm_api_client.dart';
+import '../models/node_config.dart';
+import '../models/swarm_models.dart';
+import '../widgets/mobile_bottom_dock.dart';
+import '../widgets/ota_update_sheet.dart';
+import 'a2a_inbox_page.dart';
+import 'assistant_tab.dart';
+import 'more_tab.dart';
+import 'radar_tab.dart';
+import 'session_detail_page.dart';
+import 'usage_receipt_sheet.dart';
+import 'workbench_tab.dart';
+import 'workbench_webview_page.dart';
+
+/// 1:1 复刻 `MobileApp.jsx` 的原生主壳（5 栏底部 Dock：会话 / 提示板 / 新建 / 助理 / 设置）。
+class NativeShellPage extends StatefulWidget {
+  const NativeShellPage({
+    super.key,
+    required this.node,
+    required this.authService,
+    required this.storage,
+    this.initialCookies = const <ParsedCookie>[],
+    this.initialWorkId,
+  });
+
+  final NodeConfig node;
+  final RelayAuthService authService;
+  final NodeStorage storage;
+  final List<ParsedCookie> initialCookies;
+  final String? initialWorkId;
+
+  @override
+  State<NativeShellPage> createState() => _NativeShellPageState();
+}
+
+class _NativeShellPageState extends State<NativeShellPage> {
+  late final SwarmApiClient _api;
+  late final SwarmSseClient _sse;
+  StreamSubscription<DashboardSnapshot>? _snapSub;
+  StreamSubscription<SseConnectionState>? _stateSub;
+  StreamSubscription<String>? _notifTapSub;
+
+  int _tabIndex = 0; // 0 = 会话, 1 = 提示板, 2 = 助理, 3 = 设置
+  DashboardSnapshot? _snapshot;
+  SseConnectionState _sseState = SseConnectionState.connecting;
+  BrandInfo _brand = const BrandInfo();
+  UsageOverview? _usage;
+  RadarOverview? _radar;
+  Map<String, SessionPrediction> _predictions =
+      const <String, SessionPrediction>{};
+  bool _loadingUsage = false;
+  int _a2aUnreadCount = 0;
+  bool _bgNotificationsEnabled = true;
+
+  // OTA 更新状态
+  AppVersionInfo _appVersion = OtaUpdateService.fallbackVersion;
+  String _otaManifestUrl = '';
+  bool _otaAutoCheck = true;
+  bool _checkingOta = false;
+
+  bool _seededInitialAlerts = false;
+  final Set<String> _seenAlertIds = <String>{};
+  String? _activeDetailWorkId;
+  DateTime? _lastBackPressAt;
+
+  @override
+  void initState() {
+    super.initState();
+    _api = SwarmApiClient(
+      node: widget.node,
+      authService: widget.authService,
+      initialCookies: widget.initialCookies,
+    );
+    _sse = SwarmSseClient(api: _api);
+
+    _snapSub = _sse.snapshots.listen(_handleSnapshot);
+    _stateSub = _sse.connectionStates.listen((st) {
+      if (!mounted) return;
+      setState(() => _sseState = st);
+    });
+    _notifTapSub = NotificationService.tappedWorkIds.listen(_openSessionById);
+
+    _bootstrap();
+  }
+
+  @override
+  void dispose() {
+    _snapSub?.cancel();
+    _stateSub?.cancel();
+    _notifTapSub?.cancel();
+    _sse.dispose();
+    super.dispose();
+  }
+
+  Future<void> _bootstrap() async {
+    final bgEnabled = await widget.storage.getBackgroundNotificationsEnabled();
+    final otaUrl = await widget.storage.getOtaManifestUrl();
+    final otaAuto = await widget.storage.getOtaAutoCheck();
+    final appVer = await OtaUpdateService.getAppVersion();
+
+    if (mounted) {
+      setState(() {
+        _bgNotificationsEnabled = bgEnabled;
+        _otaManifestUrl = otaUrl;
+        _otaAutoCheck = otaAuto;
+        _appVersion = appVer;
+      });
+    }
+
+    await Future.wait<void>([
+      _refreshSnapshot(),
+      _loadBrand(),
+      _loadUsage(forceRefresh: false),
+      _loadA2AUnread(),
+      _loadRadar(),
+      _loadPredictions(),
+    ]);
+
+    _sse.start();
+    await _syncBackgroundNotificationMonitor(bgEnabled);
+
+    final pendingWorkId = widget.initialWorkId ??
+        await NotificationService.consumePendingNotificationWorkId();
+    if (pendingWorkId != null && pendingWorkId.isNotEmpty && mounted) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _openSessionById(pendingWorkId);
+      });
+    }
+
+    // 静默检查自有服务器 OTA 更新
+    if (otaUrl.isNotEmpty && otaAuto) {
+      unawaited(_checkOtaUpdate(silent: true));
+    }
+  }
+
+  Future<void> _loadBrand() async {
+    final brand = await _api.fetchBrand();
+    if (mounted) setState(() => _brand = brand);
+  }
+
+  Future<void> _loadRadar() async {
+    try {
+      final r = await _api.fetchRadar();
+      if (mounted) setState(() => _radar = r);
+    } catch (_) {}
+  }
+
+  Future<void> _loadPredictions() async {
+    final p = await _api.fetchPredictions();
+    if (mounted) setState(() => _predictions = p);
+  }
+
+  Future<void> _loadUsage({required bool forceRefresh}) async {
+    if (_loadingUsage) return;
+    if (mounted) setState(() => _loadingUsage = true);
+    try {
+      final detailed =
+          await _api.fetchDetailedQuota(forceRefresh: forceRefresh);
+      if (mounted) {
+        setState(() {
+          _usage = detailed.summary;
+          _loadingUsage = false;
+        });
+      }
+    } catch (_) {
+      try {
+        final usage = await _api.fetchUsage(forceRefresh: forceRefresh);
+        if (mounted) {
+          setState(() {
+            _usage = usage;
+            _loadingUsage = false;
+          });
+        }
+      } catch (_) {
+        if (mounted) setState(() => _loadingUsage = false);
+      }
+    }
+  }
+
+  Future<void> _loadA2AUnread() async {
+    try {
+      final st = await _api.fetchA2AState();
+      if (mounted) setState(() => _a2aUnreadCount = st.unreadCount);
+    } catch (_) {}
+  }
+
+  Future<void> _openA2AInbox() async {
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => A2AInboxPage(api: _api),
+      ),
+    );
+    _loadA2AUnread();
+  }
+
+  void _openUsageOrReceiptModal({int initialTab = 0}) {
+    showUsageReceiptSheet(
+      context,
+      api: _api,
+      storage: widget.storage,
+      snapshot: _snapshot,
+      initialTab: initialTab,
+      onQuotaRefreshed: () => _loadUsage(forceRefresh: false),
+    );
+  }
+
+  Future<void> _configureOtaUrl() async {
+    final saved = await showOtaConfigDialog(
+      context,
+      storage: widget.storage,
+      currentUrl: _otaManifestUrl,
+    );
+    if (saved == null || !mounted) return;
+    setState(() => _otaManifestUrl = saved);
+    if (saved.isNotEmpty) {
+      _showSnack('已保存自有服务器 OTA 更新地址');
+    } else {
+      _showSnack('已清空 OTA 更新地址');
+    }
+  }
+
+  Future<void> _toggleOtaAutoCheck(bool enabled) async {
+    await widget.storage.setOtaAutoCheck(enabled);
+    if (mounted) setState(() => _otaAutoCheck = enabled);
+  }
+
+  Future<void> _checkOtaUpdate({required bool silent}) async {
+    if (_checkingOta) return;
+    if (_otaManifestUrl.trim().isEmpty) {
+      if (!silent) {
+        await _configureOtaUrl();
+        if (_otaManifestUrl.trim().isEmpty) return;
+      } else {
+        return;
+      }
+    }
+
+    if (mounted) setState(() => _checkingOta = true);
+    try {
+      final result = await OtaUpdateService.checkForUpdate(_otaManifestUrl);
+      if (!mounted) return;
+      setState(() => _checkingOta = false);
+      if (result.hasUpdate) {
+        await showOtaUpdateSheet(context, checkResult: result);
+      } else if (!silent) {
+        _showSnack('当前已是最新版本（${result.current.displayLabel}）');
+      }
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _checkingOta = false);
+      if (!silent) {
+        _showSnack('检查更新失败：$e', isError: true);
+      }
+    }
+  }
+
+  Future<void> _openNewOrAdoptModal() async {
+    final createdWorkId = await showNewOrAdoptSessionSheet(
+      context: context,
+      api: _api,
+      snapshot: _snapshot,
+    );
+    if (createdWorkId != null && createdWorkId.isNotEmpty) {
+      await _refreshSnapshot();
+      final item = _snapshot?.findItem(createdWorkId);
+      if (item != null && mounted) {
+        _openSession(item);
+      }
+    }
+  }
+
+  Future<void> _refreshSnapshot() async {
+    try {
+      final snap = await _api.fetchSnapshot();
+      _handleSnapshot(snap);
+    } catch (e) {
+      if (!mounted) return;
+      _showSnack('刷新失败：$e', isError: true);
+    }
+  }
+
+  void _handleSnapshot(DashboardSnapshot snap) {
+    if (!mounted) return;
+    setState(() => _snapshot = snap);
+
+    if (!_seededInitialAlerts) {
+      for (final al in snap.recentAlerts) {
+        if (al.id.isNotEmpty) _seenAlertIds.add(al.id);
+      }
+      _seededInitialAlerts = true;
+      return;
+    }
+
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    for (final al in snap.recentAlerts) {
+      if (al.id.isEmpty || _seenAlertIds.contains(al.id)) continue;
+      _seenAlertIds.add(al.id);
+
+      final parsedAt = DateTime.tryParse(al.at);
+      if (parsedAt != null &&
+          nowMs - parsedAt.millisecondsSinceEpoch > 45000) {
+        continue;
+      }
+
+      NotificationService.showSystemNotification(
+        title:
+            '${_brand.name}提醒：${al.title.isNotEmpty ? al.title : widget.node.name}',
+        body: al.reason.isNotEmpty ? al.reason : '收到一条新的节点状态提醒',
+        dedupKey: al.id,
+        workId: al.workId.isNotEmpty ? al.workId : null,
+      );
+    }
+  }
+
+  Future<void> _syncBackgroundNotificationMonitor(bool enabled) async {
+    final granted = await NotificationService.ensurePermission();
+    if (!mounted) return;
+    if (enabled && granted) {
+      await NotificationService.startBackgroundMonitor(
+        node: widget.node,
+        cookieHeader: _api.cookieHeader,
+      );
+    } else if (!enabled) {
+      await NotificationService.stopBackgroundMonitor();
+    }
+  }
+
+  Future<void> _toggleBgNotifications(bool enabled) async {
+    if (enabled) {
+      final granted = await NotificationService.ensurePermission();
+      if (!granted) {
+        _showSnack('未获得通知权限，请在系统设置中允许通知', isError: true);
+        return;
+      }
+    }
+
+    await widget.storage.setBackgroundNotificationsEnabled(enabled);
+    if (!mounted) return;
+    setState(() => _bgNotificationsEnabled = enabled);
+    await _syncBackgroundNotificationMonitor(enabled);
+    _showSnack(
+      enabled ? '已开启后台保活通知（锁屏也可收提醒）' : '已关闭后台保活通知（前台仍可弹系统通知）',
+    );
+  }
+
+  Future<void> _sendTestNotification() async {
+    final firstWorkId = _snapshot?.items.firstOrNull?.workId;
+    final ok = await NotificationService.showSystemNotification(
+      title: '${_brand.name} 通知测试',
+      body: firstWorkId != null
+          ? '节点「${widget.node.name}」系统通知正常，点这条通知可直接跳进会话。'
+          : '节点「${widget.node.name}」系统级通知已正常工作。',
+      dedupKey: 'test-${DateTime.now().millisecondsSinceEpoch}',
+      workId: firstWorkId,
+    );
+    if (!ok) {
+      _showSnack('未弹出系统通知，请检查手机通知权限设置', isError: true);
+    }
+  }
+
+  Future<void> _openSession(ManagedWorkItem item) async {
+    await _openSessionById(item.workId, initialItem: item);
+  }
+
+  Future<void> _openSessionById(
+    String workId, {
+    ManagedWorkItem? initialItem,
+  }) async {
+    if (!mounted || workId.isEmpty) return;
+    if (_activeDetailWorkId == workId) return;
+
+    _activeDetailWorkId = workId;
+    final item = initialItem ?? _snapshot?.findItem(workId);
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => SessionDetailPage(
+          workId: workId,
+          initialItem: item,
+          api: _api,
+          snapshotStream: _sse.snapshots,
+          getLatestSnapshot: () => _snapshot,
+          initialPrediction: _predictions[workId],
+        ),
+      ),
+    );
+    if (_activeDetailWorkId == workId) {
+      _activeDetailWorkId = null;
+    }
+  }
+
+  Future<void> _openWebFallback() async {
+    if (widget.node.isRelay) {
+      await _api.reloginRelay();
+    }
+    if (!mounted) return;
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => WorkbenchWebViewPage(
+          node: widget.node,
+          authService: widget.authService,
+          storage: widget.storage,
+        ),
+      ),
+    );
+    final latestBg = await widget.storage.getBackgroundNotificationsEnabled();
+    if (mounted) setState(() => _bgNotificationsEnabled = latestBg);
+  }
+
+  void _handleBackPressed() {
+    if (_tabIndex != 0) {
+      setState(() => _tabIndex = 0);
+      return;
+    }
+    final now = DateTime.now();
+    if (_lastBackPressAt != null &&
+        now.difference(_lastBackPressAt!) < const Duration(seconds: 2)) {
+      Navigator.of(context).pop();
+      return;
+    }
+    _lastBackPressAt = now;
+    _showSnack('再按一次返回节点列表');
+  }
+
+  void _showSnack(String msg, {bool isError = false}) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(msg),
+          backgroundColor: isError ? MobileTheme.coral : null,
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    MobileTheme.watch(context);
+    final attentionCount = (_snapshot?.items ?? const <ManagedWorkItem>[])
+        .where((i) => i.isAttentionRequired)
+        .length;
+
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _handleBackPressed();
+      },
+      child: AnnotatedRegion<SystemUiOverlayStyle>(
+        value: SystemUiOverlayStyle(
+          statusBarColor: MobileTheme.bgElev,
+          statusBarIconBrightness:
+              MobileTheme.isDark ? Brightness.light : Brightness.dark,
+          statusBarBrightness:
+              MobileTheme.isDark ? Brightness.dark : Brightness.light,
+          systemNavigationBarColor: MobileTheme.bgElev,
+          systemNavigationBarIconBrightness:
+              MobileTheme.isDark ? Brightness.light : Brightness.dark,
+        ),
+        child: Scaffold(
+          backgroundColor: MobileTheme.bg,
+          body: IndexedStack(
+            index: _tabIndex,
+            children: [
+              WorkbenchTab(
+                nodeName: widget.node.name,
+                brand: _brand,
+                api: _api,
+                snapshot: _snapshot,
+                sseState: _sseState,
+                usage: _usage,
+                a2aUnreadCount: _a2aUnreadCount,
+                onRefresh: () async {
+                  await Future.wait<void>([
+                    _refreshSnapshot(),
+                    _loadUsage(forceRefresh: false),
+                    _loadA2AUnread(),
+                  ]);
+                },
+                onOpenSession: _openSession,
+                onOpenA2A: _openA2AInbox,
+                onOpenUsage: () => _openUsageOrReceiptModal(initialTab: 0),
+                onOpenWebFallback: _openWebFallback,
+                onOpenNewModal: _openNewOrAdoptModal,
+              ),
+              RadarTab(
+                api: _api,
+                brand: _brand,
+                radar: _radar,
+                onRefresh: _loadRadar,
+              ),
+              AssistantTab(
+                api: _api,
+                brand: _brand,
+                a2aUnreadCount: _a2aUnreadCount,
+                onOpenA2A: _openA2AInbox,
+                onOpenWebFallback: _openWebFallback,
+              ),
+              MoreTab(
+                node: widget.node,
+                storage: widget.storage,
+                snapshot: _snapshot,
+                sseState: _sseState,
+                usage: _usage,
+                loadingUsage: _loadingUsage,
+                a2aUnreadCount: _a2aUnreadCount,
+                bgNotificationsEnabled: _bgNotificationsEnabled,
+                appVersion: _appVersion,
+                otaManifestUrl: _otaManifestUrl,
+                otaAutoCheck: _otaAutoCheck,
+                checkingOta: _checkingOta,
+                onRefreshUsage: () => _loadUsage(forceRefresh: true),
+                onOpenDetailedUsage: () =>
+                    _openUsageOrReceiptModal(initialTab: 0),
+                onOpenTokenReceipt: () =>
+                    _openUsageOrReceiptModal(initialTab: 1),
+                onConfigureOtaUrl: _configureOtaUrl,
+                onToggleOtaAutoCheck: _toggleOtaAutoCheck,
+                onCheckOtaUpdate: () => _checkOtaUpdate(silent: false),
+                onOpenA2AInbox: _openA2AInbox,
+                onToggleBgNotifications: _toggleBgNotifications,
+                onTestNotification: _sendTestNotification,
+                onOpenWebFallback: _openWebFallback,
+                onSwitchNode: () => Navigator.of(context).pop(),
+                onReconnect: () {
+                  _sse.reconnectNow();
+                  _refreshSnapshot();
+                  _loadA2AUnread();
+                  _loadRadar();
+                  _showSnack('已触发重新连接');
+                },
+              ),
+            ],
+          ),
+          bottomNavigationBar: MobileBottomDock(
+            activeTab: _tabIndex,
+            attentionCount: attentionCount,
+            radarCount: _radar?.pendingCount ?? 0,
+            radarScanning: _radar?.scanning ?? false,
+            a2aUnreadCount: _a2aUnreadCount,
+            assistantLabel: _brand.shortTab,
+            onSelectTab: (idx) {
+              setState(() => _tabIndex = idx);
+              if (idx == 1) _loadRadar();
+            },
+            onTapNew: _openNewOrAdoptModal,
+          ),
+        ),
+      ),
+    );
+  }
+}

@@ -1,0 +1,1223 @@
+class CatalogOption {
+  const CatalogOption({
+    required this.id,
+    required this.label,
+  });
+
+  final String id;
+  final String label;
+
+  factory CatalogOption.fromJson(Map<String, dynamic> json) {
+    final id = (json['id'] as String?)?.trim() ??
+        (json['value'] as String?)?.trim() ??
+        (json['model'] as String?)?.trim() ??
+        (json['name'] as String?)?.trim() ??
+        '';
+    final label = (json['name'] as String?)?.trim() ??
+        (json['label'] as String?)?.trim() ??
+        id;
+    return CatalogOption(id: id, label: label.isNotEmpty ? label : id);
+  }
+}
+
+class IdeaItem {
+  const IdeaItem({
+    required this.id,
+    required this.text,
+    this.status = 'draft',
+    this.createdAt = '',
+    this.updatedAt = '',
+  });
+
+  final String id;
+  final String text;
+  final String status;
+  final String createdAt;
+  final String updatedAt;
+
+  String get statusLabel => switch (status) {
+        'ready' => '排队待发',
+        'sent' => '已发出',
+        'done' => '已完成',
+        _ => '草稿',
+      };
+
+  factory IdeaItem.fromJson(Map<String, dynamic> json) {
+    return IdeaItem(
+      id: (json['id'] as String?) ?? '',
+      text: (json['text'] as String?)?.trim() ?? '',
+      status: (json['status'] as String?) ?? 'draft',
+      createdAt: (json['created_at'] as String?) ?? '',
+      updatedAt: (json['updated_at'] as String?) ?? '',
+    );
+  }
+}
+
+class DashboardSnapshot {
+  const DashboardSnapshot({
+    required this.generatedAt,
+    required this.acpAlive,
+    this.acpPid,
+    this.codexAlive = false,
+    this.codexPid,
+    this.opencodeAlive = false,
+    this.opencodePid,
+    this.kiroAlive = false,
+    this.kiroPid,
+    this.kiroAvailable = false,
+    this.availableModels = const <CatalogOption>[],
+    this.availableModes = const <CatalogOption>[],
+    this.codexModels = const <CatalogOption>[],
+    this.codexModes = const <CatalogOption>[],
+    this.opencodeModels = const <CatalogOption>[],
+    this.opencodeModes = const <CatalogOption>[],
+    this.kiroModels = const <CatalogOption>[],
+    this.kiroModes = const <CatalogOption>[],
+    this.counts = const <String, int>{},
+    this.items = const <ManagedWorkItem>[],
+    this.projects = const <String>[],
+    this.recentAlerts = const <AlertEvent>[],
+  });
+
+  final String generatedAt;
+  final bool acpAlive;
+  final int? acpPid;
+  final bool codexAlive;
+  final int? codexPid;
+  final bool opencodeAlive;
+  final int? opencodePid;
+  final bool kiroAlive;
+  final int? kiroPid;
+  final bool kiroAvailable;
+  final List<CatalogOption> availableModels;
+  final List<CatalogOption> availableModes;
+  final List<CatalogOption> codexModels;
+  final List<CatalogOption> codexModes;
+  final List<CatalogOption> opencodeModels;
+  final List<CatalogOption> opencodeModes;
+  final List<CatalogOption> kiroModels;
+  final List<CatalogOption> kiroModes;
+  final Map<String, int> counts;
+  final List<ManagedWorkItem> items;
+  final List<String> projects;
+  final List<AlertEvent> recentAlerts;
+
+  List<CatalogOption> modelsForEngine(String engine) {
+    return switch (engine.toLowerCase()) {
+      'codex' => codexModels,
+      'opencode' => opencodeModels,
+      'kiro' => kiroModels,
+      _ => availableModels,
+    };
+  }
+
+  List<CatalogOption> modesForEngine(String engine) {
+    return switch (engine.toLowerCase()) {
+      'codex' => codexModes,
+      'opencode' => opencodeModes,
+      'kiro' => kiroModes,
+      _ => availableModes,
+    };
+  }
+
+  factory DashboardSnapshot.fromJson(Map<String, dynamic> json) {
+    final rawCounts = json['counts'];
+    final counts = <String, int>{};
+    if (rawCounts is Map) {
+      rawCounts.forEach((k, v) {
+        if (v is num) counts[k.toString()] = v.toInt();
+      });
+    }
+
+    final rawItems = json['items'];
+    final items = <ManagedWorkItem>[];
+    if (rawItems is List) {
+      for (final e in rawItems) {
+        if (e is Map) {
+          items.add(ManagedWorkItem.fromJson(_asStringMap(e)));
+        }
+      }
+    }
+
+    final rawProjects = json['projects'];
+    final projects = <String>[];
+    if (rawProjects is List) {
+      for (final p in rawProjects) {
+        final s = p?.toString().trim() ?? '';
+        if (s.isNotEmpty) projects.add(s);
+      }
+    }
+
+    final rawAlerts = json['recent_alerts'];
+    final alerts = <AlertEvent>[];
+    if (rawAlerts is List) {
+      for (final a in rawAlerts) {
+        if (a is Map) {
+          alerts.add(AlertEvent.fromJson(_asStringMap(a)));
+        }
+      }
+    }
+
+    return DashboardSnapshot(
+      generatedAt: (json['generated_at'] as String?) ?? '',
+      acpAlive: json['acp_alive'] == true,
+      acpPid: (json['acp_pid'] as num?)?.toInt(),
+      codexAlive: json['codex_alive'] == true,
+      codexPid: (json['codex_pid'] as num?)?.toInt(),
+      opencodeAlive: json['opencode_alive'] == true,
+      opencodePid: (json['opencode_pid'] as num?)?.toInt(),
+      kiroAlive: json['kiro_alive'] == true,
+      kiroPid: (json['kiro_pid'] as num?)?.toInt(),
+      kiroAvailable: json['kiro_available'] == true,
+      availableModels: _parseCatalog(json['available_models']),
+      availableModes: _parseCatalog(json['available_modes']),
+      codexModels: _parseCatalog(json['codex_models']),
+      codexModes: _parseCatalog(json['codex_modes']),
+      opencodeModels: _parseCatalog(json['opencode_models']),
+      opencodeModes: _parseCatalog(json['opencode_modes']),
+      kiroModels: _parseCatalog(json['kiro_models']),
+      kiroModes: _parseCatalog(json['kiro_modes']),
+      counts: counts,
+      items: items,
+      projects: projects,
+      recentAlerts: alerts,
+    );
+  }
+
+  ManagedWorkItem? findItem(String workId) {
+    for (final item in items) {
+      if (item.workId == workId) return item;
+    }
+    return null;
+  }
+}
+
+class AlertEvent {
+  const AlertEvent({
+    required this.id,
+    required this.workId,
+    required this.title,
+    required this.state,
+    required this.reason,
+    required this.at,
+  });
+
+  final String id;
+  final String workId;
+  final String title;
+  final String state;
+  final String reason;
+  final String at;
+
+  factory AlertEvent.fromJson(Map<String, dynamic> json) {
+    return AlertEvent(
+      id: (json['id'] as String?)?.trim() ?? '',
+      workId: (json['work_id'] as String?)?.trim() ?? '',
+      title: (json['title'] as String?)?.trim() ?? '',
+      state: (json['state'] as String?)?.trim() ?? '',
+      reason: (json['reason'] as String?)?.trim() ?? '',
+      at: (json['at'] as String?)?.trim() ?? '',
+    );
+  }
+}
+
+class ManagedWorkItem {
+  const ManagedWorkItem({
+    required this.workId,
+    required this.sourceType,
+    required this.title,
+    required this.project,
+    this.cwd = '',
+    this.state = 'hibernated',
+    this.needsAttention = false,
+    this.attentionReason = '',
+    this.waitingSeconds = 0,
+    this.model,
+    this.mode = 'auto',
+    this.connected = false,
+    this.createdAt = '',
+    this.updatedAt = '',
+    this.lastUserPreview = '',
+    this.lastAgentPreview = '',
+    this.messageCount = 0,
+    this.userStage = 'active',
+    this.priority = 'normal',
+    this.autoApprove = true,
+    this.recapOneLine = '',
+    this.recapParagraph = '',
+    this.currentStatusNote = '',
+    this.suggestedNext = '',
+    this.ideas = const <IdeaItem>[],
+    this.worker,
+  });
+
+  final String workId;
+  final String sourceType;
+  final String title;
+  final String project;
+  final String cwd;
+  final String state;
+  final bool needsAttention;
+  final String attentionReason;
+  final int waitingSeconds;
+  final String? model;
+  final String mode;
+  final bool connected;
+  final String createdAt;
+  final String updatedAt;
+  final String lastUserPreview;
+  final String lastAgentPreview;
+  final int messageCount;
+  final String userStage;
+  final String priority;
+  final bool autoApprove;
+  final String recapOneLine;
+  final String recapParagraph;
+  final String currentStatusNote;
+  final String suggestedNext;
+  final List<IdeaItem> ideas;
+  final SwarmWorkerState? worker;
+
+  bool get isManual => sourceType == 'manual';
+  bool get isRunning => state == 'running' || worker?.status == 'running';
+  bool get isWaitingApproval =>
+      state == 'waiting_approval' || worker?.pendingPermission != null;
+  bool get isError => state == 'error' || worker?.status == 'error';
+
+  /// 1:1 匹配前端 `isHibernatedItem(it)` 逻辑：休眠或 user_stage 非 active。
+  bool get isHibernated =>
+      state == 'hibernated' ||
+      userStage == 'paused' ||
+      userStage == 'archived' ||
+      userStage == 'done';
+
+  bool get isAttentionRequired =>
+      !isManual && !isHibernated && (isWaitingApproval || isError || needsAttention);
+
+  bool get hasPendingIdeas =>
+      ideas.any((x) => x.status == 'draft' || x.status == 'ready');
+
+  String get displayState => isHibernated ? 'hibernated' : state;
+
+  String get engineLabel => switch (sourceType.toLowerCase()) {
+        'codex' => 'Codex',
+        'opencode' => 'OpenCode',
+        'kiro' => 'Kiro',
+        'manual' => '手动卡',
+        _ => 'agy',
+      };
+
+  String get stateLabel => switch (state) {
+        'waiting_approval' => '等你批准',
+        'waiting_input' => '等你输入',
+        'running' => '运行中',
+        'error' => '执行报错',
+        'hibernated' => '已休眠',
+        'manual' => '手动计划',
+        _ => state,
+      };
+
+  String get displaySummary {
+    if (worker?.pendingPermission != null) {
+      return '待批准：${worker!.pendingPermission!.toolTitle}';
+    }
+    if (worker?.statusDetail.isNotEmpty == true) {
+      return worker!.statusDetail;
+    }
+    if (attentionReason.isNotEmpty) return attentionReason;
+    if (recapOneLine.isNotEmpty) return recapOneLine;
+    if (lastAgentPreview.isNotEmpty) return lastAgentPreview;
+    if (currentStatusNote.isNotEmpty) return currentStatusNote;
+    if (lastUserPreview.isNotEmpty) return lastUserPreview;
+    return '暂无摘要';
+  }
+
+  factory ManagedWorkItem.fromJson(Map<String, dynamic> json) {
+    final mem = json['memory'] is Map
+        ? _asStringMap(json['memory'] as Map)
+        : const <String, dynamic>{};
+    final workerMap = json['worker'] is Map
+        ? _asStringMap(json['worker'] as Map)
+        : null;
+
+    final rawIdeas = mem['ideas'];
+    final ideas = <IdeaItem>[];
+    if (rawIdeas is List) {
+      for (final i in rawIdeas) {
+        if (i is Map) {
+          ideas.add(IdeaItem.fromJson(_asStringMap(i)));
+        }
+      }
+    }
+
+    return ManagedWorkItem(
+      workId: (json['work_id'] as String?) ?? '',
+      sourceType: (json['source_type'] as String?) ?? 'agy',
+      title: ((json['title'] as String?)?.trim().isNotEmpty == true)
+          ? (json['title'] as String).trim()
+          : ((mem['title'] as String?)?.trim().isNotEmpty == true
+              ? (mem['title'] as String).trim()
+              : '未命名会话'),
+      project: (json['project'] as String?)?.trim() ??
+          (mem['project'] as String?)?.trim() ??
+          '',
+      cwd: (json['cwd'] as String?)?.trim() ??
+          (mem['cwd'] as String?)?.trim() ??
+          '',
+      state: (json['state'] as String?) ?? 'hibernated',
+      needsAttention: json['needs_attention'] == true,
+      attentionReason: (json['attention_reason'] as String?)?.trim() ?? '',
+      waitingSeconds: (json['waiting_seconds'] as num?)?.toInt() ?? 0,
+      model: (json['model'] as String?) ?? (mem['model'] as String?),
+      mode: (json['mode'] as String?) ?? (mem['mode'] as String?) ?? 'auto',
+      connected: json['connected'] == true,
+      createdAt: (json['created_at'] as String?) ?? '',
+      updatedAt: (json['updated_at'] as String?) ?? '',
+      lastUserPreview: (json['last_user_preview'] as String?)?.trim() ?? '',
+      lastAgentPreview: (json['last_agent_preview'] as String?)?.trim() ?? '',
+      messageCount: (json['message_count'] as num?)?.toInt() ?? 0,
+      userStage: (mem['user_stage'] as String?) ?? 'active',
+      priority: (mem['priority'] as String?) ?? 'normal',
+      autoApprove: (workerMap?['auto_approve'] as bool?) ??
+          (mem['auto_approve'] as bool?) ??
+          true,
+      recapOneLine: (mem['recap_one_line'] as String?)?.trim() ?? '',
+      recapParagraph: (mem['recap_paragraph'] as String?)?.trim() ?? '',
+      currentStatusNote:
+          (mem['current_status_note'] as String?)?.trim() ?? '',
+      suggestedNext: (mem['suggested_next'] as String?)?.trim() ?? '',
+      ideas: ideas,
+      worker: workerMap != null ? SwarmWorkerState.fromJson(workerMap) : null,
+    );
+  }
+}
+
+class SwarmWorkerState {
+  const SwarmWorkerState({
+    required this.sessionId,
+    this.engine = 'agy',
+    this.cwd = '',
+    this.connected = false,
+    this.status = 'hibernated',
+    this.statusDetail = '',
+    this.autoApprove = true,
+    this.model,
+    this.mode = 'auto',
+    this.availableModels = const <CatalogOption>[],
+    this.availableModes = const <CatalogOption>[],
+    this.usedTokens = 0,
+    this.contextSize = 0,
+    this.lastError,
+    this.pendingPermission,
+    this.streamingMessage,
+  });
+
+  final String sessionId;
+  final String engine;
+  final String cwd;
+  final bool connected;
+  final String status;
+  final String statusDetail;
+  final bool autoApprove;
+  final String? model;
+  final String mode;
+  final List<CatalogOption> availableModels;
+  final List<CatalogOption> availableModes;
+  final int usedTokens;
+  final int contextSize;
+  final String? lastError;
+  final PendingPermission? pendingPermission;
+  final ChatMessage? streamingMessage;
+
+  factory SwarmWorkerState.fromJson(Map<String, dynamic> json) {
+    final permRaw = json['pending_permission'];
+    final streamRaw = json['streaming_message'];
+    return SwarmWorkerState(
+      sessionId: (json['session_id'] as String?) ?? '',
+      engine: (json['engine'] as String?) ?? 'agy',
+      cwd: (json['cwd'] as String?) ?? '',
+      connected: json['connected'] == true,
+      status: (json['status'] as String?) ?? 'hibernated',
+      statusDetail: (json['status_detail'] as String?)?.trim() ?? '',
+      autoApprove: json['auto_approve'] != false,
+      model: json['model'] as String?,
+      mode: (json['mode'] as String?) ?? 'auto',
+      availableModels: _parseCatalog(json['available_models']),
+      availableModes: _parseCatalog(json['available_modes']),
+      usedTokens: (json['used_tokens'] as num?)?.toInt() ?? 0,
+      contextSize: (json['context_size'] as num?)?.toInt() ?? 0,
+      lastError: (json['last_error'] as String?)?.trim(),
+      pendingPermission: permRaw is Map
+          ? PendingPermission.fromJson(_asStringMap(permRaw))
+          : null,
+      streamingMessage: streamRaw is Map
+          ? ChatMessage.fromJson(_asStringMap(streamRaw))
+          : null,
+    );
+  }
+}
+
+class PendingPermission {
+  const PendingPermission({
+    required this.permId,
+    required this.toolTitle,
+    this.options = const <PermissionOption>[],
+  });
+
+  final String permId;
+  final String toolTitle;
+  final List<PermissionOption> options;
+
+  factory PendingPermission.fromJson(Map<String, dynamic> json) {
+    final rawOpts = json['options'];
+    final opts = <PermissionOption>[];
+    if (rawOpts is List) {
+      for (final o in rawOpts) {
+        if (o is Map) {
+          opts.add(PermissionOption.fromJson(_asStringMap(o)));
+        }
+      }
+    }
+    return PendingPermission(
+      permId: (json['perm_id'] as String?) ?? '',
+      toolTitle: (json['tool_title'] as String?)?.trim() ?? '工具执行权限',
+      options: opts,
+    );
+  }
+}
+
+class PermissionOption {
+  const PermissionOption({
+    required this.optionId,
+    required this.name,
+    this.kind = '',
+  });
+
+  final String optionId;
+  final String name;
+  final String kind;
+
+  String get displayLabel => name.isNotEmpty ? name : kind;
+
+  bool get isReject =>
+      kind.toLowerCase().contains('reject') ||
+      kind.toLowerCase().contains('deny') ||
+      name.contains('拒绝');
+
+  factory PermissionOption.fromJson(Map<String, dynamic> json) {
+    return PermissionOption(
+      optionId: (json['option_id'] as String?) ?? '',
+      name: (json['name'] as String?)?.trim() ?? '',
+      kind: (json['kind'] as String?)?.trim() ?? '',
+    );
+  }
+}
+
+class MessageImage {
+  const MessageImage({
+    this.url = '',
+    this.mimeType = 'image/png',
+    this.name = '',
+  });
+
+  final String url;
+  final String mimeType;
+  final String name;
+
+  factory MessageImage.fromJson(Map<String, dynamic> json) {
+    return MessageImage(
+      url: (json['url'] as String?)?.trim() ?? '',
+      mimeType: (json['mime_type'] as String?)?.trim() ?? 'image/png',
+      name: (json['name'] as String?)?.trim() ?? '',
+    );
+  }
+}
+
+class MessageFile {
+  const MessageFile({
+    this.id = '',
+    this.kind = 'file',
+    this.url = '',
+    this.name = '',
+    this.mimeType = '',
+    this.size = 0,
+  });
+
+  final String id;
+  final String kind;
+  final String url;
+  final String name;
+  final String mimeType;
+  final int size;
+
+  bool get isImage =>
+      kind == 'image' || mimeType.toLowerCase().startsWith('image/');
+
+  factory MessageFile.fromJson(Map<String, dynamic> json) {
+    return MessageFile(
+      id: (json['id'] as String?) ?? '',
+      kind: (json['kind'] as String?) ?? 'file',
+      url: (json['url'] as String?)?.trim() ?? '',
+      name: (json['name'] as String?)?.trim() ?? '',
+      mimeType: (json['mime_type'] as String?)?.trim() ?? '',
+      size: (json['size'] as num?)?.toInt() ?? 0,
+    );
+  }
+}
+
+class ToolCallInfo {
+  const ToolCallInfo({
+    required this.title,
+    this.status = '',
+  });
+
+  final String title;
+  final String status;
+
+  factory ToolCallInfo.fromJson(Map<String, dynamic> json) {
+    final title = (json['title'] as String?)?.trim() ??
+        (json['name'] as String?)?.trim() ??
+        (json['tool'] as String?)?.trim() ??
+        '工具调用';
+    final status = (json['status'] as String?)?.trim() ?? '';
+    return ToolCallInfo(title: title, status: status);
+  }
+}
+
+class ChatMessage {
+  const ChatMessage({
+    required this.id,
+    required this.role,
+    this.text = '',
+    this.progressLogs = const <String>[],
+    this.images = const <MessageImage>[],
+    this.files = const <MessageFile>[],
+    this.thinking = '',
+    this.tools = const <ToolCallInfo>[],
+    this.createdAt = '',
+    this.streaming = false,
+  });
+
+  final String id;
+  final String role;
+  final String text;
+  final List<String> progressLogs;
+  final List<MessageImage> images;
+  final List<MessageFile> files;
+  final String thinking;
+  final List<ToolCallInfo> tools;
+  final String createdAt;
+  final bool streaming;
+
+  bool get isUser => role == 'user';
+  bool get isError => role == 'error';
+
+  factory ChatMessage.fromJson(Map<String, dynamic> json) {
+    final rawLogs = json['progress_logs'];
+    final logs = <String>[];
+    if (rawLogs is List) {
+      for (final l in rawLogs) {
+        final s = l?.toString().trim() ?? '';
+        if (s.isNotEmpty) logs.add(s);
+      }
+    }
+
+    final rawImages = json['images'];
+    final images = <MessageImage>[];
+    if (rawImages is List) {
+      for (final img in rawImages) {
+        if (img is Map) {
+          images.add(MessageImage.fromJson(_asStringMap(img)));
+        }
+      }
+    }
+
+    final rawFiles = json['files'];
+    final files = <MessageFile>[];
+    if (rawFiles is List) {
+      for (final f in rawFiles) {
+        if (f is Map) {
+          files.add(MessageFile.fromJson(_asStringMap(f)));
+        }
+      }
+    }
+
+    final rawTools = json['tools'];
+    final tools = <ToolCallInfo>[];
+    if (rawTools is List) {
+      for (final t in rawTools) {
+        if (t is Map) {
+          tools.add(ToolCallInfo.fromJson(_asStringMap(t)));
+        }
+      }
+    }
+
+    final textValue = (json['text'] as String?) ??
+        (json['content'] as String?) ??
+        '';
+
+    return ChatMessage(
+      id: (json['id'] as String?) ?? '',
+      role: (json['role'] as String?) ?? 'assistant',
+      text: textValue,
+      progressLogs: logs,
+      images: images,
+      files: files,
+      thinking: (json['thinking'] as String?)?.trim() ?? '',
+      tools: tools,
+      createdAt: (json['created_at'] as String?) ?? '',
+      streaming: json['streaming'] == true,
+    );
+  }
+}
+
+class SessionMessagesPageData {
+  const SessionMessagesPageData({
+    required this.messages,
+    required this.totalMessages,
+    required this.hasMore,
+  });
+
+  final List<ChatMessage> messages;
+  final int totalMessages;
+  final bool hasMore;
+
+  factory SessionMessagesPageData.fromJson(Map<String, dynamic> json) {
+    final raw = json['messages'];
+    final list = <ChatMessage>[];
+    if (raw is List) {
+      for (final m in raw) {
+        if (m is Map) {
+          list.add(ChatMessage.fromJson(_asStringMap(m)));
+        }
+      }
+    }
+    return SessionMessagesPageData(
+      messages: list,
+      totalMessages: (json['total_messages'] as num?)?.toInt() ?? list.length,
+      hasMore: json['has_more'] == true,
+    );
+  }
+}
+
+class AssistantState {
+  const AssistantState({
+    this.messages = const <ChatMessage>[],
+    this.running = false,
+    this.statusDetail = '',
+    this.lastError,
+    this.streamingMessage,
+    this.connected = false,
+    this.effectiveEngine = 'agy',
+    this.usedTokens = 0,
+    this.contextSize = 0,
+  });
+
+  final List<ChatMessage> messages;
+  final bool running;
+  final String statusDetail;
+  final String? lastError;
+  final ChatMessage? streamingMessage;
+  final bool connected;
+  final String effectiveEngine;
+  final int usedTokens;
+  final int contextSize;
+
+  factory AssistantState.fromJson(Map<String, dynamic> json) {
+    final rawMsgs = json['messages'];
+    final msgs = <ChatMessage>[];
+    if (rawMsgs is List) {
+      for (final m in rawMsgs) {
+        if (m is Map) {
+          final map = _asStringMap(m);
+          final parsed = ChatMessage.fromJson(map);
+          final rawAtts = map['attachments'];
+          if (rawAtts is List && parsed.files.isEmpty) {
+            final attFiles = <MessageFile>[];
+            for (final a in rawAtts) {
+              if (a is Map) {
+                attFiles.add(MessageFile.fromJson(_asStringMap(a)));
+              }
+            }
+            msgs.add(
+              ChatMessage(
+                id: parsed.id,
+                role: parsed.role,
+                text: parsed.text,
+                progressLogs: parsed.progressLogs,
+                images: parsed.images,
+                files: attFiles,
+                thinking: parsed.thinking,
+                tools: parsed.tools,
+                createdAt: parsed.createdAt,
+                streaming: parsed.streaming,
+              ),
+            );
+          } else {
+            msgs.add(parsed);
+          }
+        }
+      }
+    }
+
+    final streamRaw = json['streaming_message'];
+    return AssistantState(
+      messages: msgs,
+      running: json['running'] == true,
+      statusDetail: (json['status_detail'] as String?)?.trim() ?? '',
+      lastError: (json['last_error'] as String?)?.trim(),
+      streamingMessage: streamRaw is Map
+          ? ChatMessage.fromJson(_asStringMap(streamRaw))
+          : null,
+      connected: json['connected'] == true,
+      effectiveEngine: (json['effective_engine'] as String?) ?? 'agy',
+      usedTokens: (json['used_tokens'] as num?)?.toInt() ?? 0,
+      contextSize: (json['context_size'] as num?)?.toInt() ?? 0,
+    );
+  }
+}
+
+class BrandInfo {
+  const BrandInfo({
+    this.name = 'Swarmunity',
+    this.assistantName = 'Swarmunity 助理',
+    this.shortTab = '助理',
+    this.avatarUrl = '',
+  });
+
+  final String name;
+  final String assistantName;
+  final String shortTab;
+  final String avatarUrl;
+
+  factory BrandInfo.fromJson(Map<String, dynamic> json) {
+    final n = (json['name'] as String?)?.trim() ?? '';
+    final a = (json['assistant_name'] as String?)?.trim() ?? '';
+    final tab = (json['short_tab'] as String?)?.trim() ?? '';
+    final av = (json['avatar_url'] as String?)?.trim() ?? '';
+    return BrandInfo(
+      name: n.isNotEmpty ? n : 'Swarmunity',
+      assistantName: a.isNotEmpty ? a : 'Swarmunity 助理',
+      shortTab: tab.isNotEmpty ? tab : '助理',
+      avatarUrl: av,
+    );
+  }
+}
+
+class RadarItem {
+  const RadarItem({
+    required this.id,
+    required this.title,
+    this.source = '',
+    this.sender = '',
+    this.summary = '',
+    this.status = 'pending',
+    this.priority = 'normal',
+    this.createdAt = '',
+  });
+
+  final String id;
+  final String title;
+  final String source;
+  final String sender;
+  final String summary;
+  final String status; // pending | scheduled | dismissed
+  final String priority;
+  final String createdAt;
+
+  factory RadarItem.fromJson(Map<String, dynamic> json) {
+    return RadarItem(
+      id: (json['id'] as String?) ?? '',
+      title: ((json['title'] as String?)?.trim().isNotEmpty == true)
+          ? (json['title'] as String).trim()
+          : ((json['summary'] as String?)?.trim() ?? '未命名提醒'),
+      source: (json['source'] as String?)?.trim() ??
+          (json['app'] as String?)?.trim() ??
+          '',
+      sender: (json['sender'] as String?)?.trim() ??
+          (json['chat'] as String?)?.trim() ??
+          '',
+      summary: (json['summary'] as String?)?.trim() ??
+          (json['detail'] as String?)?.trim() ??
+          '',
+      status: (json['status'] as String?) ?? 'pending',
+      priority: (json['priority'] as String?) ?? 'normal',
+      createdAt: (json['created_at'] as String?) ?? '',
+    );
+  }
+}
+
+class RadarOverview {
+  const RadarOverview({
+    this.scanning = false,
+    this.statusText = '',
+    this.lastScanLocal = '',
+    this.lastSummary = '',
+    this.lastError = '',
+    this.targets = const <String>['微信', 'QQ'],
+    this.pendingCount = 0,
+    this.scheduledCount = 0,
+    this.dismissedCount = 0,
+    this.items = const <RadarItem>[],
+  });
+
+  final bool scanning;
+  final String statusText;
+  final String lastScanLocal;
+  final String lastSummary;
+  final String lastError;
+  final List<String> targets;
+  final int pendingCount;
+  final int scheduledCount;
+  final int dismissedCount;
+  final List<RadarItem> items;
+
+  factory RadarOverview.fromJson(Map<String, dynamic> json) {
+    final cfg = json['config'] is Map
+        ? _asStringMap(json['config'] as Map)
+        : const <String, dynamic>{};
+    final counts = json['counts'] is Map
+        ? _asStringMap(json['counts'] as Map)
+        : const <String, dynamic>{};
+    final rawTargets = cfg['targets'];
+    final targets = <String>[];
+    if (rawTargets is List) {
+      for (final t in rawTargets) {
+        final s = t?.toString().trim() ?? '';
+        if (s.isNotEmpty) targets.add(s);
+      }
+    }
+    final rawItems = json['items'];
+    final items = <RadarItem>[];
+    if (rawItems is List) {
+      for (final e in rawItems) {
+        if (e is Map) items.add(RadarItem.fromJson(_asStringMap(e)));
+      }
+    }
+    return RadarOverview(
+      scanning: json['scanning'] == true,
+      statusText: (json['status_text'] as String?)?.trim() ?? '',
+      lastScanLocal: (json['last_scan_local'] as String?)?.trim() ?? '',
+      lastSummary: (json['last_summary'] as String?)?.trim() ?? '',
+      lastError: (json['last_error'] as String?)?.trim() ?? '',
+      targets: targets.isNotEmpty ? targets : const <String>['微信', 'QQ'],
+      pendingCount: (counts['pending'] as num?)?.toInt() ?? 0,
+      scheduledCount: (counts['scheduled'] as num?)?.toInt() ?? 0,
+      dismissedCount: (counts['dismissed'] as num?)?.toInt() ?? 0,
+      items: items,
+    );
+  }
+}
+
+class SessionPrediction {
+  const SessionPrediction({
+    this.status = '',
+    this.decision = 'skip',
+    this.suggestions = const <String>[],
+    this.parkReason = '',
+  });
+
+  final String status;
+  final String decision; // reply | park | skip
+  final List<String> suggestions;
+  final String parkReason;
+
+  bool get isReplyReady =>
+      status == 'ready' && decision == 'reply' && suggestions.isNotEmpty;
+  bool get isParkReady => status == 'ready' && decision == 'park';
+
+  factory SessionPrediction.fromJson(Map<String, dynamic> json) {
+    final rawSug = json['suggestions'];
+    final list = <String>[];
+    if (rawSug is List) {
+      for (final s in rawSug) {
+        if (s is String && s.trim().isNotEmpty) {
+          list.add(s.trim());
+        } else if (s is Map) {
+          final txt = (s['text'] as String?)?.trim() ??
+              (s['reply'] as String?)?.trim() ??
+              '';
+          if (txt.isNotEmpty) list.add(txt);
+        }
+      }
+    }
+    final decision = (json['decision'] as String?)?.trim() ??
+        (list.isNotEmpty ? 'reply' : 'skip');
+    return SessionPrediction(
+      status: (json['status'] as String?)?.trim() ?? '',
+      decision: decision,
+      suggestions: list,
+      parkReason: (json['park_reason'] as String?)?.trim() ?? '',
+    );
+  }
+}
+
+class DiscoveredSessionItem {
+  const DiscoveredSessionItem({
+    required this.sessionId,
+    required this.engine,
+    required this.title,
+    this.project = '',
+    this.cwd = '',
+    this.updatedAt = '',
+    this.messageCount = 0,
+    this.preview = '',
+    this.alreadyManaged = false,
+    this.externalActive = false,
+  });
+
+  final String sessionId;
+  final String engine;
+  final String title;
+  final String project;
+  final String cwd;
+  final String updatedAt;
+  final int messageCount;
+  final String preview;
+  final bool alreadyManaged;
+  final bool externalActive;
+
+  String get engineLabel => switch (engine.toLowerCase()) {
+        'codex' => 'Codex',
+        'opencode' => 'OpenCode',
+        'kiro' => 'Kiro',
+        _ => 'agy',
+      };
+
+  factory DiscoveredSessionItem.fromJson(Map<String, dynamic> json) {
+    return DiscoveredSessionItem(
+      sessionId: (json['session_id'] as String?) ?? '',
+      engine: (json['engine'] as String?) ?? 'agy',
+      title: ((json['title'] as String?)?.trim().isNotEmpty == true)
+          ? (json['title'] as String).trim()
+          : '未命名历史会话',
+      project: (json['project'] as String?)?.trim() ?? '',
+      cwd: (json['cwd'] as String?)?.trim() ?? '',
+      updatedAt: (json['updated_at'] as String?) ?? '',
+      messageCount: (json['message_count'] as num?)?.toInt() ?? 0,
+      preview: (json['preview'] as String?)?.trim() ?? '',
+      alreadyManaged: json['already_managed'] == true,
+      externalActive: json['external_active'] == true,
+    );
+  }
+}
+
+class UsageOverview {
+  const UsageOverview({
+    this.fetchedLocal = '',
+    this.gemini5hPct,
+    this.geminiWeeklyPct,
+    this.claude5hPct,
+    this.claudeWeeklyPct,
+    this.codexBalance,
+    this.codexTodayCost,
+    this.lowAlert = false,
+    this.lowReason = '',
+    this.agyError,
+    this.codexError,
+  });
+
+  final String fetchedLocal;
+  final int? gemini5hPct;
+  final int? geminiWeeklyPct;
+  final int? claude5hPct;
+  final int? claudeWeeklyPct;
+  final double? codexBalance;
+  final double? codexTodayCost;
+  final bool lowAlert;
+  final String lowReason;
+  final String? agyError;
+  final String? codexError;
+
+  bool get hasAnyMetric =>
+      gemini5hPct != null ||
+      geminiWeeklyPct != null ||
+      claude5hPct != null ||
+      claudeWeeklyPct != null ||
+      codexBalance != null ||
+      codexTodayCost != null;
+
+  factory UsageOverview.fromJson(Map<String, dynamic> json) {
+    final summary = json['summary'] is Map
+        ? _asStringMap(json['summary'] as Map)
+        : const <String, dynamic>{};
+    final agy = json['agy'] is Map
+        ? _asStringMap(json['agy'] as Map)
+        : const <String, dynamic>{};
+    final codex = json['codex'] is Map
+        ? _asStringMap(json['codex'] as Map)
+        : const <String, dynamic>{};
+
+    return UsageOverview(
+      fetchedLocal: (json['fetched_local'] as String?) ?? '',
+      gemini5hPct: (summary['gemini_5h_pct'] as num?)?.toInt(),
+      geminiWeeklyPct: (summary['gemini_weekly_pct'] as num?)?.toInt(),
+      claude5hPct: (summary['claude_5h_pct'] as num?)?.toInt(),
+      claudeWeeklyPct: (summary['claude_weekly_pct'] as num?)?.toInt(),
+      codexBalance: (summary['codex_balance'] as num?)?.toDouble(),
+      codexTodayCost: (summary['codex_today_cost'] as num?)?.toDouble(),
+      lowAlert: summary['low_alert'] == true,
+      lowReason: (summary['low_reason'] as String?)?.trim() ?? '',
+      agyError: agy['ok'] == false ? (agy['error'] as String?)?.trim() : null,
+      codexError:
+          codex['ok'] == false ? (codex['error'] as String?)?.trim() : null,
+    );
+  }
+}
+
+class A2AMessageItem {
+  const A2AMessageItem({
+    required this.id,
+    required this.direction,
+    required this.summary,
+    required this.body,
+    this.kind = 'request',
+    this.time = '',
+    this.read = true,
+  });
+
+  final String id;
+  final String direction; // in | out
+  final String summary;
+  final String body;
+  final String kind;
+  final String time;
+  final bool read;
+
+  bool get isOutbound => direction == 'out';
+
+  factory A2AMessageItem.fromJson(Map<String, dynamic> json) {
+    final env = json['envelope'] is Map
+        ? _asStringMap(json['envelope'] as Map)
+        : const <String, dynamic>{};
+    final displaySummary = (json['display_summary'] as String?)?.trim() ?? '';
+    final summary = displaySummary.isNotEmpty
+        ? displaySummary
+        : ((json['summary'] as String?)?.trim() ??
+            (env['summary'] as String?)?.trim() ??
+            '');
+    final body = (json['body'] as String?)?.trim() ??
+        (json['for_user'] as String?)?.trim() ??
+        (env['body'] as String?)?.trim() ??
+        '';
+    return A2AMessageItem(
+      id: (json['id'] as String?) ?? (env['msg_id'] as String?) ?? '',
+      direction: (json['direction'] as String?) ?? 'in',
+      summary: summary,
+      body: body,
+      kind: (env['kind'] as String?) ?? (json['kind'] as String?) ?? 'request',
+      time: (json['received_at'] as String?) ?? (env['ts'] as String?) ?? '',
+      read: json['read'] != false,
+    );
+  }
+}
+
+class A2AThreadItem {
+  const A2AThreadItem({
+    required this.threadId,
+    required this.peerAddress,
+    this.peerAlias = '',
+    this.peerAssistantName = '',
+    this.unreadCount = 0,
+    this.messageCount = 0,
+    this.lastAt = '',
+    this.lastPreview = '',
+    this.messages = const <A2AMessageItem>[],
+  });
+
+  final String threadId;
+  final String peerAddress;
+  final String peerAlias;
+  final String peerAssistantName;
+  final int unreadCount;
+  final int messageCount;
+  final String lastAt;
+  final String lastPreview;
+  final List<A2AMessageItem> messages;
+
+  String get displayPeerName {
+    if (peerAlias.isNotEmpty) return peerAlias;
+    if (peerAssistantName.isNotEmpty) return peerAssistantName;
+    return peerAddress.isNotEmpty ? peerAddress : '未知节点';
+  }
+
+  factory A2AThreadItem.fromJson(Map<String, dynamic> json) {
+    final rawMsgs = json['messages'];
+    final msgs = <A2AMessageItem>[];
+    if (rawMsgs is List) {
+      for (final m in rawMsgs) {
+        if (m is Map) {
+          msgs.add(A2AMessageItem.fromJson(_asStringMap(m)));
+        }
+      }
+    }
+    return A2AThreadItem(
+      threadId: (json['thread_id'] as String?) ?? '',
+      peerAddress: (json['peer_address'] as String?) ?? '',
+      peerAlias: (json['peer_alias'] as String?)?.trim() ?? '',
+      peerAssistantName: (json['peer_assistant_name'] as String?)?.trim() ?? '',
+      unreadCount: (json['unread_count'] as num?)?.toInt() ?? 0,
+      messageCount: (json['message_count'] as num?)?.toInt() ?? msgs.length,
+      lastAt: (json['last_at'] as String?) ?? '',
+      lastPreview: (json['last_preview'] as String?)?.trim() ?? '',
+      messages: msgs,
+    );
+  }
+}
+
+class A2AStateOverview {
+  const A2AStateOverview({
+    this.configured = false,
+    this.selfNode = '',
+    this.unreadCount = 0,
+    this.lastSyncAt = '',
+    this.lastSyncError = '',
+    this.threads = const <A2AThreadItem>[],
+  });
+
+  final bool configured;
+  final String selfNode;
+  final int unreadCount;
+  final String lastSyncAt;
+  final String lastSyncError;
+  final List<A2AThreadItem> threads;
+
+  factory A2AStateOverview.fromJson(Map<String, dynamic> json) {
+    final rawThreads = json['threads'];
+    final threads = <A2AThreadItem>[];
+    if (rawThreads is List) {
+      for (final t in rawThreads) {
+        if (t is Map) {
+          threads.add(A2AThreadItem.fromJson(_asStringMap(t)));
+        }
+      }
+    }
+    return A2AStateOverview(
+      configured: json['configured'] == true,
+      selfNode: (json['self_node'] as String?)?.trim() ?? '',
+      unreadCount: (json['unread_count'] as num?)?.toInt() ?? 0,
+      lastSyncAt: (json['last_sync_at'] as String?) ?? '',
+      lastSyncError: (json['last_sync_error'] as String?)?.trim() ?? '',
+      threads: threads,
+    );
+  }
+}
+
+List<CatalogOption> _parseCatalog(dynamic raw) {
+  final list = <CatalogOption>[];
+  if (raw is List) {
+    for (final e in raw) {
+      if (e is Map) {
+        final opt = CatalogOption.fromJson(_asStringMap(e));
+        if (opt.id.isNotEmpty) list.add(opt);
+      } else if (e is String && e.trim().isNotEmpty) {
+        list.add(CatalogOption(id: e.trim(), label: e.trim()));
+      }
+    }
+  }
+  return list;
+}
+
+Map<String, dynamic> _asStringMap(Map raw) {
+  return raw.map((k, v) => MapEntry(k.toString(), v));
+}

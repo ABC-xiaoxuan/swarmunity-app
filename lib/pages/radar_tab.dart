@@ -1,0 +1,430 @@
+import 'package:material_ui/material_ui.dart';
+
+import '../core/mobile_theme.dart';
+import '../core/swarm_api_client.dart';
+import '../models/swarm_models.dart';
+import '../widgets/brand_avatar.dart';
+
+/// 1:1 复刻 `MobileApp.jsx` 的「📡 聊天提示板」Tab（RadarBoard）。
+class RadarTab extends StatefulWidget {
+  const RadarTab({
+    super.key,
+    required this.api,
+    required this.brand,
+    required this.radar,
+    required this.onRefresh,
+  });
+
+  final SwarmApiClient api;
+  final BrandInfo brand;
+  final RadarOverview? radar;
+  final Future<void> Function() onRefresh;
+
+  @override
+  State<RadarTab> createState() => _RadarTabState();
+}
+
+class _RadarTabState extends State<RadarTab> {
+  String _filter = 'pending'; // pending | scheduled | dismissed
+  bool _busy = false;
+
+  Future<void> _triggerScan() async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    try {
+      await widget.api.triggerRadarScan();
+      await widget.onRefresh();
+      _showSnack('已触发电脑端巡检扫描');
+    } catch (e) {
+      _showSnack('扫描启动失败：$e', isError: true);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _cancelScan() async {
+    try {
+      await widget.api.cancelRadarScan();
+      await widget.onRefresh();
+      _showSnack('已停止扫描');
+    } catch (e) {
+      _showSnack('停止失败：$e', isError: true);
+    }
+  }
+
+  Future<void> _dismiss(RadarItem item) async {
+    try {
+      await widget.api.dismissRadarItem(item.id);
+      await widget.onRefresh();
+    } catch (e) {
+      _showSnack('操作失败：$e', isError: true);
+    }
+  }
+
+  Future<void> _delete(RadarItem item) async {
+    try {
+      await widget.api.deleteRadarItem(item.id);
+      await widget.onRefresh();
+    } catch (e) {
+      _showSnack('删除失败：$e', isError: true);
+    }
+  }
+
+  void _showSnack(String msg, {bool isError = false}) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(msg),
+          backgroundColor: isError ? MobileTheme.coral : null,
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    MobileTheme.watch(context);
+    final r = widget.radar;
+    final scanning = r?.scanning == true;
+    final visible = (r?.items ?? const <RadarItem>[])
+        .where((it) => it.status == _filter)
+        .toList();
+
+    return Scaffold(
+      backgroundColor: MobileTheme.bg,
+      body: SafeArea(
+        bottom: false,
+        child: Column(
+          children: [
+            // 1:1 复刻 m-topbar
+            Container(
+              height: 54,
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              decoration: BoxDecoration(
+                color: MobileTheme.bgElev,
+                border: Border(bottom: BorderSide(color: MobileTheme.border)),
+              ),
+              child: Row(
+                children: [
+                  BrandAvatar(brand: widget.brand, api: widget.api, size: 32),
+                  const SizedBox(width: 9),
+                  Expanded(
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          '📡 聊天提示板',
+                          style: TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w700,
+                            color: MobileTheme.text,
+                          ),
+                        ),
+                        Text(
+                          scanning
+                              ? (r?.statusText.isNotEmpty == true
+                                  ? r!.statusText
+                                  : '正在扫描聊天窗口…')
+                              : '目标：${(r?.targets ?? const ['微信', 'QQ']).join(' · ')}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            color: MobileTheme.textMuted,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  if (scanning)
+                    FilledButton(
+                      onPressed: _cancelScan,
+                      style: FilledButton.styleFrom(
+                        backgroundColor: MobileTheme.coral,
+                        foregroundColor: Colors.white,
+                        visualDensity: VisualDensity.compact,
+                        padding: const EdgeInsets.symmetric(horizontal: 10),
+                      ),
+                      child: const Text('⏹ 停止', style: TextStyle(fontSize: 12)),
+                    )
+                  else
+                    FilledButton(
+                      onPressed: _busy ? null : _triggerScan,
+                      style: FilledButton.styleFrom(
+                        backgroundColor: MobileTheme.amber,
+                        foregroundColor: MobileTheme.onAccent,
+                        visualDensity: VisualDensity.compact,
+                        padding: const EdgeInsets.symmetric(horizontal: 10),
+                      ),
+                      child: Text(
+                        _busy ? '启动中…' : '📡 扫一下',
+                        style: const TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            // Filter pills
+            Container(
+              height: 44,
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+              child: Row(
+                children: [
+                  _RadarFilterPill(
+                    label: '待安排 (${r?.pendingCount ?? 0})',
+                    selected: _filter == 'pending',
+                    warn: (r?.pendingCount ?? 0) > 0,
+                    onTap: () => setState(() => _filter = 'pending'),
+                  ),
+                  _RadarFilterPill(
+                    label: '已安排 (${r?.scheduledCount ?? 0})',
+                    selected: _filter == 'scheduled',
+                    onTap: () => setState(() => _filter = 'scheduled'),
+                  ),
+                  _RadarFilterPill(
+                    label: '已忽略 (${r?.dismissedCount ?? 0})',
+                    selected: _filter == 'dismissed',
+                    onTap: () => setState(() => _filter = 'dismissed'),
+                  ),
+                ],
+              ),
+            ),
+            if (r?.lastScanLocal.isNotEmpty == true ||
+                r?.lastSummary.isNotEmpty == true)
+              Container(
+                margin: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                decoration: BoxDecoration(
+                  color: MobileTheme.bgCard,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: MobileTheme.border),
+                ),
+                child: Row(
+                  children: [
+                    Icon(
+                      Icons.schedule_rounded,
+                      size: 14,
+                      color: MobileTheme.textMuted,
+                    ),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        r!.lastSummary.isNotEmpty
+                            ? '${r.lastScanLocal} · ${r.lastSummary}'
+                            : '上次扫描：${r.lastScanLocal}',
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: MobileTheme.textSoft,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            Expanded(
+              child: RefreshIndicator(
+                color: MobileTheme.amber,
+                onRefresh: widget.onRefresh,
+                child: visible.isEmpty
+                    ? ListView(
+                        children: [
+                          const SizedBox(height: 110),
+                          Icon(
+                            Icons.radar_rounded,
+                            size: 44,
+                            color: MobileTheme.textMuted,
+                          ),
+                          const SizedBox(height: 12),
+                          Center(
+                            child: Text(
+                              _filter == 'pending'
+                                  ? '当前没有待安排的聊天提醒事项'
+                                  : '该分类下暂无记录',
+                              style: TextStyle(
+                                fontSize: 13.5,
+                                color: MobileTheme.textMuted,
+                              ),
+                            ),
+                          ),
+                        ],
+                      )
+                    : ListView.builder(
+                        padding: const EdgeInsets.fromLTRB(12, 4, 12, 20),
+                        itemCount: visible.length,
+                        itemBuilder: (_, idx) {
+                          final item = visible[idx];
+                          return Container(
+                            margin: const EdgeInsets.only(bottom: 10),
+                            padding: const EdgeInsets.all(12),
+                            decoration: BoxDecoration(
+                              color: MobileTheme.bgCard,
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(
+                                color: item.status == 'pending'
+                                    ? MobileTheme.amberBorder
+                                    : MobileTheme.border,
+                              ),
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Row(
+                                  children: [
+                                    if (item.source.isNotEmpty)
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 7,
+                                          vertical: 2,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: MobileTheme.amberBg,
+                                          borderRadius:
+                                              BorderRadius.circular(999),
+                                        ),
+                                        child: Text(
+                                          item.source,
+                                          style: TextStyle(
+                                            fontSize: 11,
+                                            fontWeight: FontWeight.w600,
+                                            color: MobileTheme.amber,
+                                          ),
+                                        ),
+                                      ),
+                                    if (item.sender.isNotEmpty) ...[
+                                      const SizedBox(width: 6),
+                                      Expanded(
+                                        child: Text(
+                                          item.sender,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            fontSize: 12,
+                                            color: MobileTheme.textSoft,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                    Text(
+                                      MobileTheme.formatRelativeTime(
+                                        item.createdAt,
+                                      ),
+                                      style: TextStyle(
+                                        fontSize: 11,
+                                        color: MobileTheme.textMuted,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                const SizedBox(height: 6),
+                                Text(
+                                  item.title,
+                                  style: TextStyle(
+                                    fontSize: 14.5,
+                                    fontWeight: FontWeight.w600,
+                                    color: MobileTheme.text,
+                                  ),
+                                ),
+                                if (item.summary.isNotEmpty &&
+                                    item.summary != item.title) ...[
+                                  const SizedBox(height: 4),
+                                  Text(
+                                    item.summary,
+                                    style: TextStyle(
+                                      fontSize: 12.5,
+                                      color: MobileTheme.textSoft,
+                                      height: 1.45,
+                                    ),
+                                  ),
+                                ],
+                                const SizedBox(height: 8),
+                                Row(
+                                  mainAxisAlignment: MainAxisAlignment.end,
+                                  children: [
+                                    if (item.status == 'pending')
+                                      TextButton(
+                                        onPressed: () => _dismiss(item),
+                                        style: TextButton.styleFrom(
+                                          visualDensity: VisualDensity.compact,
+                                        ),
+                                        child: const Text('忽略'),
+                                      ),
+                                    TextButton(
+                                      onPressed: () => _delete(item),
+                                      style: TextButton.styleFrom(
+                                        foregroundColor: MobileTheme.coral,
+                                        visualDensity: VisualDensity.compact,
+                                      ),
+                                      child: const Text('删除'),
+                                    ),
+                                  ],
+                                ),
+                              ],
+                            ),
+                          );
+                        },
+                      ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _RadarFilterPill extends StatelessWidget {
+  const _RadarFilterPill({
+    required this.label,
+    required this.selected,
+    required this.onTap,
+    this.warn = false,
+  });
+
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+  final bool warn;
+
+  @override
+  Widget build(BuildContext context) {
+    MobileTheme.watch(context);
+    return Padding(
+      padding: const EdgeInsets.only(right: 8),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(999),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
+          decoration: BoxDecoration(
+            color: selected ? MobileTheme.amberBg : MobileTheme.bgCard,
+            borderRadius: BorderRadius.circular(999),
+            border: Border.all(
+              color: selected
+                  ? MobileTheme.amber
+                  : warn
+                      ? MobileTheme.amberBorder
+                      : MobileTheme.border,
+            ),
+          ),
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+              color: selected ? MobileTheme.amber : MobileTheme.textSoft,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}

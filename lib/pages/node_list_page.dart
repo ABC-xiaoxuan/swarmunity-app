@@ -1,0 +1,1162 @@
+import 'dart:async';
+
+import 'package:material_ui/material_ui.dart';
+
+import '../core/cookie_parser.dart';
+import '../core/mobile_theme.dart';
+import '../core/node_storage.dart';
+import '../core/notification_service.dart';
+import '../core/relay_auth_service.dart';
+import '../core/url_utils.dart';
+import '../models/node_config.dart';
+import 'native_shell_page.dart';
+
+class NodeListPage extends StatefulWidget {
+  const NodeListPage({
+    super.key,
+    required this.storage,
+    required this.authService,
+  });
+
+  final NodeStorage storage;
+  final RelayAuthService authService;
+
+  @override
+  State<NodeListPage> createState() => _NodeListPageState();
+}
+
+class _NodeListPageState extends State<NodeListPage> {
+  List<NodeConfig> _nodes = <NodeConfig>[];
+  String? _lastNodeId;
+  bool _autoEnterLastNode = false;
+  bool _bgNotificationsEnabled = true;
+  bool _loading = true;
+  bool _connecting = false;
+  String? _connectingLabel;
+  bool _cancelAutoEnter = false;
+  StreamSubscription<String>? _notifTapSub;
+  bool _inWorkbench = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _notifTapSub = NotificationService.tappedWorkIds.listen((workId) {
+      if (_inWorkbench || !mounted) return;
+      _enterLastNodeForNotification(workId);
+    });
+    _initData();
+  }
+
+  @override
+  void dispose() {
+    _notifTapSub?.cancel();
+    super.dispose();
+  }
+
+  void _enterLastNodeForNotification(String workId) {
+    if (_nodes.isEmpty) return;
+    final target = _nodes.cast<NodeConfig?>().firstWhere(
+          (n) => n?.id == _lastNodeId,
+          orElse: () => _nodes.first,
+        );
+    if (target != null) {
+      _connectToNode(target, initialWorkId: workId);
+    }
+  }
+
+  Future<void> _initData() async {
+    final nodes = await widget.storage.loadNodes();
+    final lastId = await widget.storage.getLastNodeId();
+    final autoEnter = await widget.storage.getAutoEnterLastNode();
+    final bgNotify = await widget.storage.getBackgroundNotificationsEnabled();
+
+    if (!mounted) return;
+    setState(() {
+      _nodes = nodes;
+      _lastNodeId = lastId;
+      _autoEnterLastNode = autoEnter;
+      _bgNotificationsEnabled = bgNotify;
+      _loading = false;
+    });
+
+    final pendingNotifWorkId =
+        await NotificationService.consumePendingNotificationWorkId();
+    if (!mounted) return;
+
+    if (pendingNotifWorkId != null && _nodes.isNotEmpty) {
+      final target = _nodes.cast<NodeConfig?>().firstWhere(
+            (n) => n?.id == _lastNodeId,
+            orElse: () => _nodes.first,
+          );
+      if (target != null) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && !_cancelAutoEnter) {
+            _connectToNode(
+              target,
+              isAutoEnter: true,
+              initialWorkId: pendingNotifWorkId,
+            );
+          }
+        });
+        return;
+      }
+    }
+
+    if (autoEnter && lastId != null && !_cancelAutoEnter) {
+      final target = _nodes.cast<NodeConfig?>().firstWhere(
+            (n) => n?.id == lastId,
+            orElse: () => null,
+          );
+      if (target != null) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && !_cancelAutoEnter) {
+            _connectToNode(target, isAutoEnter: true);
+          }
+        });
+      }
+    }
+  }
+
+  Future<void> _toggleAutoEnter(bool value) async {
+    setState(() {
+      _autoEnterLastNode = value;
+    });
+    await widget.storage.setAutoEnterLastNode(value);
+  }
+
+  Future<void> _toggleBgNotifications(bool value) async {
+    if (value) {
+      final granted = await NotificationService.ensurePermission();
+      if (!granted) {
+        _showSnack('未获得系统通知权限，请在系统设置中开启通知权限', isError: true);
+        if (!mounted) return;
+        setState(() {
+          _bgNotificationsEnabled = false;
+        });
+        await widget.storage.setBackgroundNotificationsEnabled(false);
+        return;
+      }
+    } else {
+      await NotificationService.stopBackgroundMonitor();
+    }
+
+    if (!mounted) return;
+    setState(() {
+      _bgNotificationsEnabled = value;
+    });
+    await widget.storage.setBackgroundNotificationsEnabled(value);
+    _showSnack(
+      value ? '已开启后台系统通知，进入节点后锁屏也可收提醒' : '已关闭后台保活通知（前台仍可弹出系统通知）',
+    );
+  }
+
+  Future<void> _openThemePicker() async {
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: MobileTheme.bgElev,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) {
+        MobileTheme.watch(ctx);
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(18, 14, 18, 20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  '选择外观主题',
+                  style: TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w700,
+                    color: MobileTheme.text,
+                  ),
+                ),
+                const SizedBox(height: 10),
+                for (final m in AppThemeMode.values)
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: Icon(
+                      MobileTheme.mode == m
+                          ? Icons.radio_button_checked_rounded
+                          : Icons.radio_button_off_rounded,
+                      color: MobileTheme.mode == m
+                          ? MobileTheme.accent
+                          : MobileTheme.textMuted,
+                    ),
+                    title: Text(
+                      m.label,
+                      style: TextStyle(
+                        fontWeight: FontWeight.w600,
+                        color: MobileTheme.text,
+                      ),
+                    ),
+                    subtitle: Text(
+                      m.description,
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: MobileTheme.textMuted,
+                      ),
+                    ),
+                    onTap: () {
+                      MobileTheme.setMode(m, storage: widget.storage);
+                      Navigator.of(ctx).pop();
+                    },
+                  ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Future<void> _connectToNode(
+    NodeConfig node, {
+    bool isAutoEnter = false,
+    String? initialWorkId,
+  }) async {
+    if (_connecting) return;
+
+    try {
+      UrlUtils.normalizeBaseUrl(node.url);
+    } on FormatException catch (e) {
+      _showSnack(e.message, isError: true);
+      return;
+    }
+
+    setState(() {
+      _connecting = true;
+      _connectingLabel = node.isRelay
+          ? '正在登录中继节点「${node.name}」…'
+          : '正在打开直连节点「${node.name}」…';
+      _cancelAutoEnter = false;
+    });
+
+    var authCookies = const <ParsedCookie>[];
+    if (node.isRelay) {
+      final authResult = await widget.authService.login(node);
+      if (!mounted || _cancelAutoEnter) {
+        if (mounted) {
+          setState(() {
+            _connecting = false;
+            _connectingLabel = null;
+          });
+        }
+        return;
+      }
+
+      if (!authResult.ok) {
+        setState(() {
+          _connecting = false;
+          _connectingLabel = null;
+        });
+        _showErrorDialog(
+          title: '连接「${node.name}」失败',
+          message: authResult.errorMessage ?? '登录失败，请检查配置后重试',
+        );
+        return;
+      }
+
+      authCookies = authResult.cookies;
+      await widget.authService.injectCookies(node, authResult.cookies);
+
+      if (!authResult.nodeOnline && mounted) {
+        _showSnack('登录成功，但该主机当前离线，工作台会自动重连');
+      }
+    }
+
+    if (!mounted || _cancelAutoEnter) {
+      if (mounted) {
+        setState(() {
+          _connecting = false;
+          _connectingLabel = null;
+        });
+      }
+      return;
+    }
+
+    final now = DateTime.now();
+    final updatedNodes = _nodes
+        .map((n) => n.id == node.id ? n.copyWith(lastUsedAt: now) : n)
+        .toList();
+    await widget.storage.saveNodes(updatedNodes);
+    await widget.storage.setLastNodeId(node.id);
+
+    if (!mounted) return;
+    setState(() {
+      _nodes = updatedNodes;
+      _lastNodeId = node.id;
+      _connecting = false;
+      _connectingLabel = null;
+      _inWorkbench = true;
+    });
+
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => NativeShellPage(
+          node: node.copyWith(lastUsedAt: now),
+          authService: widget.authService,
+          storage: widget.storage,
+          initialCookies: authCookies,
+          initialWorkId: initialWorkId,
+        ),
+      ),
+    );
+    _inWorkbench = false;
+    final latestBg = await widget.storage.getBackgroundNotificationsEnabled();
+    if (mounted) {
+      setState(() {
+        _bgNotificationsEnabled = latestBg;
+      });
+    }
+  }
+
+  Future<void> _openNodeEditor({NodeConfig? editing}) async {
+    final result = await showModalBottomSheet<NodeConfig>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: MobileTheme.bgElev,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (_) => _NodeEditorSheet(
+        initial: editing,
+        nextOrder: _nodes.length,
+      ),
+    );
+
+    if (result == null) return;
+
+    final updated = List<NodeConfig>.from(_nodes);
+    if (editing == null) {
+      updated.add(result);
+    } else {
+      final idx = updated.indexWhere((n) => n.id == editing.id);
+      if (idx >= 0) {
+        updated[idx] = result;
+      }
+    }
+
+    await widget.storage.saveNodes(updated);
+    if (!mounted) return;
+    setState(() {
+      _nodes = updated;
+    });
+    _showSnack(editing == null ? '已添加节点「${result.name}」' : '已更新节点「${result.name}」');
+  }
+
+  Future<void> _deleteNode(NodeConfig node) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) {
+        MobileTheme.watch(ctx);
+        return AlertDialog(
+          backgroundColor: MobileTheme.bgElev,
+          title: const Text('删除节点'),
+          content: Text('确定删除节点「${node.name}」吗？保存的地址与登录密码也会一并清除。'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              style: FilledButton.styleFrom(
+                backgroundColor: MobileTheme.coral,
+                foregroundColor: Colors.white,
+              ),
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: const Text('删除'),
+            ),
+          ],
+        );
+      },
+    );
+
+    if (confirmed != true) return;
+
+    final updated = _nodes.where((n) => n.id != node.id).toList();
+    await widget.storage.saveNodes(updated);
+    if (_lastNodeId == node.id) {
+      await widget.storage.setLastNodeId(null);
+      _lastNodeId = null;
+    }
+    if (!mounted) return;
+    setState(() {
+      _nodes = updated;
+    });
+    _showSnack('已删除节点「${node.name}」');
+  }
+
+  Future<void> _onReorderItem(int oldIndex, int newIndex) async {
+    setState(() {
+      final item = _nodes.removeAt(oldIndex);
+      _nodes.insert(newIndex, item);
+    });
+    await widget.storage.saveNodes(_nodes);
+  }
+
+  void _showSnack(String message, {bool isError = false}) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(message),
+          backgroundColor: isError ? MobileTheme.coral : null,
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+  }
+
+  void _showErrorDialog({required String title, required String message}) {
+    if (!mounted) return;
+    showDialog<void>(
+      context: context,
+      builder: (ctx) {
+        MobileTheme.watch(ctx);
+        return AlertDialog(
+          backgroundColor: MobileTheme.bgElev,
+          title: Row(
+            children: [
+              Icon(Icons.error_outline, color: MobileTheme.coral, size: 22),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  title,
+                  style: const TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          content: Text(
+            message,
+            style: TextStyle(color: MobileTheme.textSoft, height: 1.45),
+          ),
+          actions: [
+            FilledButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: const Text('知道了'),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    MobileTheme.watch(context);
+    return Scaffold(
+      backgroundColor: MobileTheme.bg,
+      appBar: AppBar(
+        backgroundColor: MobileTheme.bgElev,
+        surfaceTintColor: Colors.transparent,
+        title: Row(
+          children: [
+            Container(
+              width: 30,
+              height: 30,
+              decoration: BoxDecoration(
+                color: MobileTheme.accentBg,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: MobileTheme.accentBorder),
+              ),
+              child: Icon(
+                Icons.hub_rounded,
+                color: MobileTheme.accent,
+                size: 18,
+              ),
+            ),
+            const SizedBox(width: 10),
+            Text(
+              'Swarmunity',
+              style: TextStyle(
+                fontWeight: FontWeight.w700,
+                letterSpacing: 0.3,
+                color: MobileTheme.text,
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          IconButton(
+            tooltip: '切换主题',
+            onPressed: _openThemePicker,
+            icon: Icon(
+              MobileTheme.isDark
+                  ? Icons.light_mode_outlined
+                  : Icons.dark_mode_outlined,
+              size: 20,
+              color: MobileTheme.textSoft,
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.only(right: 10),
+            child: FilledButton.icon(
+              onPressed: _connecting ? null : () => _openNodeEditor(),
+              icon: const Icon(Icons.add_rounded, size: 18),
+              label: const Text('添加节点'),
+              style: FilledButton.styleFrom(
+                backgroundColor: MobileTheme.accent,
+                foregroundColor: MobileTheme.onAccent,
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                visualDensity: VisualDensity.compact,
+              ),
+            ),
+          ),
+        ],
+        bottom: PreferredSize(
+          preferredSize: const Size.fromHeight(1),
+          child: Divider(height: 1, color: MobileTheme.border),
+        ),
+      ),
+      body: Stack(
+        children: [
+          Column(
+            children: [
+              _buildAutoEnterBanner(),
+              Expanded(
+                child: _loading
+                    ? Center(
+                        child: CircularProgressIndicator(
+                          color: MobileTheme.accent,
+                        ),
+                      )
+                    : _nodes.isEmpty
+                        ? _buildEmptyState()
+                        : _buildNodeList(),
+              ),
+            ],
+          ),
+          if (_connecting) _buildConnectingOverlay(),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildAutoEnterBanner() {
+    return Container(
+      margin: const EdgeInsets.fromLTRB(16, 12, 16, 10),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+      decoration: BoxDecoration(
+        color: MobileTheme.bgCard,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: MobileTheme.border),
+      ),
+      child: Column(
+        children: [
+          Row(
+            children: [
+              Icon(
+                Icons.bolt_rounded,
+                size: 18,
+                color: MobileTheme.accent,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '启动自动进入上次节点',
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w600,
+                        color: MobileTheme.text,
+                      ),
+                    ),
+                    Text(
+                      '进入后可在设置页或双击返回切换节点',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        color: MobileTheme.textMuted,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Switch(
+                value: _autoEnterLastNode,
+                activeThumbColor: MobileTheme.onAccent,
+                activeTrackColor: MobileTheme.accent,
+                onChanged: _connecting ? null : _toggleAutoEnter,
+              ),
+            ],
+          ),
+          Divider(height: 10, color: MobileTheme.border),
+          Row(
+            children: [
+              Icon(
+                Icons.notifications_active_outlined,
+                size: 18,
+                color: MobileTheme.amber,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '后台保活系统通知',
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w600,
+                        color: MobileTheme.text,
+                      ),
+                    ),
+                    Text(
+                      '切到其他应用或锁屏时也能实时弹系统横幅提醒',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        color: MobileTheme.textMuted,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Switch(
+                value: _bgNotificationsEnabled,
+                activeThumbColor: MobileTheme.onAccent,
+                activeTrackColor: MobileTheme.accent,
+                onChanged: _connecting ? null : _toggleBgNotifications,
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildEmptyState() {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 32),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 68,
+              height: 68,
+              decoration: BoxDecoration(
+                color: MobileTheme.bgCard,
+                borderRadius: BorderRadius.circular(18),
+                border: Border.all(color: MobileTheme.borderStrong),
+              ),
+              child: Icon(
+                Icons.dns_rounded,
+                size: 34,
+                color: MobileTheme.accent,
+              ),
+            ),
+            const SizedBox(height: 16),
+            Text(
+              '还没有配置 Swarmunity 节点',
+              style: TextStyle(
+                fontSize: 16,
+                fontWeight: FontWeight.w600,
+                color: MobileTheme.text,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              '支持添加公网中继（自动登录）或局域网直连节点，点击即可进入原生工作台。',
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                fontSize: 13,
+                color: MobileTheme.textMuted,
+                height: 1.5,
+              ),
+            ),
+            const SizedBox(height: 22),
+            FilledButton.icon(
+              onPressed: () => _openNodeEditor(),
+              icon: const Icon(Icons.add_rounded),
+              label: const Text('添加第一个节点'),
+              style: FilledButton.styleFrom(
+                backgroundColor: MobileTheme.accent,
+                foregroundColor: MobileTheme.onAccent,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 20,
+                  vertical: 12,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildNodeList() {
+    return ReorderableListView.builder(
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 28),
+      itemCount: _nodes.length,
+      onReorderItem: _onReorderItem,
+      proxyDecorator: (child, index, animation) {
+        return Material(
+          color: Colors.transparent,
+          elevation: 6,
+          child: child,
+        );
+      },
+      itemBuilder: (context, index) {
+        final node = _nodes[index];
+        final isLast = node.id == _lastNodeId;
+        return _NodeCard(
+          key: ValueKey(node.id),
+          node: node,
+          index: index,
+          isLastUsed: isLast,
+          onTap: () => _connectToNode(node),
+          onEdit: () => _openNodeEditor(editing: node),
+          onDelete: () => _deleteNode(node),
+        );
+      },
+    );
+  }
+
+  Widget _buildConnectingOverlay() {
+    return Positioned.fill(
+      child: ColoredBox(
+        color: Colors.black.withValues(alpha: 0.48),
+        child: Center(
+          child: Container(
+            width: 280,
+            padding: const EdgeInsets.all(22),
+            decoration: BoxDecoration(
+              color: MobileTheme.bgElev,
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: MobileTheme.borderStrong),
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                CircularProgressIndicator(color: MobileTheme.accent),
+                const SizedBox(height: 16),
+                Text(
+                  _connectingLabel ?? '正在连接…',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    fontSize: 14,
+                    color: MobileTheme.text,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+                const SizedBox(height: 14),
+                TextButton(
+                  onPressed: () {
+                    setState(() {
+                      _cancelAutoEnter = true;
+                      _connecting = false;
+                      _connectingLabel = null;
+                    });
+                  },
+                  child: const Text('取消并返回列表'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _NodeCard extends StatelessWidget {
+  const _NodeCard({
+    super.key,
+    required this.node,
+    required this.index,
+    required this.isLastUsed,
+    required this.onTap,
+    required this.onEdit,
+    required this.onDelete,
+  });
+
+  final NodeConfig node;
+  final int index;
+  final bool isLastUsed;
+  final VoidCallback onTap;
+  final VoidCallback onEdit;
+  final VoidCallback onDelete;
+
+  @override
+  Widget build(BuildContext context) {
+    final badgeColor = node.isRelay ? MobileTheme.amber : MobileTheme.jade;
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 10),
+      decoration: BoxDecoration(
+        color: MobileTheme.bgCard,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+          color: isLastUsed ? MobileTheme.accentBorder : MobileTheme.border,
+        ),
+      ),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(14),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(12, 12, 8, 12),
+          child: Row(
+            children: [
+              ReorderableDragStartListener(
+                index: index,
+                child: Padding(
+                  padding: const EdgeInsets.only(right: 10),
+                  child: Icon(
+                    Icons.drag_indicator_rounded,
+                    color: MobileTheme.textMuted,
+                    size: 20,
+                  ),
+                ),
+              ),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Flexible(
+                          child: Text(
+                            node.name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 15.5,
+                              fontWeight: FontWeight.w600,
+                              color: MobileTheme.text,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 7,
+                            vertical: 2,
+                          ),
+                          decoration: BoxDecoration(
+                            color: badgeColor.withValues(alpha: 0.14),
+                            borderRadius: BorderRadius.circular(999),
+                            border: Border.all(
+                              color: badgeColor.withValues(alpha: 0.4),
+                            ),
+                          ),
+                          child: Text(
+                            node.mode.label,
+                            style: TextStyle(
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w600,
+                              color: badgeColor,
+                            ),
+                          ),
+                        ),
+                        if (isLastUsed) ...[
+                          const SizedBox(width: 6),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 2,
+                            ),
+                            decoration: BoxDecoration(
+                              color: MobileTheme.bgSubtle,
+                              borderRadius: BorderRadius.circular(999),
+                            ),
+                            child: Text(
+                              '上次',
+                              style: TextStyle(
+                                fontSize: 10,
+                                color: MobileTheme.textSoft,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                    const SizedBox(height: 5),
+                    Text(
+                      node.url,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        color: MobileTheme.textMuted,
+                      ),
+                    ),
+                    if (node.isRelay && node.nodeId.isNotEmpty) ...[
+                      const SizedBox(height: 3),
+                      Text(
+                        '主机码：${node.nodeId}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          color: MobileTheme.textMuted,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              IconButton(
+                tooltip: '编辑',
+                icon: Icon(
+                  Icons.edit_outlined,
+                  size: 19,
+                  color: MobileTheme.textSoft,
+                ),
+                onPressed: onEdit,
+              ),
+              IconButton(
+                tooltip: '删除',
+                icon: Icon(
+                  Icons.delete_outline_rounded,
+                  size: 19,
+                  color: MobileTheme.coral,
+                ),
+                onPressed: onDelete,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _NodeEditorSheet extends StatefulWidget {
+  const _NodeEditorSheet({
+    this.initial,
+    required this.nextOrder,
+  });
+
+  final NodeConfig? initial;
+  final int nextOrder;
+
+  @override
+  State<_NodeEditorSheet> createState() => _NodeEditorSheetState();
+}
+
+class _NodeEditorSheetState extends State<_NodeEditorSheet> {
+  final _formKey = GlobalKey<FormState>();
+  late NodeMode _mode;
+  late final TextEditingController _nameCtrl;
+  late final TextEditingController _urlCtrl;
+  late final TextEditingController _nodeIdCtrl;
+  late final TextEditingController _passwordCtrl;
+  bool _obscurePassword = true;
+
+  @override
+  void initState() {
+    super.initState();
+    final initial = widget.initial;
+    _mode = initial?.mode ?? NodeMode.relay;
+    _nameCtrl = TextEditingController(text: initial?.name ?? '');
+    _urlCtrl = TextEditingController(text: initial?.url ?? '');
+    _nodeIdCtrl = TextEditingController(text: initial?.nodeId ?? '');
+    _passwordCtrl = TextEditingController(text: initial?.password ?? '');
+  }
+
+  @override
+  void dispose() {
+    _nameCtrl.dispose();
+    _urlCtrl.dispose();
+    _nodeIdCtrl.dispose();
+    _passwordCtrl.dispose();
+    super.dispose();
+  }
+
+  void _save() {
+    if (!_formKey.currentState!.validate()) return;
+
+    final normalizedUrl = UrlUtils.normalizeBaseUrl(_urlCtrl.text);
+    final now = DateTime.now();
+    final initial = widget.initial;
+
+    final config = NodeConfig(
+      id: initial?.id ?? now.microsecondsSinceEpoch.toString(),
+      name: _nameCtrl.text.trim(),
+      mode: _mode,
+      url: normalizedUrl,
+      nodeId: _mode == NodeMode.relay ? _nodeIdCtrl.text.trim() : '',
+      password: _mode == NodeMode.relay ? _passwordCtrl.text : '',
+      order: initial?.order ?? widget.nextOrder,
+      createdAt: initial?.createdAt ?? now,
+      lastUsedAt: initial?.lastUsedAt,
+    );
+    Navigator.of(context).pop(config);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    MobileTheme.watch(context);
+    final bottomInset = MediaQuery.of(context).viewInsets.bottom;
+    return Padding(
+      padding: EdgeInsets.fromLTRB(20, 16, 20, bottomInset + 20),
+      child: SingleChildScrollView(
+        child: Form(
+          key: _formKey,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  Text(
+                    widget.initial == null ? '添加 Swarmunity 节点' : '编辑节点',
+                    style: TextStyle(
+                      fontSize: 17,
+                      fontWeight: FontWeight.w700,
+                      color: MobileTheme.text,
+                    ),
+                  ),
+                  const Spacer(),
+                  IconButton(
+                    onPressed: () => Navigator.of(context).pop(),
+                    icon: const Icon(Icons.close_rounded),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              SegmentedButton<NodeMode>(
+                segments: const [
+                  ButtonSegment<NodeMode>(
+                    value: NodeMode.relay,
+                    label: Text('公网中继模式'),
+                    icon: Icon(Icons.cloud_outlined, size: 18),
+                  ),
+                  ButtonSegment<NodeMode>(
+                    value: NodeMode.direct,
+                    label: Text('局域网直连'),
+                    icon: Icon(Icons.lan_outlined, size: 18),
+                  ),
+                ],
+                selected: <NodeMode>{_mode},
+                onSelectionChanged: (selected) {
+                  setState(() {
+                    _mode = selected.first;
+                  });
+                },
+              ),
+              const SizedBox(height: 14),
+              TextFormField(
+                controller: _nameCtrl,
+                decoration: const InputDecoration(
+                  labelText: '节点别名',
+                  hintText: '例如：家里 Mac mini / 公司开发机',
+                  border: OutlineInputBorder(),
+                ),
+                textInputAction: TextInputAction.next,
+                validator: (v) {
+                  if (v == null || v.trim().isEmpty) {
+                    return '请输入节点别名';
+                  }
+                  return null;
+                },
+              ),
+              const SizedBox(height: 12),
+              TextFormField(
+                controller: _urlCtrl,
+                keyboardType: TextInputType.url,
+                autocorrect: false,
+                decoration: InputDecoration(
+                  labelText: _mode == NodeMode.relay ? '中继地址 URL' : '直连地址 URL',
+                  hintText: _mode == NodeMode.relay
+                      ? 'https://example.com/zl'
+                      : 'http://192.168.1.10:3721',
+                  helperText: _mode == NodeMode.relay
+                      ? '支持根路径或子路径（如 /zl），自动去除末尾斜杠'
+                      : '支持 HTTP 明文局域网地址，无需登录密码',
+                  border: const OutlineInputBorder(),
+                ),
+                textInputAction: _mode == NodeMode.relay
+                    ? TextInputAction.next
+                    : TextInputAction.done,
+                validator: (v) {
+                  if (v == null || v.trim().isEmpty) {
+                    return '请输入节点地址';
+                  }
+                  try {
+                    UrlUtils.normalizeBaseUrl(v);
+                    return null;
+                  } on FormatException catch (e) {
+                    return e.message;
+                  }
+                },
+              ),
+              if (_mode == NodeMode.relay) ...[
+                const SizedBox(height: 12),
+                TextFormField(
+                  controller: _nodeIdCtrl,
+                  autocorrect: false,
+                  decoration: const InputDecoration(
+                    labelText: '主机识别码（node_id）',
+                    hintText: '例如：mac-mini-home',
+                    border: OutlineInputBorder(),
+                  ),
+                  textInputAction: TextInputAction.next,
+                  validator: (v) {
+                    if (_mode == NodeMode.relay &&
+                        (v == null || v.trim().isEmpty)) {
+                      return '请输入主机识别码';
+                    }
+                    return null;
+                  },
+                ),
+                const SizedBox(height: 12),
+                TextFormField(
+                  controller: _passwordCtrl,
+                  obscureText: _obscurePassword,
+                  autocorrect: false,
+                  decoration: InputDecoration(
+                    labelText: '访问密码（password）',
+                    border: const OutlineInputBorder(),
+                    suffixIcon: IconButton(
+                      icon: Icon(
+                        _obscurePassword
+                            ? Icons.visibility_outlined
+                            : Icons.visibility_off_outlined,
+                      ),
+                      onPressed: () {
+                        setState(() {
+                          _obscurePassword = !_obscurePassword;
+                        });
+                      },
+                    ),
+                  ),
+                  textInputAction: TextInputAction.done,
+                  onFieldSubmitted: (_) => _save(),
+                  validator: (v) {
+                    if (_mode == NodeMode.relay && (v == null || v.isEmpty)) {
+                      return '请输入访问密码';
+                    }
+                    return null;
+                  },
+                ),
+              ],
+              const SizedBox(height: 18),
+              FilledButton(
+                onPressed: _save,
+                style: FilledButton.styleFrom(
+                  backgroundColor: MobileTheme.accent,
+                  foregroundColor: MobileTheme.onAccent,
+                  padding: const EdgeInsets.symmetric(vertical: 14),
+                ),
+                child: const Text(
+                  '保存节点',
+                  style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
