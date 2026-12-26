@@ -6,6 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../models/node_config.dart';
 import '../models/swarm_models.dart';
 import 'mobile_theme.dart';
+import 'platform_env.dart';
 
 /// 本地持久化节点配置（含中继密码加密存储）、主题模式、小票偏好与 OTA 更新配置。
 class NodeStorage {
@@ -37,12 +38,29 @@ class NodeStorage {
   final FlutterSecureStorage _secureStorage;
 
   Future<List<NodeConfig>> loadNodes() async {
+    if (isHarmonyOS) {
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        final raw = prefs.getString(_nodesKey);
+        if (raw == null || raw.trim().isEmpty) return <NodeConfig>[];
+        return NodeConfig.decodeList(raw);
+      } catch (_) {
+        return <NodeConfig>[];
+      }
+    }
     try {
       final raw = await _secureStorage.read(key: _nodesKey);
       if (raw == null || raw.trim().isEmpty) return <NodeConfig>[];
       return NodeConfig.decodeList(raw);
     } catch (_) {
-      return <NodeConfig>[];
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        final raw = prefs.getString(_nodesKey);
+        if (raw == null || raw.trim().isEmpty) return <NodeConfig>[];
+        return NodeConfig.decodeList(raw);
+      } catch (_) {
+        return <NodeConfig>[];
+      }
     }
   }
 
@@ -51,7 +69,17 @@ class NodeStorage {
       for (var i = 0; i < nodes.length; i++) nodes[i].copyWith(order: i),
     ];
     final encoded = NodeConfig.encodeList(normalized);
-    await _secureStorage.write(key: _nodesKey, value: encoded);
+    if (isHarmonyOS) {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_nodesKey, encoded);
+      return;
+    }
+    try {
+      await _secureStorage.write(key: _nodesKey, value: encoded);
+    } catch (_) {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_nodesKey, encoded);
+    }
   }
 
   Future<String?> getLastNodeId() async {

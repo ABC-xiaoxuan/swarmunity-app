@@ -1,11 +1,12 @@
 import 'package:flutter/services.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../core/download_service.dart';
 import '../core/mobile_theme.dart';
+import '../core/platform_env.dart';
 import '../core/swarm_api_client.dart';
 import '../widgets/top_toast.dart';
 
@@ -1302,6 +1303,9 @@ class _FileViewerPageState extends State<FileViewerPage> {
   }
 
   Widget _buildEmbeddedWebPreview(MediaInspectInfo info) {
+    if (isHarmonyOS) {
+      return _buildBinaryFileCard(info);
+    }
     final targetUrl = (info.kind == 'html' && info.siteUrl.isNotEmpty)
         ? widget.api.resolveUrl(info.siteUrl)
         : widget.api.mediaRawUrl(info.path);

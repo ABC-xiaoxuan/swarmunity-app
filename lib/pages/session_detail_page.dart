@@ -3,7 +3,7 @@ import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/material.dart';
 
 import '../core/audio_recorder_service.dart';
 import '../core/mobile_theme.dart';
@@ -1315,7 +1315,8 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
                       controller: _scrollCtrl,
                       reverse: true,
                       addAutomaticKeepAlives: false,
-                      scrollCacheExtent: const ScrollCacheExtent.pixels(600),
+                      // ignore: deprecated_member_use
+                      cacheExtent: 600,
                       padding: const EdgeInsets.fromLTRB(10, 10, 10, 14),
                       itemCount: (_searchOpen && _searchQuery.trim().isNotEmpty)
                           ? messages.length + (_hasMore ? 1 : 0)
@@ -2607,7 +2608,7 @@ class _SessionMoreSheetState extends State<_SessionMoreSheet> {
                     SizedBox(
                       width: 110,
                       child: DropdownButtonFormField<String>(
-                        initialValue: _priority,
+                        value: _priority,
                         dropdownColor: MobileTheme.bgCard,
                         decoration: const InputDecoration(labelText: '优先级'),
                         items: const [

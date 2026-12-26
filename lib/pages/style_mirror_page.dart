@@ -1,7 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/services.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/material.dart';
 
 import '../core/mobile_theme.dart';
 import '../core/swarm_api_client.dart';
@@ -253,7 +253,7 @@ class _StyleMirrorPageState extends State<StyleMirrorPage> {
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     DropdownButtonFormField<String>(
-                      initialValue: cat,
+                      value: cat,
                       decoration: const InputDecoration(labelText: '规则分类'),
                       items: _categories
                           .map((c) => DropdownMenuItem(value: c, child: Text(c)))
@@ -1620,7 +1620,7 @@ class _StyleMirrorPageState extends State<StyleMirrorPage> {
                   style: TextStyle(fontSize: 12, color: MobileTheme.textMuted),
                 ),
                 value: _autoPredict,
-                activeThumbColor: MobileTheme.onAccent,
+                activeColor: MobileTheme.onAccent,
                 activeTrackColor: MobileTheme.accent,
                 onChanged: (v) => setState(() => _autoPredict = v),
               ),
@@ -1640,7 +1640,7 @@ class _StyleMirrorPageState extends State<StyleMirrorPage> {
                   style: TextStyle(fontSize: 12, color: MobileTheme.textMuted),
                 ),
                 value: _autoLearn,
-                activeThumbColor: MobileTheme.onAccent,
+                activeColor: MobileTheme.onAccent,
                 activeTrackColor: MobileTheme.accent,
                 onChanged: (v) => setState(() => _autoLearn = v),
               ),
@@ -1675,7 +1675,7 @@ class _StyleMirrorPageState extends State<StyleMirrorPage> {
               ),
               const SizedBox(height: 14),
               DropdownButtonFormField<String>(
-                initialValue: validModel,
+                value: validModel,
                 isExpanded: true,
                 decoration: const InputDecoration(
                   labelText: '预测与复盘专用模型',

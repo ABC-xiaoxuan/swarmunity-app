@@ -1,5 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/material.dart';
 
 import 'package:swarmunity_app/core/mobile_theme.dart';
 import 'package:swarmunity_app/core/relay_auth_service.dart';

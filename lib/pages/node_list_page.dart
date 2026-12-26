@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/material.dart';
 
 import '../core/cookie_parser.dart';
 import '../core/mobile_theme.dart';
@@ -578,6 +578,7 @@ class _NodeListPageState extends State<NodeListPage> {
 
   Future<void> _onReorderItem(int oldIndex, int newIndex) async {
     setState(() {
+      if (newIndex > oldIndex) newIndex -= 1;
       final item = _nodes.removeAt(oldIndex);
       _nodes.insert(newIndex, item);
     });
@@ -909,7 +910,7 @@ class _NodeListPageState extends State<NodeListPage> {
               ),
               Switch(
                 value: _autoEnterLastNode,
-                activeThumbColor: Colors.white,
+                activeColor: Colors.white,
                 activeTrackColor: MobileTheme.jade,
                 onChanged: _connecting ? null : _toggleAutoEnter,
               ),
@@ -956,7 +957,7 @@ class _NodeListPageState extends State<NodeListPage> {
               ),
               Switch(
                 value: _bgNotificationsEnabled,
-                activeThumbColor: Colors.white,
+                activeColor: Colors.white,
                 activeTrackColor: MobileTheme.jade,
                 onChanged: _connecting ? null : _toggleBgNotifications,
               ),
@@ -1166,7 +1167,7 @@ class _NodeListPageState extends State<NodeListPage> {
       child: ReorderableListView.builder(
         padding: const EdgeInsets.fromLTRB(16, 4, 16, 28),
         itemCount: _nodes.length,
-        onReorderItem: _onReorderItem,
+        onReorder: _onReorderItem,
         proxyDecorator: (child, index, animation) {
           return Material(
             color: Colors.transparent,
@@ -2200,7 +2201,7 @@ class _BackupImportSheetState extends State<_BackupImportSheet> {
                       ),
                       Switch(
                         value: _includePasswords,
-                        activeThumbColor: Colors.white,
+                        activeColor: Colors.white,
                         activeTrackColor: MobileTheme.amber,
                         onChanged: (v) =>
                             setState(() => _includePasswords = v),

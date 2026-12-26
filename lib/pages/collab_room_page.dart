@@ -1,7 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/services.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/material.dart';
 
 import '../core/mobile_theme.dart';
 import '../core/node_storage.dart';
@@ -494,7 +494,8 @@ class _CollabRoomPageState extends State<CollabRoomPage>
                       controller: _scrollCtrl,
                       reverse: true,
                       addAutomaticKeepAlives: false,
-                      scrollCacheExtent: const ScrollCacheExtent.pixels(600),
+                      // ignore: deprecated_member_use
+                      cacheExtent: 600,
                       padding: const EdgeInsets.fromLTRB(10, 10, 10, 14),
                       itemCount: messages.length,
                       itemBuilder: (_, idx) {

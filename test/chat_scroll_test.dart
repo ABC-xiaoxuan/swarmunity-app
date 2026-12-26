@@ -1,7 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/material.dart';
 import 'package:swarmunity_app/core/relay_auth_service.dart';
 import 'package:swarmunity_app/core/swarm_api_client.dart';
 import 'package:swarmunity_app/models/node_config.dart';

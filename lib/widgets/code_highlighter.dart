@@ -1,4 +1,4 @@
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/material.dart';
 
 /// 零依赖轻量单遍线性扫描代码着色器（`O(n)` 时间复杂度，无正则回溯卡顿），
 /// 覆盖 Dart / Python / JS / TS / JSON / Bash / Kotlin / Java / Go / Rust / YAML / SQL。

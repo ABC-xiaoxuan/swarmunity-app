@@ -6,6 +6,7 @@ import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 
 import '../models/node_config.dart';
 import 'cookie_parser.dart';
+import 'platform_env.dart';
 import 'url_utils.dart';
 
 class RelayAuthResult {
@@ -537,6 +538,7 @@ class RelayAuthService {
     List<ParsedCookie> cookies, {
     String? targetUrl,
   }) async {
+    if (isHarmonyOS) return;
     final cookieManager = CookieManager.instance();
     final resolvedEntry = (targetUrl != null && targetUrl.trim().isNotEmpty)
         ? UrlUtils.buildEntryUrl(targetUrl)

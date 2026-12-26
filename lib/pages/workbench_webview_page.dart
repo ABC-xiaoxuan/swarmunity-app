@@ -3,13 +3,14 @@ import 'dart:collection';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/material.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../core/download_service.dart';
 import '../core/node_storage.dart';
 import '../core/notification_service.dart';
+import '../core/platform_env.dart';
 import '../core/relay_auth_service.dart';
 import '../models/node_config.dart';
 
@@ -651,7 +652,7 @@ class _WorkbenchWebViewPageState extends State<WorkbenchWebViewPage> {
                   ),
                   trailing: Switch(
                     value: _bgNotificationsEnabled,
-                    activeThumbColor: const Color(0xFF14161D),
+                    activeColor: const Color(0xFF14161D),
                     activeTrackColor: const Color(0xFFF2A93B),
                     onChanged: (v) async {
                       await _toggleBackgroundMonitor(v);
@@ -733,6 +734,78 @@ class _WorkbenchWebViewPageState extends State<WorkbenchWebViewPage> {
 
   @override
   Widget build(BuildContext context) {
+    if (isHarmonyOS) {
+      final target = widget.initialUrl ?? widget.node.entryUrl;
+      return Scaffold(
+        backgroundColor: const Color(0xFFF2F2F7),
+        appBar: AppBar(
+          backgroundColor: const Color(0xFFF2F2F7),
+          elevation: 0,
+          title: Text(
+            widget.node.name,
+            style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
+          ),
+        ),
+        body: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(20),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(18),
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(
+                    Icons.public_rounded,
+                    size: 44,
+                    color: Color(0xFF007AFF),
+                  ),
+                  const SizedBox(height: 12),
+                  const Text(
+                    '鸿蒙初版暂用系统浏览器打开网页',
+                    style: TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.w700,
+                      color: Color(0xFF1C1C1E),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    target,
+                    textAlign: TextAlign.center,
+                    maxLines: 3,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 12.5,
+                      color: Color(0xFF6E6E73),
+                    ),
+                  ),
+                  const SizedBox(height: 18),
+                  SizedBox(
+                    width: double.infinity,
+                    child: FilledButton.icon(
+                      onPressed: _openInExternalBrowser,
+                      icon: const Icon(Icons.open_in_browser_rounded, size: 18),
+                      label: const Text('在系统浏览器中打开'),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  TextButton(
+                    onPressed: () => Navigator.of(context).pop(),
+                    child: const Text('返回原生工作台'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
     return PopScope(
       canPop: false,
       onPopInvokedWithResult: (didPop, _) {

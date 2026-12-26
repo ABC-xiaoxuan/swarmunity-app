@@ -4,6 +4,8 @@ import 'dart:io';
 
 import 'package:flutter/services.dart';
 
+import 'platform_env.dart';
+
 class AppVersionInfo {
   const AppVersionInfo({
     required this.versionName,
@@ -105,8 +107,8 @@ class OtaUpdateService {
       MethodChannel('com.swarmunity.swarmunity_app/ota');
 
   static const AppVersionInfo fallbackVersion = AppVersionInfo(
-    versionName: '1.2.3',
-    versionCode: 10,
+    versionName: '1.12.0',
+    versionCode: 31,
   );
 
   static const String sampleManifestJson = '''{
@@ -119,6 +121,12 @@ class OtaUpdateService {
 }''';
 
   static Future<AppVersionInfo> getAppVersion() async {
+    if (isHarmonyOS) {
+      return const AppVersionInfo(
+        versionName: '1.12.0-ohos',
+        versionCode: 31,
+      );
+    }
     try {
       final raw = await _channel.invokeMapMethod<String, dynamic>('getAppVersion');
       if (raw != null) {

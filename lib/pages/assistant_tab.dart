@@ -3,7 +3,7 @@ import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/material.dart';
 
 import '../core/audio_recorder_service.dart';
 import '../core/mobile_theme.dart';
@@ -902,8 +902,8 @@ class _AssistantTabState extends State<AssistantTab> {
                                   controller: _scrollCtrl,
                                   reverse: true,
                                   addAutomaticKeepAlives: false,
-                                  scrollCacheExtent:
-                                      const ScrollCacheExtent.pixels(600),
+                                  // ignore: deprecated_member_use
+                                  cacheExtent: 600,
                                   padding:
                                       const EdgeInsets.fromLTRB(12, 8, 12, 12),
                                   itemCount: messages.length,

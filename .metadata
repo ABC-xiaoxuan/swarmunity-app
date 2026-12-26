@@ -4,8 +4,8 @@
 # This file should be version controlled and should not be manually edited.
 
 version:
-  revision: "fd84ba6db81a704a5cc59ea539c3ecc244c930b3"
-  channel: "stable"
+  revision: "9b4e3db89ed77afbfe625e074e78b70e4c6d928e"
+  channel: "oh-3.50.0-preview"
 
 project_type: app
 
@@ -13,11 +13,14 @@ project_type: app
 migration:
   platforms:
     - platform: root
-      create_revision: fd84ba6db81a704a5cc59ea539c3ecc244c930b3
-      base_revision: fd84ba6db81a704a5cc59ea539c3ecc244c930b3
+      create_revision: 9b4e3db89ed77afbfe625e074e78b70e4c6d928e
+      base_revision: 9b4e3db89ed77afbfe625e074e78b70e4c6d928e
     - platform: android
       create_revision: fd84ba6db81a704a5cc59ea539c3ecc244c930b3
       base_revision: fd84ba6db81a704a5cc59ea539c3ecc244c930b3
+    - platform: ohos
+      create_revision: 9b4e3db89ed77afbfe625e074e78b70e4c6d928e
+      base_revision: 9b4e3db89ed77afbfe625e074e78b70e4c6d928e
 
   # User provided section
 

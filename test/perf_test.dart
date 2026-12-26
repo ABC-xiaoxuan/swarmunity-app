@@ -1,7 +1,7 @@
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/material.dart';
 
 import 'package:swarmunity_app/core/json_decode_helper.dart';
 import 'package:swarmunity_app/core/mobile_theme.dart';
