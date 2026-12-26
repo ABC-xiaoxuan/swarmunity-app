@@ -31,6 +31,7 @@ import 'collab_room_page.dart';
 import 'more_tab.dart';
 import 'pet_weather_sheet.dart';
 import 'plugin_manager_page.dart';
+import 'plugin_standalone_page.dart';
 import 'radar_tab.dart';
 import 'session_detail_page.dart';
 import 'style_mirror_page.dart';
@@ -99,6 +100,7 @@ class _NativeShellPageState extends State<NativeShellPage>
 
   // 手机端本地插件功能开关
   MobilePluginPrefs _pluginPrefs = const MobilePluginPrefs();
+  List<PluginRecord> _nodePlugins = const <PluginRecord>[];
 
   // 大肥鱼动态灵宠插件状态（节点未安装插件或关闭开关时保持静默）
   PetState? _petState;
@@ -307,6 +309,7 @@ class _NativeShellPageState extends State<NativeShellPage>
     unawaited(_loadUsage(forceRefresh: false));
     unawaited(_loadA2AUnread());
     unawaited(_loadRadar());
+    unawaited(_loadNodePlugins());
     unawaited(_refreshBatteryStatus());
     unawaited(_refreshCacheStats());
     if (pluginPrefs.styleMirrorEnabled) {
@@ -482,6 +485,33 @@ class _NativeShellPageState extends State<NativeShellPage>
     }
   }
 
+  Future<void> _loadNodePlugins() async {
+    try {
+      final list = await _api.fetchPlugins();
+      if (mounted) {
+        setState(() => _nodePlugins = list);
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _openStandalonePlugin(PluginRecord plugin) async {
+    if (_activeNode.requiresAuth) {
+      await _api.syncCookiesToWebView();
+      if (_api.cookieHeader.isEmpty) {
+        await _api.reloginRelay();
+      }
+    }
+    if (!mounted) return;
+    await _pushSubRoute<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => PluginStandalonePage(
+          plugin: plugin,
+          api: _api,
+        ),
+      ),
+    );
+  }
+
   Future<void> _openPluginManager() async {
     await _pushSubRoute<void>(
       MaterialPageRoute<void>(
@@ -491,6 +521,7 @@ class _NativeShellPageState extends State<NativeShellPage>
           assistantName: _brand.assistantName,
           onUpdatePrefs: _applyPluginPrefs,
           onNodePluginsChanged: () {
+            unawaited(_loadNodePlugins());
             if (_pluginPrefs.petEnabled) unawaited(_loadPet());
             unawaited(_loadUsage(forceRefresh: false));
           },
@@ -521,26 +552,25 @@ class _NativeShellPageState extends State<NativeShellPage>
               }
             }
           },
-          onOpenPluginInWeb: (plugin) async {
-            if (_activeNode.requiresAuth) {
-              await _api.syncCookiesToWebView();
-              if (_api.cookieHeader.isEmpty) {
-                await _api.reloginRelay();
-              }
+          onOpenPluginInWeb: _openStandalonePlugin,
+          onUsePluginWithAssistant: (plugin) async {
+            if (Navigator.of(routeCtx).canPop()) {
+              Navigator.of(routeCtx).pop();
             }
             if (!mounted) return;
-            final theme = MobileTheme.isDark ? 'dark' : 'light';
-            final url =
-                '${_api.baseUrl}/?plugin_only=${Uri.encodeComponent(plugin.id)}&theme=$theme';
-            await _pushSubRoute<void>(
-              MaterialPageRoute<void>(
-                builder: (_) => WorkbenchWebViewPage(
-                  node: _activeNode,
-                  authService: widget.authService,
-                  storage: widget.storage,
-                  initialUrl: url,
-                ),
-              ),
+            setState(() {
+              _mountedTabs.add(2);
+              _tabIndex = 2;
+            });
+            final hint = plugin.assistantSummary.isNotEmpty
+                ? plugin.assistantSummary
+                : plugin.description;
+            _assistantShareNotifier.value = SharedPayload(
+              text: '帮我使用插件「${plugin.name}」${hint.isNotEmpty ? '（$hint）' : ''}：',
+            );
+            TopToast.show(
+              context,
+              '已切换到${_brand.assistantName}，可直接发指令调用「${plugin.name}」',
             );
           },
         ),
@@ -1700,7 +1730,9 @@ class _NativeShellPageState extends State<NativeShellPage>
                                   ? _openPetSheet
                                   : null,
                           pluginPrefs: _pluginPrefs,
+                          nodePlugins: _nodePlugins,
                           onOpenPluginManager: _openPluginManager,
+                          onOpenStandalonePlugin: _openStandalonePlugin,
                           batteryExempt: _batteryExempt,
                           onOpenBatteryGuide: _openBatteryKeepAliveSheet,
                           cacheSizeLabel: _cacheStats != null

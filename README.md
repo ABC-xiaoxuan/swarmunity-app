@@ -16,11 +16,11 @@ Swarmunity 原生自带优秀的 Web 移动端界面，但在手机浏览器里�
 
 ---
 
-## 核心特性（v1.12.0）
+## 核心特性（v1.13.0）
 
 | 模块 | 能力说明 |
 | --- | --- |
-| **原生插件市场与热装/升级/卸载** | 插件管理升级为「已安装 / 插件市场」双标签页：直连 Swarmunity 官方插件市场浏览、分类筛选与搜索，自动与电脑节点已安装版本比对并标出可升级红点；支持 **SHA-256 完整性校验一键直装/覆盖升级**（含后端安全确认、实时推送节点热加载，不重启 3722）、**一键转交常驻助理审计源码后安装**，以及已安装插件一键卸载与网页容器打开 |
+| **原生插件市场与单插件独立容器** | 插件管理支持「已安装 / 插件市场」双标签页，直连官方社区插件市场分类筛选、搜索与本机版本比对；支持 **SHA-256 校验一键热装/升级/卸载** 与 **转交常驻助理审计源码安装**；深度对接 Swarmunity 上游 **`?plugin_only=<id>&theme=`** 推出无悬浮球、主题同步的**单插件独立容器页**（`PluginStandalonePage`），原生识别 `ui_target: desktop_only` 与纯助理技能插件，并在设置页提供**已装扩展一键快捷打开胶囊** |
 | --- | --- |
 | **原生多人协作会话（Collab）** | 1:1 复刻 Web 端多人协作体验：会话列表顶部新增 **`👥 多人`** 筛选分组，集中展示你加入的**外部房主协作房间**、**本机多人协作 Session** 与**多 Agent 群聊室**；点进外部协作房间走全原生聊天页（按运行/空闲自动轮询、多协作者署名气泡、单人↔协作模式切换横幅、本地草稿记忆、引用回复、房主关闭自动提示与署名/移除管理），本机任意会话均可在右上角 `⋯` 菜单一键开启/关闭协作并复制分享链接 |
 | --- | --- |
@@ -47,7 +47,7 @@ Swarmunity 原生自带优秀的 Web 移动端界面，但在手机浏览器里�
 - 上游服务端仓库：**[https://github.com/swfly/Swarmunity](https://github.com/swfly/Swarmunity)**
 
 ### 2. 下载并安装 Android 客户端
-前往本仓库 **[Releases](https://github.com/ABC-xiaoxuan/swarmunity-app/releases)** 下载最新正式签名的 `swarmunity-v1.12.0-arm64.apk`（arm64 瘦身包，约 9.8 MB）安装到 Android 7.0+ 手机：
+前往本仓库 **[Releases](https://github.com/ABC-xiaoxuan/swarmunity-app/releases)** 下载最新正式签名的 `swarmunity-v1.13.0-arm64.apk`（arm64 瘦身包，约 9.8 MB）安装到 Android 7.0+ 手机：
 1. 首次安装按系统提示允许「安装未知来源应用」；
 2. 打开 App → 点击右上角 **「添加节点」**：
    - **☁️ Swarmunity Plus 模式**：填写 `smucloud.com` 官网用户名/邮箱与密码即可自动免登进入云端工作台；
@@ -111,7 +111,8 @@ lib/
 │   ├── a2a_inbox_page.dart          # Apple 邮件风格 A2A 站内信收件箱与回复
 │   ├── usage_receipt_sheet.dart     # 四引擎额度监控 & 原生 Token 小票面板
 │   ├── pet_weather_sheet.dart       # 灵宠互动、实时天气、6 套节日换装与提醒面板
-│   ├── plugin_manager_page.dart     # 双分区插件管理页（手机端 + 节点远端）
+│   ├── plugin_manager_page.dart     # 双标签插件中心（已安装管理 + 官方插件市场）
+│   ├── plugin_standalone_page.dart  # 单插件独立容器页（对接 ?plugin_only= 与主题同步）
 │   ├── more_tab.dart                # Apple 分组设置页（主题 / 插件 / OTA / 通知）
 │   └── workbench_webview_page.dart  # 完整网页版兜底工作台
 └── widgets/                         # 底部导航、流式分块 Markdown 气泡、代码着色器、顶部胶囊提示、模型选择器、大肥鱼浮窗、猜想条、OTA 弹窗

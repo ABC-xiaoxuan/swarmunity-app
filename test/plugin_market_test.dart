@@ -7,13 +7,17 @@ import 'package:material_ui/material_ui.dart';
 
 import 'package:swarmunity_app/core/mobile_theme.dart';
 import 'package:swarmunity_app/core/node_storage.dart';
+import 'package:swarmunity_app/core/ota_update_service.dart';
 import 'package:swarmunity_app/core/plugin_market_service.dart';
 import 'package:swarmunity_app/core/relay_auth_service.dart';
+import 'package:swarmunity_app/core/sse_client.dart';
 import 'package:swarmunity_app/core/swarm_api_client.dart';
 import 'package:swarmunity_app/models/node_config.dart';
 import 'package:swarmunity_app/models/plugin_market_models.dart';
 import 'package:swarmunity_app/models/swarm_models.dart';
+import 'package:swarmunity_app/pages/more_tab.dart';
 import 'package:swarmunity_app/pages/plugin_manager_page.dart';
+import 'package:swarmunity_app/pages/plugin_standalone_page.dart';
 
 /// 构造一个满足 ZIP 文件头与最小长度校验的模拟插件包字节。
 Uint8List _makeFakeZipBytes(String tag) {
@@ -397,6 +401,137 @@ void main() {
 
         expect(api.lastUninstalledId, 'wallpaper-studio');
         expect(nodeChangedCount, 2);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    test('PluginRecord ui_target, assistant skill & PluginStandalonePage URL builder', () {
+      final desktop = PluginRecord.fromJson(<String, dynamic>{
+        'id': 'custom-ide',
+        'name': '宽屏工作区',
+        'ui_target': 'desktop_only',
+        'enabled': true,
+        'has_frontend': true,
+      });
+      expect(desktop.isDesktopOnly, isTrue);
+      expect(desktop.supportsStandaloneView, isFalse);
+
+      final assistantOnly = PluginRecord.fromJson(<String, dynamic>{
+        'id': 'im-relay',
+        'name': 'IM 发文件',
+        'enabled': true,
+        'has_frontend': false,
+        'has_assistant': true,
+        'assistant_summary': '发送文件到钉钉与飞书',
+      });
+      expect(assistantOnly.isAssistantOnly, isTrue);
+      expect(assistantOnly.supportsStandaloneView, isFalse);
+
+      final heatmap = PluginRecord.fromJson(<String, dynamic>{
+        'id': 'work-heatmap',
+        'name': '工作热力图',
+        'ui_target': 'all',
+        'enabled': true,
+        'has_frontend': true,
+      });
+      expect(heatmap.supportsStandaloneView, isTrue);
+
+      expect(
+        PluginStandalonePage.buildStandaloneUrl(
+          baseUrl: 'https://r1.smucloud.com/',
+          pluginId: 'work-heatmap',
+          isDark: false,
+        ),
+        'https://r1.smucloud.com/?plugin_only=work-heatmap&theme=light',
+      );
+      expect(
+        PluginStandalonePage.buildStandaloneUrl(
+          baseUrl: 'https://example.com/zl',
+          pluginId: 'wallpaper-studio',
+          isDark: true,
+        ),
+        'https://example.com/zl/?plugin_only=wallpaper-studio&theme=dark',
+      );
+    });
+
+    testWidgets(
+      'MoreTab renders quick plugin launch strip excluding desktop_only and native plugins at 390x844',
+      (tester) async {
+        tester.view.physicalSize = const Size(390, 844);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        PluginRecord? opened;
+        await MobileTheme.setMode(AppThemeMode.appleLight);
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: MobileTheme.buildMaterialTheme(),
+            home: MoreTab(
+              node: NodeConfig(
+                id: 'n1',
+                name: 'Plus',
+                mode: NodeMode.direct,
+                url: 'http://127.0.0.1:3721',
+                createdAt: DateTime(2026, 12, 26),
+              ),
+              storage: NodeStorage(),
+              snapshot: null,
+              sseState: SseConnectionState.connected,
+              usage: null,
+              loadingUsage: false,
+              a2aUnreadCount: 0,
+              bgNotificationsEnabled: true,
+              appVersion: const AppVersionInfo(versionName: '1.13.0', versionCode: 32),
+              otaManifestUrl: '',
+              otaAutoCheck: false,
+              checkingOta: false,
+              nodePlugins: const <PluginRecord>[
+                PluginRecord(
+                  id: 'work-heatmap',
+                  name: '工作热力图',
+                  enabled: true,
+                  hasFrontend: true,
+                ),
+                PluginRecord(
+                  id: 'code-workspace',
+                  name: '代码工作区',
+                  uiTarget: 'desktop_only',
+                  enabled: true,
+                  hasFrontend: true,
+                ),
+                PluginRecord(
+                  id: 'dafeiyu-pet',
+                  name: '大肥鱼动态灵宠',
+                  enabled: true,
+                  hasFrontend: true,
+                ),
+              ],
+              onOpenPluginManager: () {},
+              onOpenStandalonePlugin: (p) => opened = p,
+              onRefreshUsage: () {},
+              onOpenDetailedUsage: () {},
+              onOpenTokenReceipt: () {},
+              onConfigureOtaUrl: () {},
+              onToggleOtaAutoCheck: (_) async {},
+              onCheckOtaUpdate: () {},
+              onOpenA2AInbox: () {},
+              onToggleBgNotifications: (_) async {},
+              onTestNotification: () {},
+              onOpenWebFallback: () {},
+              onSwitchNode: () {},
+              onReconnect: () {},
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('工作热力图'), findsOneWidget);
+        expect(find.text('代码工作区'), findsNothing);
+
+        await tester.tap(find.text('工作热力图'));
+        await tester.pumpAndSettle();
+        expect(opened?.id, 'work-heatmap');
         expect(tester.takeException(), isNull);
       },
     );

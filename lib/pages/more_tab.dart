@@ -32,7 +32,9 @@ class MoreTab extends StatelessWidget {
     this.petWeather,
     this.onOpenPetSheet,
     this.pluginPrefs = const MobilePluginPrefs(),
+    this.nodePlugins = const <PluginRecord>[],
     this.onOpenPluginManager,
+    this.onOpenStandalonePlugin,
     this.batteryExempt,
     this.onOpenBatteryGuide,
     this.cacheSizeLabel,
@@ -69,7 +71,9 @@ class MoreTab extends StatelessWidget {
   final PetWeather? petWeather;
   final VoidCallback? onOpenPetSheet;
   final MobilePluginPrefs pluginPrefs;
+  final List<PluginRecord> nodePlugins;
   final VoidCallback? onOpenPluginManager;
+  final void Function(PluginRecord plugin)? onOpenStandalonePlugin;
   final bool? batteryExempt;
   final VoidCallback? onOpenBatteryGuide;
   final String? cacheSizeLabel;
@@ -339,10 +343,12 @@ class MoreTab extends StatelessWidget {
                   icon: Icons.extension_rounded,
                   iconBg: const Color(0xFFAF52DE),
                   title: '插件管理',
-                  subtitle: '手机端插件开关与电脑节点远程启停',
+                  subtitle: '插件市场浏览、本地开关与节点热装/启停',
                   trailingValue: '${pluginPrefs.enabledCount}/3 已开',
                   onTap: onOpenPluginManager,
                 ),
+                if (onOpenStandalonePlugin != null)
+                  ..._buildQuickPluginLaunchStrip(),
               ],
               _InsetDivider(),
               _SettingsRow(
@@ -566,6 +572,71 @@ class MoreTab extends StatelessWidget {
       ),
     );
   }
+
+  List<Widget> _buildQuickPluginLaunchStrip() {
+    final quickPlugins = nodePlugins
+        .where((p) => p.supportsStandaloneView && !p.hasNativeMobileSupport)
+        .toList(growable: false);
+    if (quickPlugins.isEmpty) return const <Widget>[];
+    return <Widget>[
+      Padding(
+        padding: const EdgeInsets.fromLTRB(56, 0, 14, 11),
+        child: SizedBox(
+          height: 30,
+          child: ListView.separated(
+            scrollDirection: Axis.horizontal,
+            itemCount: quickPlugins.length,
+            separatorBuilder: (_, _) => const SizedBox(width: 7),
+            itemBuilder: (_, idx) {
+              final p = quickPlugins[idx];
+              return GestureDetector(
+                onTap: () {
+                  HapticFeedback.selectionClick();
+                  onOpenStandalonePlugin?.call(p);
+                },
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 5,
+                  ),
+                  decoration: BoxDecoration(
+                    color: MobileTheme.accentBg,
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        _quickPluginIcon(p.id),
+                        size: 13,
+                        color: MobileTheme.accent,
+                      ),
+                      const SizedBox(width: 4.5),
+                      Text(
+                        p.name,
+                        style: TextStyle(
+                          fontSize: 11.8,
+                          fontWeight: FontWeight.w600,
+                          color: MobileTheme.accent,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            },
+          ),
+        ),
+      ),
+    ];
+  }
+
+  IconData _quickPluginIcon(String id) => switch (id) {
+        'work-heatmap' => Icons.grid_view_rounded,
+        'wallpaper-studio' => Icons.wallpaper_rounded,
+        'im-file-sender' => Icons.send_to_mobile_rounded,
+        _ => Icons.extension_rounded,
+      };
 
   Widget _buildHeroNodeCard(Color sseColor) {
     final snap = snapshot;

@@ -26,6 +26,7 @@ class PluginManagerPage extends StatefulWidget {
     this.assistantName = '清禾',
     this.onSendInstallPromptToAssistant,
     this.onOpenPluginInWeb,
+    this.onUsePluginWithAssistant,
   });
 
   final SwarmApiClient api;
@@ -37,6 +38,7 @@ class PluginManagerPage extends StatefulWidget {
   final Future<void> Function(String prompt, String pluginName)?
       onSendInstallPromptToAssistant;
   final Future<void> Function(PluginRecord plugin)? onOpenPluginInWeb;
+  final Future<void> Function(PluginRecord plugin)? onUsePluginWithAssistant;
 
   @override
   State<PluginManagerPage> createState() => _PluginManagerPageState();
@@ -469,7 +471,6 @@ class _PluginManagerPageState extends State<PluginManagerPage> {
         onOpenInWeb: _installedById[plugin.pluginId] != null &&
                 _installedById[plugin.pluginId]!.enabled &&
                 plugin.hasFrontend &&
-                !plugin.hasNativeMobileSupport &&
                 widget.onOpenPluginInWeb != null
             ? () async {
                 final rec = _installedById[plugin.pluginId]!;
@@ -503,6 +504,10 @@ class _PluginManagerPageState extends State<PluginManagerPage> {
         'code-workspace' => (
             Icons.code_rounded,
             const Color(0xFF5856D6)
+          ),
+        'im-file-sender' => (
+            Icons.send_to_mobile_rounded,
+            const Color(0xFF30B0C7)
           ),
         _ => (Icons.extension_rounded, const Color(0xFF5856D6)),
       };
@@ -802,10 +807,11 @@ class _PluginManagerPageState extends State<PluginManagerPage> {
     final hasErr = p.backendError.isNotEmpty || p.manifestError.isNotEmpty;
     final hasUpdate = marketMatch != null &&
         marketMatch.statusAgainst(p) == MarketPluginStatus.updateAvailable;
-    final canOpenWeb = p.enabled &&
-        p.hasFrontend &&
+    final canOpenStandalone = p.supportsStandaloneView &&
         !p.hasNativeMobileSupport &&
         widget.onOpenPluginInWeb != null;
+    final canUseWithAssistant =
+        p.isAssistantOnly && widget.onUsePluginWithAssistant != null;
 
     return InkWell(
       onTap: busy
@@ -890,6 +896,44 @@ class _PluginManagerPageState extends State<PluginManagerPage> {
                             ),
                           ),
                         ),
+                      if (p.isDesktopOnly)
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 5.5,
+                            vertical: 1,
+                          ),
+                          decoration: BoxDecoration(
+                            color: MobileTheme.bgSubtle,
+                            borderRadius: BorderRadius.circular(5),
+                          ),
+                          child: Text(
+                            '仅电脑端',
+                            style: TextStyle(
+                              fontSize: 10,
+                              fontWeight: FontWeight.w600,
+                              color: MobileTheme.textMuted,
+                            ),
+                          ),
+                        ),
+                      if (p.hasAssistant && !p.hasFrontend)
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 5.5,
+                            vertical: 1,
+                          ),
+                          decoration: BoxDecoration(
+                            color: MobileTheme.jade.withValues(alpha: 0.13),
+                            borderRadius: BorderRadius.circular(5),
+                          ),
+                          child: Text(
+                            '助理技能',
+                            style: TextStyle(
+                              fontSize: 10,
+                              fontWeight: FontWeight.w600,
+                              color: MobileTheme.jade,
+                            ),
+                          ),
+                        ),
                     ],
                   ),
                   if (p.description.isNotEmpty) ...[
@@ -946,13 +990,21 @@ class _PluginManagerPageState extends State<PluginManagerPage> {
                             fg: Colors.white,
                             onTap: () => _installOrUpgradePlugin(marketMatch),
                           ),
-                        if (canOpenWeb)
+                        if (canOpenStandalone)
                           _PluginTinyAction(
-                            icon: Icons.open_in_new_rounded,
-                            label: '网页打开',
-                            bg: MobileTheme.bgSubtle,
-                            fg: MobileTheme.textSoft,
+                            icon: Icons.open_in_full_rounded,
+                            label: '打开',
+                            bg: MobileTheme.accentBg,
+                            fg: MobileTheme.accent,
                             onTap: () => widget.onOpenPluginInWeb!(p),
+                          ),
+                        if (canUseWithAssistant)
+                          _PluginTinyAction(
+                            icon: Icons.auto_awesome_rounded,
+                            label: '找${widget.assistantName}用',
+                            bg: MobileTheme.jade.withValues(alpha: 0.14),
+                            fg: MobileTheme.jade,
+                            onTap: () => widget.onUsePluginWithAssistant!(p),
                           ),
                         _PluginTinyAction(
                           icon: Icons.delete_outline_rounded,
@@ -1288,7 +1340,7 @@ class _PluginManagerPageState extends State<PluginManagerPage> {
                         ),
                       if (p.isDesktopOriented)
                         _PluginTinyPill(
-                          label: '电脑端增强',
+                          label: '仅电脑端',
                           bg: MobileTheme.bgSubtle,
                           fg: MobileTheme.textMuted,
                         ),
@@ -1721,9 +1773,15 @@ class _MarketPluginDetailSheet extends StatelessWidget {
                                   ),
                                 ),
                                 onPressed: onOpenInWeb,
-                                icon:
-                                    const Icon(Icons.open_in_new_rounded, size: 16),
-                                label: const Text('网页打开'),
+                                icon: Icon(
+                                  plugin.isDesktopOriented
+                                      ? Icons.desktop_mac_rounded
+                                      : Icons.open_in_full_rounded,
+                                  size: 16,
+                                ),
+                                label: Text(
+                                  plugin.isDesktopOriented ? '预览电脑版' : '打开插件',
+                                ),
                               ),
                             ),
                           if (onOpenInWeb != null && onUninstall != null)

@@ -1340,10 +1340,14 @@ class PluginRecord {
     this.version = '',
     this.author = '',
     this.description = '',
+    this.homepage = '',
+    this.uiTarget = 'all',
     this.enabled = false,
     this.hasFrontend = false,
     this.hasBackend = false,
     this.backendLoaded = false,
+    this.hasAssistant = false,
+    this.assistantSummary = '',
     this.backendError = '',
     this.manifestError = '',
   });
@@ -1353,29 +1357,48 @@ class PluginRecord {
   final String version;
   final String author;
   final String description;
+  final String homepage;
+  final String uiTarget;
   final bool enabled;
   final bool hasFrontend;
   final bool hasBackend;
   final bool backendLoaded;
+  final bool hasAssistant;
+  final String assistantSummary;
   final String backendError;
   final String manifestError;
 
   bool get hasNativeMobileSupport =>
       id == 'dafeiyu-pet' || id == 'token-receipt';
 
+  /// 是否属于电脑宽屏专属 UI 插件（对齐上游 `ui_target == "desktop_only"`）。
+  bool get isDesktopOnly =>
+      uiTarget == 'desktop_only' || id == 'code-workspace';
+
+  /// 是否适合通过单插件独立视图（`?plugin_only=<id>`）在手机端全屏打开。
+  bool get supportsStandaloneView => enabled && hasFrontend && !isDesktopOnly;
+
+  /// 是否为纯后端/助理技能类插件（无前端界面，可直接找常驻助理调用）。
+  bool get isAssistantOnly => enabled && !hasFrontend && hasAssistant;
+
   factory PluginRecord.fromJson(Map<String, dynamic> json) {
     final id = (json['id'] as String?)?.trim() ?? '';
     final name = (json['name'] as String?)?.trim() ?? '';
+    final rawTarget = (json['ui_target'] as String?)?.trim().toLowerCase() ?? '';
     return PluginRecord(
       id: id,
       name: name.isNotEmpty ? name : id,
       version: (json['version'] as String?)?.trim() ?? '',
       author: (json['author'] as String?)?.trim() ?? '',
       description: (json['description'] as String?)?.trim() ?? '',
+      homepage: (json['homepage'] as String?)?.trim() ?? '',
+      uiTarget: rawTarget == 'desktop_only' ? 'desktop_only' : 'all',
       enabled: json['enabled'] == true,
       hasFrontend: json['has_frontend'] == true,
       hasBackend: json['has_backend'] == true,
       backendLoaded: json['backend_loaded'] == true,
+      hasAssistant: json['has_assistant'] == true,
+      assistantSummary: (json['assistant_summary'] as String?)?.trim() ?? '',
       backendError: (json['backend_error'] as String?)?.trim() ?? '',
       manifestError: (json['manifest_error'] as String?)?.trim() ?? '',
     );
