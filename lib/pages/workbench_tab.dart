@@ -63,15 +63,61 @@ class _WorkbenchTabState extends State<WorkbenchTab> {
   String _query = '';
   final Set<String> _busyIds = <String>{};
 
+  // 缓存筛选与排序结果：仅在 snapshot 引用、筛选条件或关键词变化时重算，避免每次滚动/局部刷帧重复排序与拼串
+  DashboardSnapshot? _cachedSnapRef;
+  _InboxFilter? _cachedFilter;
+  bool? _cachedShowManual;
+  String? _cachedQuery;
+  List<ManagedWorkItem> _cachedFiltered = const <ManagedWorkItem>[];
+  int _cachedActiveCount = 0;
+  int _cachedAttnCount = 0;
+  int _cachedRunningCount = 0;
+  int _cachedHibernatedCount = 0;
+  int _cachedManualCount = 0;
+
+  void _ensureFilteredCache() {
+    if (identical(_cachedSnapRef, widget.snapshot) &&
+        _cachedFilter == _filter &&
+        _cachedShowManual == _showManual &&
+        _cachedQuery == _query) {
+      return;
+    }
+    _cachedSnapRef = widget.snapshot;
+    _cachedFilter = _filter;
+    _cachedShowManual = _showManual;
+    _cachedQuery = _query;
+
+    final all = widget.snapshot?.items ?? const <ManagedWorkItem>[];
+    final pool = _showManual ? all : all.where((i) => !i.isManual).toList();
+    var active = 0;
+    var attn = 0;
+    var running = 0;
+    var hibernated = 0;
+    for (final it in pool) {
+      if (it.isHibernated) {
+        hibernated++;
+      } else {
+        active++;
+      }
+      if (it.isAttentionRequired) attn++;
+      if (it.isRunning) running++;
+    }
+    var manual = 0;
+    for (final it in all) {
+      if (it.isManual && !it.isHibernated) manual++;
+    }
+    _cachedActiveCount = active;
+    _cachedAttnCount = attn;
+    _cachedRunningCount = running;
+    _cachedHibernatedCount = hibernated;
+    _cachedManualCount = manual;
+    _cachedFiltered = _filteredItems(pool);
+  }
+
   @override
   void dispose() {
     _searchCtrl.dispose();
     super.dispose();
-  }
-
-  List<ManagedWorkItem> _visiblePool() {
-    final all = widget.snapshot?.items ?? const <ManagedWorkItem>[];
-    return _showManual ? all : all.where((i) => !i.isManual).toList();
   }
 
   List<ManagedWorkItem> _filteredItems(List<ManagedWorkItem> pool) {
@@ -162,15 +208,15 @@ class _WorkbenchTabState extends State<WorkbenchTab> {
   @override
   Widget build(BuildContext context) {
     MobileTheme.watch(context);
+    _ensureFilteredCache();
     final all = widget.snapshot?.items ?? const <ManagedWorkItem>[];
-    final pool = _visiblePool();
-    final activeCount = pool.where((i) => !i.isHibernated).length;
-    final attnCount = pool.where((i) => i.isAttentionRequired).length;
-    final runningCount = pool.where((i) => i.isRunning).length;
-    final hibernatedCount = pool.where((i) => i.isHibernated).length;
-    final manualCount = all.where((i) => i.isManual && !i.isHibernated).length;
+    final activeCount = _cachedActiveCount;
+    final attnCount = _cachedAttnCount;
+    final runningCount = _cachedRunningCount;
+    final hibernatedCount = _cachedHibernatedCount;
+    final manualCount = _cachedManualCount;
 
-    final filtered = _filteredItems(pool);
+    final filtered = _cachedFiltered;
     final isOnline = widget.sseState == SseConnectionState.connected;
 
     return Scaffold(
@@ -506,13 +552,15 @@ class _WorkbenchTabState extends State<WorkbenchTab> {
                                 itemCount: filtered.length,
                                 itemBuilder: (_, idx) {
                                   final it = filtered[idx];
-                                  final row = _InboxRow(
-                                    item: it,
-                                    prediction: widget.predictions[it.workId],
-                                    localDraft: widget.localDrafts[it.workId],
-                                    busy: _busyIds.contains(it.workId),
-                                    onTap: () => widget.onOpenSession(it),
-                                    onWake: () => _wakeItem(it),
+                                  final row = RepaintBoundary(
+                                    child: _InboxRow(
+                                      item: it,
+                                      prediction: widget.predictions[it.workId],
+                                      localDraft: widget.localDrafts[it.workId],
+                                      busy: _busyIds.contains(it.workId),
+                                      onTap: () => widget.onOpenSession(it),
+                                      onWake: () => _wakeItem(it),
+                                    ),
                                   );
                                   if (it.isManual) return row;
                                   return Dismissible(

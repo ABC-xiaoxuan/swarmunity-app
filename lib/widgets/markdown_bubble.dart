@@ -275,6 +275,15 @@ class ChatMessageBubble extends StatelessWidget {
                     height: 1.5,
                   ),
                 )
+              else if (message.streaming)
+                _StreamingMarkdownBody(
+                  data: message.text,
+                  api: api,
+                  baseDir: baseDir,
+                  themeKey:
+                      '${MobileTheme.mode.name}_${MobileTheme.isDark ? 'd' : 'l'}',
+                  onCopyCode: (code) => _copyText(context, code, '已复制代码块'),
+                )
               else
                 _CachedMarkdownBody(
                   data: message.text,
@@ -442,6 +451,49 @@ class ChatMessageBubble extends StatelessWidget {
     );
   }
 
+  /// 将长 Markdown 文本按顶层空行切成独立语义块（完整保护围栏代码块与连续表格不被截断），
+  /// 用于流式输出时将已完成的段落与代码块锁进缓存、仅增量重排末尾正在吐字的段落，把 O(N²) 解析压降为 O(1)。
+  static List<String> splitMarkdownBlocks(String text) {
+    if (text.isEmpty) return const <String>[];
+    final lines = text.split('\n');
+    final blocks = <String>[];
+    final buf = StringBuffer();
+    String? activeFence;
+
+    void flush() {
+      final chunk = buf.toString().trim();
+      if (chunk.isNotEmpty) {
+        blocks.add(chunk);
+      }
+      buf.clear();
+    }
+
+    for (var i = 0; i < lines.length; i++) {
+      final line = lines[i];
+      final trimmedLeft = line.trimLeft();
+
+      if (activeFence == null) {
+        if (trimmedLeft.startsWith('```')) {
+          activeFence = '```';
+        } else if (trimmedLeft.startsWith('~~~')) {
+          activeFence = '~~~';
+        }
+      } else if (trimmedLeft.startsWith(activeFence)) {
+        activeFence = null;
+      }
+
+      if (activeFence == null && line.trim().isEmpty) {
+        flush();
+        continue;
+      }
+
+      if (buf.isNotEmpty) buf.write('\n');
+      buf.write(line);
+    }
+    flush();
+    return blocks;
+  }
+
   static final Map<String, MarkdownStyleSheet> _styleSheetCache =
       <String, MarkdownStyleSheet>{};
 
@@ -555,10 +607,10 @@ class ChatMessageBubble extends StatelessWidget {
   }
 }
 
-/// 记忆化 Markdown 子树缓存：仅当 `data`、`baseDir` 或主题改变时重建 `MarkdownBody`，
-/// 避免流式输出或页面局部刷新时对屏幕上所有历史 AI 气泡反复重新解析 Markdown AST。
-class _CachedMarkdownBody extends StatefulWidget {
-  const _CachedMarkdownBody({
+/// 流式输出专用按块增量渲染器：已完成的段落与代码块以内容哈希为 Key 锁定缓存不再重算，
+/// 流式期间关闭高开销的 `SelectableText` 控制器（吐字结束后自动恢复可选中），彻底消除长回复吐字掉帧。
+class _StreamingMarkdownBody extends StatelessWidget {
+  const _StreamingMarkdownBody({
     required this.data,
     required this.api,
     required this.baseDir,
@@ -573,6 +625,62 @@ class _CachedMarkdownBody extends StatefulWidget {
   final ValueChanged<String> onCopyCode;
 
   @override
+  Widget build(BuildContext context) {
+    final blocks = ChatMessageBubble.splitMarkdownBlocks(data);
+    if (blocks.length <= 1) {
+      return _CachedMarkdownBody(
+        data: data,
+        api: api,
+        baseDir: baseDir,
+        themeKey: themeKey,
+        selectable: false,
+        onCopyCode: onCopyCode,
+      );
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        for (var i = 0; i < blocks.length; i++)
+          Padding(
+            padding: EdgeInsets.only(bottom: i < blocks.length - 1 ? 8 : 0),
+            child: _CachedMarkdownBody(
+              key: i < blocks.length - 1
+                  ? ValueKey<String>('sblk_${i}_${blocks[i].hashCode}')
+                  : const ValueKey<String>('sblk_tail'),
+              data: blocks[i],
+              api: api,
+              baseDir: baseDir,
+              themeKey: themeKey,
+              selectable: false,
+              onCopyCode: onCopyCode,
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+/// 记忆化 Markdown 子树缓存：仅当 `data`、`baseDir`、`selectable` 或主题改变时重建 `MarkdownBody`，
+/// 避免流式输出或页面局部刷新时对屏幕上所有历史 AI 气泡反复重新解析 Markdown AST。
+class _CachedMarkdownBody extends StatefulWidget {
+  const _CachedMarkdownBody({
+    super.key,
+    required this.data,
+    required this.api,
+    required this.baseDir,
+    required this.themeKey,
+    this.selectable = true,
+    required this.onCopyCode,
+  });
+
+  final String data;
+  final SwarmApiClient api;
+  final String? baseDir;
+  final String themeKey;
+  final bool selectable;
+  final ValueChanged<String> onCopyCode;
+
+  @override
   State<_CachedMarkdownBody> createState() => _CachedMarkdownBodyState();
 }
 
@@ -581,19 +689,22 @@ class _CachedMarkdownBodyState extends State<_CachedMarkdownBody> {
   String? _cachedData;
   String? _cachedBaseDir;
   String? _cachedThemeKey;
+  bool? _cachedSelectable;
 
   @override
   Widget build(BuildContext context) {
     if (_cached == null ||
         _cachedData != widget.data ||
         _cachedBaseDir != widget.baseDir ||
-        _cachedThemeKey != widget.themeKey) {
+        _cachedThemeKey != widget.themeKey ||
+        _cachedSelectable != widget.selectable) {
       _cachedData = widget.data;
       _cachedBaseDir = widget.baseDir;
       _cachedThemeKey = widget.themeKey;
+      _cachedSelectable = widget.selectable;
       _cached = MarkdownBody(
         data: widget.data,
-        selectable: true,
+        selectable: widget.selectable,
         softLineBreak: true,
         builders: <String, MarkdownElementBuilder>{
           'pre': _CodeBlockBuilder(onCopy: widget.onCopyCode),

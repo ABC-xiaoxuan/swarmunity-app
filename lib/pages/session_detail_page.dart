@@ -94,6 +94,8 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
   int _lastKnownMsgCount = -1;
   bool _wasRunning = false;
   final List<_PendingUploadImage> _pendingImages = <_PendingUploadImage>[];
+  final ValueNotifier<ChatMessage?> _streamingNotifier =
+      ValueNotifier<ChatMessage?>(null);
   Timer? _draftDebounce;
   bool _restoringDraft = false;
   bool _draftDirty = false;
@@ -105,6 +107,7 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
     super.initState();
     _item = widget.initialItem ??
         widget.getLatestSnapshot()?.findItem(widget.workId);
+    _streamingNotifier.value = _item?.worker?.streamingMessage;
     _prediction = widget.enablePredictions ? widget.initialPrediction : null;
     _lastKnownMsgCount = _item?.messageCount ?? -1;
     _wasRunning = _item?.isRunning ?? false;
@@ -131,6 +134,7 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
       AudioRecorderService.cancelRecording();
     }
     _snapSub?.cancel();
+    _streamingNotifier.dispose();
     _inputCtrl.removeListener(_onDraftTextChanged);
     _scrollCtrl.dispose();
     _inputCtrl.dispose();
@@ -305,11 +309,11 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
     }
   }
 
-  /// 精准增量比对：当仅是「其他会话」触发 SSE 快照推送时，跳过整页 `setState`，砍掉 90%+ 无效重绘。
-  bool _hasRelevantItemChanged(ManagedWorkItem? prev, ManagedWorkItem next) {
+  /// 精准增量比对：拆分「页面元信息变更」与「纯流式吐字变更」，
+  /// 纯流式吐字走 `_streamingNotifier` 局部刷新单气泡，彻底跳过整页 `setState`。
+  bool _hasHeaderOrMetaChanged(ManagedWorkItem? prev, ManagedWorkItem next) {
     if (prev == null) return true;
-    if (prev.updatedAt != next.updatedAt ||
-        prev.title != next.title ||
+    if (prev.title != next.title ||
         prev.state != next.state ||
         prev.displayState != next.displayState ||
         prev.messageCount != next.messageCount ||
@@ -347,21 +351,21 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
           pw.pendingPermission?.permId != nw.pendingPermission?.permId) {
         return true;
       }
-      final ps = pw.streamingMessage;
-      final ns = nw.streamingMessage;
-      if ((ps == null) != (ns == null)) return true;
-      if (ps != null && ns != null) {
-        if (ps.id != ns.id ||
-            ps.text.length != ns.text.length ||
-            ps.thinking.length != ns.thinking.length ||
-            ps.tools.length != ns.tools.length ||
-            ps.progressLogs.length != ns.progressLogs.length ||
-            ps.text != ns.text) {
-          return true;
-        }
-      }
     }
     return false;
+  }
+
+  bool _hasStreamingChanged(ManagedWorkItem? prev, ManagedWorkItem next) {
+    final ps = prev?.worker?.streamingMessage;
+    final ns = next.worker?.streamingMessage;
+    if ((ps == null) != (ns == null)) return true;
+    if (ps == null || ns == null) return false;
+    return ps.id != ns.id ||
+        ps.text.length != ns.text.length ||
+        ps.thinking.length != ns.thinking.length ||
+        ps.tools.length != ns.tools.length ||
+        ps.progressLogs.length != ns.progressLogs.length ||
+        ps.text != ns.text;
   }
 
   void _onSnapshotUpdate(DashboardSnapshot snap) {
@@ -370,14 +374,24 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
 
     final prevCount = _lastKnownMsgCount;
     final prevRunning = _wasRunning;
-    final changed = _hasRelevantItemChanged(_item, nextItem);
+    final metaChanged = _hasHeaderOrMetaChanged(_item, nextItem);
+    final streamChanged = _hasStreamingChanged(_item, nextItem);
     _lastKnownMsgCount = nextItem.messageCount;
     _wasRunning = nextItem.isRunning;
 
-    if (changed) {
+    if (streamChanged) {
+      _streamingNotifier.value = nextItem.worker?.streamingMessage;
+    }
+
+    if (metaChanged ||
+        (_messages.isEmpty && streamChanged) ||
+        (_searchOpen && _searchQuery.trim().isNotEmpty && streamChanged)) {
       setState(() {
         _item = nextItem;
       });
+    } else if (streamChanged) {
+      // 纯流式吐字帧：不触发整页 setState，由 ValueListenableBuilder 仅重绘末尾 1 个流式气泡
+      _item = nextItem;
     }
 
     if ((prevCount >= 0 && nextItem.messageCount != prevCount) ||
@@ -393,7 +407,7 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
           if (mounted) _loadPrediction();
         });
       }
-    } else if (changed &&
+    } else if (streamChanged &&
         nextItem.worker?.streamingMessage != null &&
         !_showScrollToBottom) {
       _scrollToBottomSoon();
@@ -1277,10 +1291,72 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
                     ListView.builder(
                       controller: _scrollCtrl,
                       reverse: true,
+                      addAutomaticKeepAlives: false,
+                      scrollCacheExtent: const ScrollCacheExtent.pixels(600),
                       padding: const EdgeInsets.fromLTRB(10, 10, 10, 14),
-                      itemCount: messages.length + (_hasMore ? 1 : 0),
+                      itemCount: (_searchOpen && _searchQuery.trim().isNotEmpty)
+                          ? messages.length + (_hasMore ? 1 : 0)
+                          : _messages.length + 1 + (_hasMore ? 1 : 0),
                       itemBuilder: (_, idx) {
-                        if (_hasMore && idx == messages.length) {
+                        final searching =
+                            _searchOpen && _searchQuery.trim().isNotEmpty;
+                        if (searching) {
+                          if (_hasMore && idx == messages.length) {
+                            return Padding(
+                              padding: const EdgeInsets.only(bottom: 10),
+                              child: Center(
+                                child: OutlinedButton(
+                                  onPressed: _loadingOlder
+                                      ? null
+                                      : () {
+                                          setState(() => _loadingOlder = true);
+                                          _fetchMessages(
+                                            limit: 0,
+                                            scrollToBottom: false,
+                                          );
+                                        },
+                                  child: Text(
+                                    _loadingOlder ? '加载中…' : '加载更早的消息',
+                                  ),
+                                ),
+                              ),
+                            );
+                          }
+                          final msg = messages[messages.length - 1 - idx];
+                          return ChatMessageBubble(
+                            key: ValueKey<String>(msg.id),
+                            message: msg,
+                            api: widget.api,
+                            assistantLabel: item?.engineLabel ?? 'Agent',
+                            baseDir: item?.cwd,
+                            onQuote: _quoteIntoInput,
+                          );
+                        }
+
+                        // 非搜索态：idx == 0 为隔离的流式气泡监听槽，吐字仅重建此单节点
+                        if (idx == 0) {
+                          return ValueListenableBuilder<ChatMessage?>(
+                            valueListenable: _streamingNotifier,
+                            builder: (_, streamMsg, _) {
+                              if (streamMsg == null) {
+                                return const SizedBox.shrink();
+                              }
+                              return ChatMessageBubble(
+                                key: ValueKey<String>(
+                                  'stream_${streamMsg.id}',
+                                ),
+                                message: streamMsg,
+                                api: widget.api,
+                                assistantLabel: item?.engineLabel ?? 'Agent',
+                                baseDir: item?.cwd,
+                                onQuote: _quoteIntoInput,
+                              );
+                            },
+                          );
+                        }
+
+                        final histIdx = idx - 1;
+                        if (_hasMore && histIdx == _messages.length) {
                           return Padding(
                             padding: const EdgeInsets.only(bottom: 10),
                             child: Center(
@@ -1299,8 +1375,12 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
                             ),
                           );
                         }
-                        final msg = messages[messages.length - 1 - idx];
+                        final msg = _messages[_messages.length - 1 - histIdx];
+                        if (msg.streaming && _streamingNotifier.value != null) {
+                          return const SizedBox.shrink();
+                        }
                         return ChatMessageBubble(
+                          key: ValueKey<String>(msg.id),
                           message: msg,
                           api: widget.api,
                           assistantLabel: item?.engineLabel ?? 'Agent',

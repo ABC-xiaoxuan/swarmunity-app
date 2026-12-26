@@ -39,8 +39,10 @@ class SwarmSseClient {
   bool _paused = false;
   HttpClient? _activeClient;
 
-  // 180ms 尾沿合并节流，始终只解析最新一帧，丢弃被追赶的中间陈旧帧
+  // 180ms 尾沿合并节流，始终只解析最新一帧，丢弃被追赶的中间陈旧帧；
+  // 同时记录最近成功解析的原始载荷，完全一致的重复推送零开销跳过。
   String? _pendingRawPayload;
+  String? _lastDecodedPayload;
   Timer? _throttleTimer;
   bool _decodingFrame = false;
 
@@ -199,6 +201,12 @@ class SwarmSseClient {
   void _enqueueDataFrame(String payload) {
     final trimmed = payload.trim();
     if (!trimmed.startsWith('{') || !trimmed.contains('"items"')) return;
+    if (_pendingRawPayload == null &&
+        _lastDecodedPayload != null &&
+        trimmed.length == _lastDecodedPayload!.length &&
+        trimmed == _lastDecodedPayload) {
+      return;
+    }
     _pendingRawPayload = trimmed;
     if (_throttleTimer != null) return;
     _throttleTimer = Timer(const Duration(milliseconds: 180), () {
@@ -212,15 +220,18 @@ class SwarmSseClient {
     final payload = _pendingRawPayload;
     if (payload == null) return;
     _pendingRawPayload = null;
+    if (_lastDecodedPayload != null &&
+        payload.length == _lastDecodedPayload!.length &&
+        payload == _lastDecodedPayload) {
+      return;
+    }
     _decodingFrame = true;
     try {
-      final map = await decodeJsonMapAsync(payload);
+      final snap = await decodeDashboardSnapshotAsync(payload);
       if (_disposed || _paused) return;
-      if (map.containsKey('items')) {
-        final snap = DashboardSnapshot.fromJson(map);
-        if (!_disposed && !_paused) {
-          _snapshotCtrl.add(snap);
-        }
+      if (snap != null) {
+        _lastDecodedPayload = payload;
+        _snapshotCtrl.add(snap);
       }
     } catch (_) {
       // 忽略 keepalive 或非快照事件

@@ -34,13 +34,17 @@ class WhaleGirlSpriteView extends StatefulWidget {
 }
 
 class _WhaleGirlSpriteViewState extends State<WhaleGirlSpriteView>
-    with SingleTickerProviderStateMixin, WidgetsBindingObserver {
+    with WidgetsBindingObserver {
   ui.Image? _image;
   Timer? _frameTimer;
+  Timer? _motionTimer;
   int _frameIndex = 0;
   bool _pingPongForward = true;
   bool _appForeground = true;
-  late final AnimationController _motionCtrl;
+  /// 低功耗步进相位（空闲态 ~6 FPS、互动态 ~12 FPS），替代 120Hz 满频 Ticker，
+  /// 将待机 GPU 提交频率降低约 90%+，并允许 LTPO 高刷屏自动回落低刷新率省电。
+  final ValueNotifier<int> _motionTick = ValueNotifier<int>(0);
+  int _motionIntervalMs = 0;
 
   WhaleGirlAnimSpec get _spec =>
       kWhaleGirlAnims[widget.animState] ?? kWhaleGirlAnims['idle']!;
@@ -51,26 +55,35 @@ class _WhaleGirlSpriteViewState extends State<WhaleGirlSpriteView>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    _motionCtrl = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 2200),
-    );
     _loadSprite();
     _syncAnimationRunning();
   }
 
+  int _desiredMotionIntervalMs() {
+    final m = _spec.motion;
+    if (m == 'shake' || m == 'tilt') return 80; // ~12.5 FPS 轻快互动
+    if (m == 'float' || m == 'wiggle') return 120; // ~8.3 FPS 柔和浮动
+    return 180; // ~5.5 FPS 极低功耗静态呼吸
+  }
+
   void _syncAnimationRunning() {
     if (_shouldAnimate) {
-      if (!_motionCtrl.isAnimating) {
-        _motionCtrl.repeat();
+      final targetMs = _desiredMotionIntervalMs();
+      if (_motionTimer == null || _motionIntervalMs != targetMs) {
+        _motionTimer?.cancel();
+        _motionIntervalMs = targetMs;
+        _motionTimer = Timer.periodic(Duration(milliseconds: targetMs), (_) {
+          if (!mounted || !_shouldAnimate) return;
+          _motionTick.value = (_motionTick.value + 1) % 24;
+        });
       }
       if (_frameTimer == null) {
         _scheduleNextFrame();
       }
     } else {
-      if (_motionCtrl.isAnimating) {
-        _motionCtrl.stop();
-      }
+      _motionTimer?.cancel();
+      _motionTimer = null;
+      _motionIntervalMs = 0;
       _frameTimer?.cancel();
       _frameTimer = null;
     }
@@ -164,7 +177,8 @@ class _WhaleGirlSpriteViewState extends State<WhaleGirlSpriteView>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _frameTimer?.cancel();
-    _motionCtrl.dispose();
+    _motionTimer?.cancel();
+    _motionTick.dispose();
     super.dispose();
   }
 
@@ -178,34 +192,34 @@ class _WhaleGirlSpriteViewState extends State<WhaleGirlSpriteView>
         widget.animState != 'drag';
 
     return RepaintBoundary(
-      child: AnimatedBuilder(
-      animation: _motionCtrl,
-      builder: (context, child) {
-        final t = _motionCtrl.value * 2 * math.pi;
-        double dx = 0;
-        double dy = 0;
-        double angle = 0;
-        switch (spec.motion) {
-          case 'float':
-            dy = math.sin(t) * 3.0;
-          case 'tilt':
-            angle = math.sin(t * 2) * 0.14;
-          case 'shake':
-            dx = math.sin(t * 4) * 2.5;
-          case 'wiggle':
-            angle = math.sin(t * 1.5) * 0.06;
-          default:
-            dy = math.sin(t) * 1.4;
-        }
+      child: ValueListenableBuilder<int>(
+        valueListenable: _motionTick,
+        builder: (context, step, child) {
+          final t = (step / 24.0) * 2 * math.pi;
+          double dx = 0;
+          double dy = 0;
+          double angle = 0;
+          switch (spec.motion) {
+            case 'float':
+              dy = math.sin(t) * 2.6;
+            case 'tilt':
+              angle = math.sin(t * 2) * 0.13;
+            case 'shake':
+              dx = math.sin(t * 4) * 2.2;
+            case 'wiggle':
+              angle = math.sin(t * 1.5) * 0.055;
+            default:
+              dy = math.sin(t) * 1.2;
+          }
 
-        return Transform.translate(
-          offset: Offset(dx, dy),
-          child: Transform.rotate(
-            angle: angle,
-            child: child,
-          ),
-        );
-      },
+          return Transform.translate(
+            offset: Offset(dx, dy),
+            child: Transform.rotate(
+              angle: angle,
+              child: child,
+            ),
+          );
+        },
       child: SizedBox(
         width: widget.size,
         height: widget.size,

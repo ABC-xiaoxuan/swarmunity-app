@@ -61,6 +61,13 @@ android {
 
     buildTypes {
         release {
+            // 开启 R8 代码混淆/裁剪与无用资源移除，显著缩小 DEX/APK 体积并加快 ART 冷启动类加载
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
             signingConfig = if (hasReleaseKeystore) {
                 signingConfigs.getByName("release")
             } else {

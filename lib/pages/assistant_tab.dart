@@ -39,6 +39,7 @@ class AssistantTab extends StatefulWidget {
     required this.onOpenWebFallback,
     this.storage,
     this.incomingShareNotifier,
+    this.isActive = true,
     this.onOpenStyleMirror,
     this.onRefreshBrand,
   });
@@ -50,6 +51,7 @@ class AssistantTab extends StatefulWidget {
   final VoidCallback onOpenWebFallback;
   final NodeStorage? storage;
   final ValueNotifier<SharedPayload?>? incomingShareNotifier;
+  final bool isActive;
   final VoidCallback? onOpenStyleMirror;
   final Future<void> Function()? onRefreshBrand;
 
@@ -71,6 +73,7 @@ class _AssistantTabState extends State<AssistantTab> {
   bool _showScrollToBottom = false;
   String? _error;
   Timer? _pollTimer;
+  int _pollIntervalMs = 0;
   bool _fetchingState = false;
   final List<_PendingAssistantImage> _pendingImages = <_PendingAssistantImage>[];
   Timer? _draftDebounce;
@@ -336,16 +339,34 @@ class _AssistantTabState extends State<AssistantTab> {
     }
   }
 
+  @override
+  void didUpdateWidget(covariant AssistantTab oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.isActive != widget.isActive) {
+      final running = _state?.running ?? false;
+      _syncPolling(running);
+      if (widget.isActive) {
+        _loadState();
+      }
+    }
+  }
+
   void _syncPolling(bool running) {
-    if (running) {
-      _pollTimer ??= Timer.periodic(
-        const Duration(milliseconds: 900),
-        (_) => _loadState(),
-      );
-    } else {
+    if (!running) {
       _pollTimer?.cancel();
       _pollTimer = null;
+      _pollIntervalMs = 0;
+      return;
     }
+    // 当前标签可见时 900ms 流畅刷新，切到其他标签时自动降频至 4500ms 省电省流量
+    final targetMs = widget.isActive ? 900 : 4500;
+    if (_pollTimer != null && _pollIntervalMs == targetMs) return;
+    _pollTimer?.cancel();
+    _pollIntervalMs = targetMs;
+    _pollTimer = Timer.periodic(
+      Duration(milliseconds: targetMs),
+      (_) => _loadState(),
+    );
   }
 
   void _scrollToBottomSoon() {
@@ -880,16 +901,24 @@ class _AssistantTabState extends State<AssistantTab> {
                                 ListView.builder(
                                   controller: _scrollCtrl,
                                   reverse: true,
+                                  addAutomaticKeepAlives: false,
+                                  scrollCacheExtent:
+                                      const ScrollCacheExtent.pixels(600),
                                   padding:
                                       const EdgeInsets.fromLTRB(12, 8, 12, 12),
                                   itemCount: messages.length,
-                                  itemBuilder: (_, idx) => ChatMessageBubble(
-                                    message:
-                                        messages[messages.length - 1 - idx],
-                                    api: widget.api,
-                                    assistantLabel: widget.brand.assistantName,
-                                    onQuote: _quoteIntoInput,
-                                  ),
+                                  itemBuilder: (_, idx) {
+                                    final m =
+                                        messages[messages.length - 1 - idx];
+                                    return ChatMessageBubble(
+                                      key: ValueKey<String>(m.id),
+                                      message: m,
+                                      api: widget.api,
+                                      assistantLabel:
+                                          widget.brand.assistantName,
+                                      onQuote: _quoteIntoInput,
+                                    );
+                                  },
                                 ),
                                 if (_showScrollToBottom)
                                   Positioned(

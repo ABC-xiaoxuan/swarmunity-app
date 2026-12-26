@@ -76,6 +76,7 @@ class _NativeShellPageState extends State<NativeShellPage>
   CacheStats? _cacheStats;
 
   int _tabIndex = 0; // 0 = 会话, 1 = 提示板, 2 = 助理, 3 = 设置
+  final Set<int> _mountedTabs = <int>{0};
   final ScrollController _workbenchScrollCtrl = ScrollController();
   DashboardSnapshot? _snapshot;
   SseConnectionState _sseState = SseConnectionState.connecting;
@@ -111,6 +112,8 @@ class _NativeShellPageState extends State<NativeShellPage>
   final Set<String> _seenAlertIds = <String>{};
   String? _activeDetailWorkId;
   int _activeSubRoutes = 0;
+  bool _dirtySnapshotWhileCovered = false;
+  Timer? _bgHandoffTimer;
   DateTime? _lastBackPressAt;
   DateTime? _lastSnapshotAt;
 
@@ -145,6 +148,7 @@ class _NativeShellPageState extends State<NativeShellPage>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _petTransientTimer?.cancel();
+    _bgHandoffTimer?.cancel();
     _workbenchScrollCtrl.dispose();
     _assistantShareNotifier.dispose();
     _petScheduler.dispose();
@@ -162,14 +166,25 @@ class _NativeShellPageState extends State<NativeShellPage>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.hidden) {
-      // 切到后台时若原生后台保活监听已开启，暂停前台 Dart SSE，避免双长连接耗电
+      // 前后台单连接无缝接力：切到后台时立即暂停前台 Dart SSE 并交由原生保活服务接管，
+      // 彻底消除前后台同时拉取双份 SSE 流量与双倍耗电。
+      _bgHandoffTimer?.cancel();
+      _bgHandoffTimer = null;
+      _sse.pause();
       if (_bgNotificationsEnabled) {
-        _sse.pause();
+        unawaited(_syncBackgroundNotificationMonitor(true));
       }
       return;
     }
     if (state == AppLifecycleState.resumed && mounted) {
       _sse.resume();
+      // 回到前台延迟 1.5 秒等前台 SSE 稳连后再停掉原生后台连接，做到零通知空窗
+      _bgHandoffTimer?.cancel();
+      _bgHandoffTimer = Timer(const Duration(milliseconds: 1500), () {
+        if (mounted) {
+          unawaited(NotificationService.stopBackgroundMonitor());
+        }
+      });
       unawaited(_refreshBatteryStatus());
       final stale = _lastSnapshotAt == null ||
           DateTime.now().difference(_lastSnapshotAt!) >
@@ -191,8 +206,11 @@ class _NativeShellPageState extends State<NativeShellPage>
       return await Navigator.of(context).push<T>(route);
     } finally {
       if (mounted) {
+        final nextDepth = _activeSubRoutes > 0 ? _activeSubRoutes - 1 : 0;
+        final needsFlush = _dirtySnapshotWhileCovered && nextDepth == 0;
         setState(() {
-          _activeSubRoutes = _activeSubRoutes > 0 ? _activeSubRoutes - 1 : 0;
+          _activeSubRoutes = nextDepth;
+          if (needsFlush) _dirtySnapshotWhileCovered = false;
         });
       }
     }
@@ -245,9 +263,13 @@ class _NativeShellPageState extends State<NativeShellPage>
     }
     _petScheduler.update(notificationsEnabled: petNotify);
 
-    // 2. 首屏优先：立即启动 SSE 实时流并拉取首屏会话快照与品牌，不被慢接口（天气/用量/镜像）阻塞
+    // 2. 首屏优先：立即启动前台 SSE 实时流并拉取首屏会话快照与品牌；
+    // 前台运行期间停用重复的原生后台保活连接（切后台时自动无缝接管），流量与耗电减半。
     _sse.start();
-    unawaited(_syncBackgroundNotificationMonitor(bgEnabled));
+    if (bgEnabled) {
+      unawaited(NotificationService.ensurePermission());
+    }
+    unawaited(NotificationService.stopBackgroundMonitor());
     await Future.wait<void>([
       _refreshSnapshot(),
       _loadBrand(retryOnceOnNull: true),
@@ -636,7 +658,13 @@ class _NativeShellPageState extends State<NativeShellPage>
     final newlyFinished = snap.items.any(
       (i) => prevRunningIds.contains(i.workId) && !i.isRunning,
     );
-    setState(() => _snapshot = snap);
+    if (_activeSubRoutes > 0) {
+      // 当前被会话详情/文件查看器等子页面完全覆盖，避免后台白白重绘底层 4 个标签页，返回时再一次性刷新
+      _snapshot = snap;
+      _dirtySnapshotWhileCovered = true;
+    } else {
+      setState(() => _snapshot = snap);
+    }
     if (newlyFinished) {
       if (_pluginPrefs.petEnabled && _petState != null) {
         _showPetReaction('celebrate', '耶！有后台任务刚跑完啦，快去验收战果吧 🎉');
@@ -707,9 +735,14 @@ class _NativeShellPageState extends State<NativeShellPage>
     await widget.storage.setBackgroundNotificationsEnabled(enabled);
     if (!mounted) return;
     setState(() => _bgNotificationsEnabled = enabled);
-    await _syncBackgroundNotificationMonitor(enabled);
+    // 前台由当前单条 SSE 实时推送提醒，切到后台/锁屏时自动启动原生保活服务接管
+    if (!enabled) {
+      await NotificationService.stopBackgroundMonitor();
+    }
     _showSnack(
-      enabled ? '已开启后台保活通知（锁屏也可收提醒）' : '已关闭后台保活通知（前台仍可弹系统通知）',
+      enabled
+          ? '已开启后台保活通知（切后台或锁屏自动接管，前台单连接更省电）'
+          : '已关闭后台保活通知（前台仍可弹系统通知）',
     );
   }
 
@@ -907,7 +940,10 @@ class _NativeShellPageState extends State<NativeShellPage>
                     ),
                     onTap: () {
                       Navigator.of(ctx).pop();
-                      setState(() => _tabIndex = 2);
+                      setState(() {
+                        _mountedTabs.add(2);
+                        _tabIndex = 2;
+                      });
                       _assistantShareNotifier.value = payload;
                     },
                   ),
@@ -1438,81 +1474,91 @@ class _NativeShellPageState extends State<NativeShellPage>
                     onOpenNewModal: _openNewOrAdoptModal,
                     scrollController: _workbenchScrollCtrl,
                   ),
-                  RadarTab(
-                    api: _api,
-                    brand: _brand,
-                    radar: _radar,
-                    onRefresh: _loadRadar,
-                  ),
-                  AssistantTab(
-                    api: _api,
-                    brand: _brand,
-                    a2aUnreadCount: _a2aUnreadCount,
-                    onOpenA2A: _openA2AInbox,
-                    onOpenWebFallback: _openWebFallback,
-                    storage: widget.storage,
-                    incomingShareNotifier: _assistantShareNotifier,
-                    onOpenStyleMirror: _pluginPrefs.styleMirrorEnabled
-                        ? _openStyleMirror
-                        : null,
-                    onRefreshBrand: () => _loadBrand(),
-                  ),
-                  MoreTab(
-                    node: widget.node,
-                    storage: widget.storage,
-                    snapshot: _snapshot,
-                    sseState: _sseState,
-                    usage: _usage,
-                    loadingUsage: _loadingUsage,
-                    a2aUnreadCount: _a2aUnreadCount,
-                    bgNotificationsEnabled: _bgNotificationsEnabled,
-                    appVersion: _appVersion,
-                    otaManifestUrl: _otaManifestUrl,
-                    otaAutoCheck: _otaAutoCheck,
-                    checkingOta: _checkingOta,
-                    styleMirror:
-                        _pluginPrefs.styleMirrorEnabled ? _styleMirror : null,
-                    onOpenStyleMirror: _pluginPrefs.styleMirrorEnabled
-                        ? _openStyleMirror
-                        : null,
-                    petState: _pluginPrefs.petEnabled ? _petState : null,
-                    petWeather: _pluginPrefs.petEnabled ? _petWeather : null,
-                    onOpenPetSheet:
-                        (_pluginPrefs.petEnabled && _petState != null)
-                            ? _openPetSheet
-                            : null,
-                    pluginPrefs: _pluginPrefs,
-                    onOpenPluginManager: _openPluginManager,
-                    batteryExempt: _batteryExempt,
-                    onOpenBatteryGuide: _openBatteryKeepAliveSheet,
-                    cacheSizeLabel: _cacheStats != null
-                        ? CacheStats.formatBytes(_cacheStats!.totalBytes)
-                        : null,
-                    onOpenCacheManager: _openCacheManagerSheet,
-                    onRefreshUsage: () => _loadUsage(forceRefresh: true),
-                    onOpenDetailedUsage: () =>
-                        _openUsageOrReceiptModal(initialTab: 0),
-                    onOpenTokenReceipt: () =>
-                        _openUsageOrReceiptModal(initialTab: 1),
-                    onConfigureOtaUrl: _configureOtaUrl,
-                    onToggleOtaAutoCheck: _toggleOtaAutoCheck,
-                    onCheckOtaUpdate: () => _checkOtaUpdate(silent: false),
-                    onOpenA2AInbox: _openA2AInbox,
-                    onToggleBgNotifications: _toggleBgNotifications,
-                    onTestNotification: _sendTestNotification,
-                    onOpenWebFallback: _openWebFallback,
-                    onSwitchNode: () => Navigator.of(context).pop(),
-                    onReconnect: () {
-                      _api.resetConnections();
-                      _sse.reconnectNow();
-                      _refreshSnapshot();
-                      _loadBrand();
-                      _loadA2AUnread();
-                      _loadRadar();
-                      _loadPet();
-                      _showSnack('已触发重新连接');
-                    },
-                  ),
+                  _mountedTabs.contains(1)
+                      ? RadarTab(
+                          api: _api,
+                          brand: _brand,
+                          radar: _radar,
+                          onRefresh: _loadRadar,
+                        )
+                      : const SizedBox.shrink(),
+                  _mountedTabs.contains(2)
+                      ? AssistantTab(
+                          api: _api,
+                          brand: _brand,
+                          a2aUnreadCount: _a2aUnreadCount,
+                          onOpenA2A: _openA2AInbox,
+                          onOpenWebFallback: _openWebFallback,
+                          storage: widget.storage,
+                          incomingShareNotifier: _assistantShareNotifier,
+                          isActive: _tabIndex == 2 && _activeSubRoutes == 0,
+                          onOpenStyleMirror: _pluginPrefs.styleMirrorEnabled
+                              ? _openStyleMirror
+                              : null,
+                          onRefreshBrand: () => _loadBrand(),
+                        )
+                      : const SizedBox.shrink(),
+                  _mountedTabs.contains(3)
+                      ? MoreTab(
+                          node: widget.node,
+                          storage: widget.storage,
+                          snapshot: _snapshot,
+                          sseState: _sseState,
+                          usage: _usage,
+                          loadingUsage: _loadingUsage,
+                          a2aUnreadCount: _a2aUnreadCount,
+                          bgNotificationsEnabled: _bgNotificationsEnabled,
+                          appVersion: _appVersion,
+                          otaManifestUrl: _otaManifestUrl,
+                          otaAutoCheck: _otaAutoCheck,
+                          checkingOta: _checkingOta,
+                          styleMirror: _pluginPrefs.styleMirrorEnabled
+                              ? _styleMirror
+                              : null,
+                          onOpenStyleMirror: _pluginPrefs.styleMirrorEnabled
+                              ? _openStyleMirror
+                              : null,
+                          petState: _pluginPrefs.petEnabled ? _petState : null,
+                          petWeather:
+                              _pluginPrefs.petEnabled ? _petWeather : null,
+                          onOpenPetSheet:
+                              (_pluginPrefs.petEnabled && _petState != null)
+                                  ? _openPetSheet
+                                  : null,
+                          pluginPrefs: _pluginPrefs,
+                          onOpenPluginManager: _openPluginManager,
+                          batteryExempt: _batteryExempt,
+                          onOpenBatteryGuide: _openBatteryKeepAliveSheet,
+                          cacheSizeLabel: _cacheStats != null
+                              ? CacheStats.formatBytes(_cacheStats!.totalBytes)
+                              : null,
+                          onOpenCacheManager: _openCacheManagerSheet,
+                          onRefreshUsage: () => _loadUsage(forceRefresh: true),
+                          onOpenDetailedUsage: () =>
+                              _openUsageOrReceiptModal(initialTab: 0),
+                          onOpenTokenReceipt: () =>
+                              _openUsageOrReceiptModal(initialTab: 1),
+                          onConfigureOtaUrl: _configureOtaUrl,
+                          onToggleOtaAutoCheck: _toggleOtaAutoCheck,
+                          onCheckOtaUpdate: () =>
+                              _checkOtaUpdate(silent: false),
+                          onOpenA2AInbox: _openA2AInbox,
+                          onToggleBgNotifications: _toggleBgNotifications,
+                          onTestNotification: _sendTestNotification,
+                          onOpenWebFallback: _openWebFallback,
+                          onSwitchNode: () => Navigator.of(context).pop(),
+                          onReconnect: () {
+                            _api.resetConnections();
+                            _sse.reconnectNow();
+                            _refreshSnapshot();
+                            _loadBrand();
+                            _loadA2AUnread();
+                            _loadRadar();
+                            _loadPet();
+                            _showSnack('已触发重新连接');
+                          },
+                        )
+                      : const SizedBox.shrink(),
                 ],
               ),
               if (_pluginPrefs.petEnabled &&
@@ -1547,9 +1593,13 @@ class _NativeShellPageState extends State<NativeShellPage>
                 );
                 return;
               }
-              setState(() => _tabIndex = idx);
+              setState(() {
+                _mountedTabs.add(idx);
+                _tabIndex = idx;
+              });
               if (idx == 1) _loadRadar();
               if (idx == 2) _loadBrand();
+              if (idx == 3) unawaited(_refreshCacheStats());
             },
             onTapNew: _openNewOrAdoptModal,
           ),
