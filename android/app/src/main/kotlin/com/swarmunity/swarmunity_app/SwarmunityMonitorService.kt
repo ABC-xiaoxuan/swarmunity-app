@@ -57,6 +57,7 @@ class SwarmunityMonitorService : Service() {
 
     private val seenAlertIds = Collections.synchronizedSet(LinkedHashSet<String>())
     private var seededInitialSnapshot = false
+    private var lastAlertsFingerprint: String? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -84,6 +85,7 @@ class SwarmunityMonitorService : Service() {
         if (incomingBaseUrl != baseUrl || incomingNodeId != nodeId) {
             seenAlertIds.clear()
             seededInitialSnapshot = false
+            lastAlertsFingerprint = null
         }
 
         nodeName = incomingNodeName
@@ -309,12 +311,63 @@ class SwarmunityMonitorService : Service() {
         }
     }
 
+    /**
+     * 零整树 JSON 解析快筛：先提取 `recent_alerts` 数组片段并比对指纹，
+     * 只有真正出现新提醒时才解析 JSON，避免锁屏后台每帧解析几百 KB 全量快照造成 GC 与耗电。
+     */
+    private fun extractRecentAlertsArrayRaw(payload: String): String? {
+        val keyIdx = payload.indexOf("\"recent_alerts\"")
+        if (keyIdx < 0) return null
+        val bracketStart = payload.indexOf('[', keyIdx + 15)
+        if (bracketStart < 0) return null
+
+        var depth = 0
+        var inString = false
+        var escaped = false
+        for (i in bracketStart until payload.length) {
+            val ch = payload[i]
+            if (inString) {
+                if (escaped) {
+                    escaped = false
+                } else if (ch == '\\') {
+                    escaped = true
+                } else if (ch == '"') {
+                    inString = false
+                }
+            } else {
+                when (ch) {
+                    '"' -> inString = true
+                    '[' -> depth++
+                    ']' -> {
+                        depth--
+                        if (depth == 0) {
+                            return payload.substring(bracketStart, i + 1)
+                        }
+                    }
+                }
+            }
+        }
+        return null
+    }
+
     private fun handleSsePayload(payload: String) {
         val trimmed = payload.trim()
         if (!trimmed.startsWith("{")) return
+
+        // 快筛 1：提取 recent_alerts 原始片段；若为空数组或与上一帧完全一致，零 JSONObject 构造直接跳过
+        val alertsRaw = extractRecentAlertsArrayRaw(trimmed) ?: return
+        if (alertsRaw == "[]" || alertsRaw.length <= 2) {
+            seededInitialSnapshot = true
+            lastAlertsFingerprint = "[]"
+            return
+        }
+        if (seededInitialSnapshot && alertsRaw == lastAlertsFingerprint) {
+            return
+        }
+        lastAlertsFingerprint = alertsRaw
+
         try {
-            val root = JSONObject(trimmed)
-            val alerts = root.optJSONArray("recent_alerts") ?: return
+            val alerts = org.json.JSONArray(alertsRaw)
 
             if (!seededInitialSnapshot) {
                 for (i in 0 until alerts.length()) {

@@ -275,40 +275,13 @@ class ChatMessageBubble extends StatelessWidget {
                   ),
                 )
               else
-                MarkdownBody(
+                _CachedMarkdownBody(
                   data: message.text,
-                  selectable: true,
-                  softLineBreak: true,
-                  builders: <String, MarkdownElementBuilder>{
-                    'pre': _CodeBlockBuilder(
-                      onCopy: (code) => _copyText(context, code, '已复制代码块'),
-                    ),
-                  },
-                  styleSheet: _markdownStyleSheet(context),
-                  onTapLink: (text, href, _) {
-                    if (href == null || href.trim().isEmpty) return;
-                    final cleaned = href.trim();
-                    if (FileViewerPage.shouldOpenInApp(cleaned, api)) {
-                      Navigator.of(context).push(
-                        MaterialPageRoute<void>(
-                          builder: (_) => FileViewerPage(
-                            api: api,
-                            targetPath: cleaned,
-                            titleHint: text,
-                            baseDir: baseDir,
-                          ),
-                        ),
-                      );
-                      return;
-                    }
-                    final resolved = Uri.tryParse(cleaned);
-                    if (resolved != null) {
-                      launchUrl(
-                        resolved,
-                        mode: LaunchMode.externalApplication,
-                      );
-                    }
-                  },
+                  api: api,
+                  baseDir: baseDir,
+                  themeKey:
+                      '${MobileTheme.mode.name}_${MobileTheme.isDark ? 'd' : 'l'}',
+                  onCopyCode: (code) => _copyText(context, code, '已复制代码块'),
                 ),
             ] else if (message.streaming) ...[
               const SizedBox(height: 6),
@@ -468,92 +441,168 @@ class ChatMessageBubble extends StatelessWidget {
     );
   }
 
-  MarkdownStyleSheet _markdownStyleSheet(BuildContext context) {
-    return MarkdownStyleSheet(
-      p: TextStyle(
-        fontSize: 14.5,
-        color: MobileTheme.text,
-        height: 1.52,
-      ),
-      h1: TextStyle(
-        fontSize: 18,
-        fontWeight: FontWeight.w700,
-        color: MobileTheme.text,
-      ),
-      h2: TextStyle(
-        fontSize: 16.5,
-        fontWeight: FontWeight.w700,
-        color: MobileTheme.text,
-      ),
-      h3: TextStyle(
-        fontSize: 15,
-        fontWeight: FontWeight.w600,
-        color: MobileTheme.accent,
-      ),
-      h4: TextStyle(
-        fontSize: 14.5,
-        fontWeight: FontWeight.w600,
-        color: MobileTheme.text,
-      ),
-      strong: TextStyle(
-        fontWeight: FontWeight.w700,
-        color: MobileTheme.text,
-      ),
-      em: TextStyle(
-        fontStyle: FontStyle.italic,
-        color: MobileTheme.textSoft,
-      ),
-      code: TextStyle(
-        fontFamily: 'monospace',
-        fontSize: 12.5,
-        color: MobileTheme.isDark
-            ? const Color(0xFFFFD580)
-            : const Color(0xFFB45309),
-        backgroundColor: MobileTheme.codeBg,
-      ),
-      codeblockDecoration: BoxDecoration(
-        color: MobileTheme.codeBg,
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: MobileTheme.border),
-      ),
-      blockquote: TextStyle(
-        fontSize: 13.8,
-        color: MobileTheme.textSoft,
-        height: 1.48,
-      ),
-      blockquoteDecoration: BoxDecoration(
-        color: MobileTheme.bgSubtle,
-        border: Border(
-          left: BorderSide(color: MobileTheme.accent, width: 3),
+  static final Map<String, MarkdownStyleSheet> _styleSheetCache =
+      <String, MarkdownStyleSheet>{};
+
+  static MarkdownStyleSheet cachedStyleSheet(String themeKey) {
+    return _styleSheetCache.putIfAbsent(themeKey, () {
+      return MarkdownStyleSheet(
+        p: TextStyle(
+          fontSize: 14.5,
+          color: MobileTheme.text,
+          height: 1.52,
         ),
-        borderRadius: BorderRadius.circular(6),
-      ),
-      blockquotePadding: const EdgeInsets.symmetric(
-        horizontal: 10,
-        vertical: 6,
-      ),
-      listBullet: TextStyle(
-        fontSize: 14.5,
-        color: MobileTheme.accent,
-      ),
-      horizontalRuleDecoration: BoxDecoration(
-        border: Border(
-          top: BorderSide(color: MobileTheme.border, width: 1),
+        h1: TextStyle(
+          fontSize: 18,
+          fontWeight: FontWeight.w700,
+          color: MobileTheme.text,
         ),
-      ),
-      tableHead: TextStyle(
-        fontWeight: FontWeight.w700,
-        color: MobileTheme.text,
-      ),
-      tableBody: TextStyle(
-        color: MobileTheme.textSoft,
-      ),
-      tableBorder: TableBorder.all(color: MobileTheme.border, width: 1),
-      a: TextStyle(
-        color: MobileTheme.indigo,
-        decoration: TextDecoration.underline,
-      ),
-    );
+        h2: TextStyle(
+          fontSize: 16.5,
+          fontWeight: FontWeight.w700,
+          color: MobileTheme.text,
+        ),
+        h3: TextStyle(
+          fontSize: 15,
+          fontWeight: FontWeight.w600,
+          color: MobileTheme.accent,
+        ),
+        h4: TextStyle(
+          fontSize: 14.5,
+          fontWeight: FontWeight.w600,
+          color: MobileTheme.text,
+        ),
+        strong: TextStyle(
+          fontWeight: FontWeight.w700,
+          color: MobileTheme.text,
+        ),
+        em: TextStyle(
+          fontStyle: FontStyle.italic,
+          color: MobileTheme.textSoft,
+        ),
+        code: TextStyle(
+          fontFamily: 'monospace',
+          fontSize: 12.5,
+          color: MobileTheme.isDark
+              ? const Color(0xFFFFD580)
+              : const Color(0xFFB45309),
+          backgroundColor: MobileTheme.codeBg,
+        ),
+        codeblockDecoration: BoxDecoration(
+          color: MobileTheme.codeBg,
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: MobileTheme.border),
+        ),
+        blockquote: TextStyle(
+          fontSize: 13.8,
+          color: MobileTheme.textSoft,
+          height: 1.48,
+        ),
+        blockquoteDecoration: BoxDecoration(
+          color: MobileTheme.bgSubtle,
+          border: Border(
+            left: BorderSide(color: MobileTheme.accent, width: 3),
+          ),
+          borderRadius: BorderRadius.circular(6),
+        ),
+        blockquotePadding: const EdgeInsets.symmetric(
+          horizontal: 10,
+          vertical: 6,
+        ),
+        listBullet: TextStyle(
+          fontSize: 14.5,
+          color: MobileTheme.accent,
+        ),
+        horizontalRuleDecoration: BoxDecoration(
+          border: Border(
+            top: BorderSide(color: MobileTheme.border, width: 1),
+          ),
+        ),
+        tableHead: TextStyle(
+          fontWeight: FontWeight.w700,
+          color: MobileTheme.text,
+        ),
+        tableBody: TextStyle(
+          color: MobileTheme.textSoft,
+        ),
+        tableBorder: TableBorder.all(color: MobileTheme.border, width: 1),
+        a: TextStyle(
+          color: MobileTheme.indigo,
+          decoration: TextDecoration.underline,
+        ),
+      );
+    });
+  }
+}
+
+/// 记忆化 Markdown 子树缓存：仅当 `data`、`baseDir` 或主题改变时重建 `MarkdownBody`，
+/// 避免流式输出或页面局部刷新时对屏幕上所有历史 AI 气泡反复重新解析 Markdown AST。
+class _CachedMarkdownBody extends StatefulWidget {
+  const _CachedMarkdownBody({
+    required this.data,
+    required this.api,
+    required this.baseDir,
+    required this.themeKey,
+    required this.onCopyCode,
+  });
+
+  final String data;
+  final SwarmApiClient api;
+  final String? baseDir;
+  final String themeKey;
+  final ValueChanged<String> onCopyCode;
+
+  @override
+  State<_CachedMarkdownBody> createState() => _CachedMarkdownBodyState();
+}
+
+class _CachedMarkdownBodyState extends State<_CachedMarkdownBody> {
+  Widget? _cached;
+  String? _cachedData;
+  String? _cachedBaseDir;
+  String? _cachedThemeKey;
+
+  @override
+  Widget build(BuildContext context) {
+    if (_cached == null ||
+        _cachedData != widget.data ||
+        _cachedBaseDir != widget.baseDir ||
+        _cachedThemeKey != widget.themeKey) {
+      _cachedData = widget.data;
+      _cachedBaseDir = widget.baseDir;
+      _cachedThemeKey = widget.themeKey;
+      _cached = MarkdownBody(
+        data: widget.data,
+        selectable: true,
+        softLineBreak: true,
+        builders: <String, MarkdownElementBuilder>{
+          'pre': _CodeBlockBuilder(onCopy: widget.onCopyCode),
+        },
+        styleSheet: ChatMessageBubble.cachedStyleSheet(widget.themeKey),
+        onTapLink: (text, href, _) {
+          if (href == null || href.trim().isEmpty) return;
+          final cleaned = href.trim();
+          if (FileViewerPage.shouldOpenInApp(cleaned, widget.api)) {
+            Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (_) => FileViewerPage(
+                  api: widget.api,
+                  targetPath: cleaned,
+                  titleHint: text,
+                  baseDir: widget.baseDir,
+                ),
+              ),
+            );
+            return;
+          }
+          final resolved = Uri.tryParse(cleaned);
+          if (resolved != null) {
+            launchUrl(resolved, mode: LaunchMode.externalApplication);
+          }
+        },
+      );
+    }
+    return _cached!;
   }
 }
 

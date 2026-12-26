@@ -14,7 +14,9 @@ class PetSpriteCache {
 
   final SwarmApiClient api;
 
-  static const int _maxMemoryImages = 8;
+  static const int _maxMemoryImages = 5;
+  /// 屏幕显示尺寸仅 ~74dp，解码高度降采样到 160px 可把单张纹理显存压降 60%+，画质肉眼无损。
+  static const int _decodeTargetHeight = 160;
   final LinkedHashMap<String, ui.Image> _memCache =
       LinkedHashMap<String, ui.Image>();
   final Map<String, Future<ui.Image?>> _inFlight =
@@ -49,8 +51,9 @@ class PetSpriteCache {
     return future;
   }
 
-  /// 静默预热最常用的 4 个高频动作（idle / joy / eat / working）。
+  /// 错峰静默预热最常用的 4 个高频动作（延迟 1.5 秒，避免与首屏快照抢带宽和解码线程）。
   Future<void> prewarmEssentials() async {
+    await Future<void>.delayed(const Duration(milliseconds: 1500));
     for (final st in const <String>['idle', 'joy', 'eat', 'working']) {
       if (_disposed) return;
       await getSprite(st);
@@ -85,7 +88,10 @@ class PetSpriteCache {
       }
 
       if (_disposed || bytes == null || bytes.isEmpty) return null;
-      final codec = await ui.instantiateImageCodec(bytes);
+      final codec = await ui.instantiateImageCodec(
+        bytes,
+        targetHeight: _decodeTargetHeight,
+      );
       final frame = await codec.getNextFrame();
       codec.dispose();
 

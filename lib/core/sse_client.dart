@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import '../models/swarm_models.dart';
+import 'json_decode_helper.dart';
 import 'swarm_api_client.dart';
 
 enum SseConnectionState {
@@ -12,8 +13,11 @@ enum SseConnectionState {
   offline,
 }
 
-/// 纯 Dart 实现的 Swarmunity `/api/events` SSE 实时快照流客户端，
-/// 支持断线指数退避重连与中继 401 自动续期。
+/// 纯 Dart 实现的 Swarmunity `/api/events` SSE 实时快照流客户端：
+/// - 支持断线指数退避重连与中继 401 自动续期；
+/// - 大载荷自动丢入后台 Isolate 解码 JSON，避免阻塞 120Hz 主线程；
+/// - 内置 180ms 尾沿合并节流，防止后台高速推送时触发每秒多次全页重绘；
+/// - 支持 `pause()` / `resume()`，切后台时自动暂停前台长连接省电。
 class SwarmSseClient {
   SwarmSseClient({required this.api});
 
@@ -32,15 +36,48 @@ class SwarmSseClient {
 
   bool _disposed = false;
   bool _running = false;
+  bool _paused = false;
   HttpClient? _activeClient;
+
+  // 180ms 尾沿合并节流，始终只解析最新一帧，丢弃被追赶的中间陈旧帧
+  String? _pendingRawPayload;
+  Timer? _throttleTimer;
+  bool _decodingFrame = false;
 
   void start() {
     if (_running || _disposed) return;
+    _paused = false;
+    _running = true;
+    _loop();
+  }
+
+  /// 切到后台时暂停前台 SSE 长连接（锁屏通知交由原生后台服务负责，避免双连接耗电）。
+  void pause() {
+    if (_disposed || _paused) return;
+    _paused = true;
+    _running = false;
+    _throttleTimer?.cancel();
+    _throttleTimer = null;
+    _pendingRawPayload = null;
+    _activeClient?.close(force: true);
+    _activeClient = null;
+  }
+
+  /// 回到前台时恢复实时快照长连接。
+  void resume() {
+    if (_disposed) return;
+    if (!_paused && _running) return;
+    _paused = false;
     _running = true;
     _loop();
   }
 
   void reconnectNow() {
+    if (_disposed) return;
+    if (_paused) {
+      resume();
+      return;
+    }
     _activeClient?.close(force: true);
     _activeClient = null;
   }
@@ -48,6 +85,10 @@ class SwarmSseClient {
   Future<void> dispose() async {
     _disposed = true;
     _running = false;
+    _paused = true;
+    _throttleTimer?.cancel();
+    _throttleTimer = null;
+    _pendingRawPayload = null;
     _activeClient?.close(force: true);
     _activeClient = null;
     await _snapshotCtrl.close();
@@ -56,6 +97,7 @@ class SwarmSseClient {
 
   void _emitState(SseConnectionState next) {
     if (_disposed) return;
+    if (_currentState == next) return;
     _currentState = next;
     _stateCtrl.add(next);
   }
@@ -63,7 +105,7 @@ class SwarmSseClient {
   Future<void> _loop() async {
     var backoffSec = 2;
 
-    while (_running && !_disposed) {
+    while (_running && !_paused && !_disposed) {
       _emitState(
         backoffSec == 2
             ? SseConnectionState.connecting
@@ -121,10 +163,10 @@ class SwarmSseClient {
         await for (final line in response
             .transform(utf8.decoder)
             .transform(const LineSplitter())) {
-          if (!_running || _disposed) break;
+          if (!_running || _paused || _disposed) break;
           if (line.isEmpty) {
             if (dataBuf.isNotEmpty) {
-              _handleDataFrame(dataBuf.toString());
+              _enqueueDataFrame(dataBuf.toString());
               dataBuf.clear();
             }
           } else if (line.startsWith('data:')) {
@@ -141,7 +183,7 @@ class SwarmSseClient {
           }
         }
       } catch (_) {
-        if (!_running || _disposed) break;
+        if (!_running || _paused || _disposed) break;
         _emitState(SseConnectionState.reconnecting);
         await _delaySeconds(backoffSec);
         backoffSec = (backoffSec * 2).clamp(2, 16);
@@ -154,28 +196,48 @@ class SwarmSseClient {
     }
   }
 
-  void _handleDataFrame(String payload) {
+  void _enqueueDataFrame(String payload) {
     final trimmed = payload.trim();
-    if (!trimmed.startsWith('{')) return;
+    if (!trimmed.startsWith('{') || !trimmed.contains('"items"')) return;
+    _pendingRawPayload = trimmed;
+    if (_throttleTimer != null) return;
+    _throttleTimer = Timer(const Duration(milliseconds: 180), () {
+      _throttleTimer = null;
+      _drainPendingFrame();
+    });
+  }
+
+  Future<void> _drainPendingFrame() async {
+    if (_decodingFrame || _disposed || _paused) return;
+    final payload = _pendingRawPayload;
+    if (payload == null) return;
+    _pendingRawPayload = null;
+    _decodingFrame = true;
     try {
-      final dynamic decoded = jsonDecode(trimmed);
-      if (decoded is Map) {
-        final map = decoded.map((k, v) => MapEntry(k.toString(), v));
-        // 仅转发包含 items/counts 的完整 DashboardSnapshot
-        if (map.containsKey('items')) {
-          final snap = DashboardSnapshot.fromJson(map);
-          if (!_disposed) {
-            _snapshotCtrl.add(snap);
-          }
+      final map = await decodeJsonMapAsync(payload);
+      if (_disposed || _paused) return;
+      if (map.containsKey('items')) {
+        final snap = DashboardSnapshot.fromJson(map);
+        if (!_disposed && !_paused) {
+          _snapshotCtrl.add(snap);
         }
       }
     } catch (_) {
       // 忽略 keepalive 或非快照事件
+    } finally {
+      _decodingFrame = false;
+      // 若解码期间又到达了更新帧，自动接力处理最新一帧
+      if (!_disposed && !_paused && _pendingRawPayload != null) {
+        _throttleTimer ??= Timer(const Duration(milliseconds: 120), () {
+          _throttleTimer = null;
+          _drainPendingFrame();
+        });
+      }
     }
   }
 
   Future<void> _delaySeconds(int sec) async {
-    if (_disposed || !_running) return;
+    if (_disposed || !_running || _paused) return;
     await Future<void>.delayed(Duration(seconds: sec));
   }
 }

@@ -98,6 +98,7 @@ class _NativeShellPageState extends State<NativeShellPage>
   bool _seededInitialAlerts = false;
   final Set<String> _seenAlertIds = <String>{};
   String? _activeDetailWorkId;
+  int _activeSubRoutes = 0;
   DateTime? _lastBackPressAt;
   DateTime? _lastSnapshotAt;
 
@@ -144,7 +145,16 @@ class _NativeShellPageState extends State<NativeShellPage>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden) {
+      // 切到后台时若原生后台保活监听已开启，暂停前台 Dart SSE，避免双长连接耗电
+      if (_bgNotificationsEnabled) {
+        _sse.pause();
+      }
+      return;
+    }
     if (state == AppLifecycleState.resumed && mounted) {
+      _sse.resume();
       final stale = _lastSnapshotAt == null ||
           DateTime.now().difference(_lastSnapshotAt!) >
               const Duration(seconds: 15);
@@ -154,20 +164,45 @@ class _NativeShellPageState extends State<NativeShellPage>
         _refreshSnapshot();
         _loadBrand();
         _loadA2AUnread();
-        _loadPet();
+        if (_pluginPrefs.petEnabled) _loadPet();
+      }
+    }
+  }
+
+  Future<T?> _pushSubRoute<T>(Route<T> route) async {
+    if (mounted) setState(() => _activeSubRoutes++);
+    try {
+      return await Navigator.of(context).push<T>(route);
+    } finally {
+      if (mounted) {
+        setState(() {
+          _activeSubRoutes = _activeSubRoutes > 0 ? _activeSubRoutes - 1 : 0;
+        });
       }
     }
   }
 
   Future<void> _bootstrap() async {
-    final bgEnabled = await widget.storage.getBackgroundNotificationsEnabled();
-    final otaUrl = await widget.storage.getOtaManifestUrl();
-    final otaAuto = await widget.storage.getOtaAutoCheck();
-    final appVer = await OtaUpdateService.getAppVersion();
-    final cachedBrand = await widget.storage.getCachedBrand(widget.node.id);
-    final petVisible = await widget.storage.getPetFloatingVisible();
-    final petNotify = await widget.storage.getPetNotificationsEnabled();
-    final pluginPrefs = await widget.storage.getMobilePluginPrefs();
+    // 1. 一次并发读取全部本地偏好（替代原来 8 次串行 await）
+    final localPrefs = await Future.wait<dynamic>([
+      widget.storage.getBackgroundNotificationsEnabled(),
+      widget.storage.getOtaManifestUrl(),
+      widget.storage.getOtaAutoCheck(),
+      OtaUpdateService.getAppVersion(),
+      widget.storage.getCachedBrand(widget.node.id),
+      widget.storage.getPetFloatingVisible(),
+      widget.storage.getPetNotificationsEnabled(),
+      widget.storage.getMobilePluginPrefs(),
+    ]);
+
+    final bgEnabled = localPrefs[0] as bool;
+    final otaUrl = localPrefs[1] as String;
+    final otaAuto = localPrefs[2] as bool;
+    final appVer = localPrefs[3] as AppVersionInfo;
+    final cachedBrand = localPrefs[4] as BrandInfo?;
+    final petVisible = localPrefs[5] as bool;
+    final petNotify = localPrefs[6] as bool;
+    final pluginPrefs = localPrefs[7] as MobilePluginPrefs;
 
     if (mounted) {
       setState(() {
@@ -185,20 +220,15 @@ class _NativeShellPageState extends State<NativeShellPage>
     }
     _petScheduler.update(notificationsEnabled: petNotify);
 
+    // 2. 首屏优先：立即启动 SSE 实时流并拉取首屏会话快照与品牌，不被慢接口（天气/用量/镜像）阻塞
+    _sse.start();
+    unawaited(_syncBackgroundNotificationMonitor(bgEnabled));
     await Future.wait<void>([
       _refreshSnapshot(),
       _loadBrand(retryOnceOnNull: true),
-      _loadUsage(forceRefresh: false),
-      _loadA2AUnread(),
-      _loadRadar(),
-      if (pluginPrefs.styleMirrorEnabled) _loadPredictions(),
-      if (pluginPrefs.styleMirrorEnabled) _loadStyleMirror(),
-      if (pluginPrefs.petEnabled) _loadPet(),
     ]);
 
-    _sse.start();
-    await _syncBackgroundNotificationMonitor(bgEnabled);
-
+    // 3. 处理通知栏冷启动直达会话
     final pendingWorkId = widget.initialWorkId ??
         await NotificationService.consumePendingNotificationWorkId();
     if (pendingWorkId != null && pendingWorkId.isNotEmpty && mounted) {
@@ -207,7 +237,19 @@ class _NativeShellPageState extends State<NativeShellPage>
       });
     }
 
-    // 静默检查自有服务器 OTA 更新，同时清理残留旧版本缓存包
+    // 4. 非首屏数据后台静默并行拉取（不卡首屏渲染）
+    unawaited(_loadUsage(forceRefresh: false));
+    unawaited(_loadA2AUnread());
+    unawaited(_loadRadar());
+    if (pluginPrefs.styleMirrorEnabled) {
+      unawaited(_loadPredictions());
+      unawaited(_loadStyleMirror());
+    }
+    if (pluginPrefs.petEnabled) {
+      unawaited(_loadPet());
+    }
+
+    // 5. 静默检查自有服务器 OTA 更新，同时清理残留旧版本缓存包
     unawaited(OtaUpdateService.cleanupCachedApks());
     if (otaUrl.isNotEmpty && otaAuto) {
       unawaited(_checkOtaUpdate(silent: true));
@@ -307,7 +349,7 @@ class _NativeShellPageState extends State<NativeShellPage>
   }
 
   Future<void> _openPluginManager() async {
-    await Navigator.of(context).push(
+    await _pushSubRoute<void>(
       MaterialPageRoute<void>(
         builder: (_) => PluginManagerPage(
           api: _api,
@@ -405,7 +447,7 @@ class _NativeShellPageState extends State<NativeShellPage>
   }
 
   Future<void> _openStyleMirror() async {
-    await Navigator.of(context).push(
+    await _pushSubRoute<void>(
       MaterialPageRoute<void>(
         builder: (_) => StyleMirrorPage(
           api: _api,
@@ -454,7 +496,7 @@ class _NativeShellPageState extends State<NativeShellPage>
   }
 
   Future<void> _openA2AInbox() async {
-    await Navigator.of(context).push(
+    await _pushSubRoute<void>(
       MaterialPageRoute<void>(
         builder: (_) => A2AInboxPage(api: _api),
       ),
@@ -663,7 +705,7 @@ class _NativeShellPageState extends State<NativeShellPage>
 
     _activeDetailWorkId = workId;
     final item = initialItem ?? _snapshot?.findItem(workId);
-    await Navigator.of(context).push(
+    await _pushSubRoute<void>(
       MaterialPageRoute<void>(
         builder: (_) => SessionDetailPage(
           workId: workId,
@@ -690,7 +732,7 @@ class _NativeShellPageState extends State<NativeShellPage>
       await _api.reloginRelay();
     }
     if (!mounted) return;
-    await Navigator.of(context).push(
+    await _pushSubRoute<void>(
       MaterialPageRoute<void>(
         builder: (_) => WorkbenchWebViewPage(
           node: widget.node,
@@ -872,6 +914,7 @@ class _NativeShellPageState extends State<NativeShellPage>
                   baseAnimState: _computePetBaseAnim(),
                   transientAnimState: _petTransientAnim,
                   bubbleText: _petBubbleText,
+                  isVisible: _activeSubRoutes == 0,
                   onTapOpenSheet: _openPetSheet,
                   onDoubleTapPat: _patPetQuick,
                 ),

@@ -9,6 +9,7 @@ import '../models/style_mirror_models.dart';
 import '../models/swarm_models.dart';
 import '../models/token_receipt_models.dart';
 import 'cookie_parser.dart';
+import 'json_decode_helper.dart';
 import 'notification_service.dart';
 import 'relay_auth_service.dart';
 
@@ -1241,19 +1242,9 @@ class SwarmApiClient {
         throw const SwarmApiException('登录已失效，请检查密码或重新连接节点', statusCode: 401);
       }
 
-      Map<String, dynamic> decodedMap = <String, dynamic>{};
-      if (rawText.trim().isNotEmpty) {
-        try {
-          final dynamic decoded = jsonDecode(rawText);
-          if (decoded is Map<String, dynamic>) {
-            decodedMap = decoded;
-          } else if (decoded is Map) {
-            decodedMap = decoded.map((k, v) => MapEntry(k.toString(), v));
-          }
-        } catch (_) {
-          // 非 JSON 响应
-        }
-      }
+      final Map<String, dynamic> decodedMap = rawText.trim().isNotEmpty
+          ? await decodeJsonMapAsync(rawText)
+          : <String, dynamic>{};
 
       if (response.statusCode < 200 || response.statusCode >= 300) {
         final detail = (decodedMap['detail'] as String?)?.trim();

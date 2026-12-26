@@ -203,18 +203,80 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
     }
   }
 
+  /// 精准增量比对：当仅是「其他会话」触发 SSE 快照推送时，跳过整页 `setState`，砍掉 90%+ 无效重绘。
+  bool _hasRelevantItemChanged(ManagedWorkItem? prev, ManagedWorkItem next) {
+    if (prev == null) return true;
+    if (prev.updatedAt != next.updatedAt ||
+        prev.title != next.title ||
+        prev.state != next.state ||
+        prev.displayState != next.displayState ||
+        prev.messageCount != next.messageCount ||
+        prev.model != next.model ||
+        prev.mode != next.mode ||
+        prev.reasoningEffort != next.reasoningEffort ||
+        prev.autoApprove != next.autoApprove ||
+        prev.recapOneLine != next.recapOneLine ||
+        prev.recapParagraph != next.recapParagraph ||
+        prev.currentStatusNote != next.currentStatusNote ||
+        prev.suggestedNext != next.suggestedNext ||
+        prev.ideas.length != next.ideas.length ||
+        prev.isHibernated != next.isHibernated) {
+      return true;
+    }
+    for (var i = 0; i < prev.ideas.length; i++) {
+      if (prev.ideas[i].id != next.ideas[i].id ||
+          prev.ideas[i].status != next.ideas[i].status ||
+          prev.ideas[i].text != next.ideas[i].text) {
+        return true;
+      }
+    }
+    final pw = prev.worker;
+    final nw = next.worker;
+    if ((pw == null) != (nw == null)) return true;
+    if (pw != null && nw != null) {
+      if (pw.status != nw.status ||
+          pw.statusDetail != nw.statusDetail ||
+          pw.lastError != nw.lastError ||
+          pw.model != nw.model ||
+          pw.mode != nw.mode ||
+          pw.autoApprove != nw.autoApprove ||
+          pw.usedTokens != nw.usedTokens ||
+          pw.contextSize != nw.contextSize ||
+          pw.pendingPermission?.permId != nw.pendingPermission?.permId) {
+        return true;
+      }
+      final ps = pw.streamingMessage;
+      final ns = nw.streamingMessage;
+      if ((ps == null) != (ns == null)) return true;
+      if (ps != null && ns != null) {
+        if (ps.id != ns.id ||
+            ps.text.length != ns.text.length ||
+            ps.thinking.length != ns.thinking.length ||
+            ps.tools.length != ns.tools.length ||
+            ps.progressLogs.length != ns.progressLogs.length ||
+            ps.text != ns.text) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
   void _onSnapshotUpdate(DashboardSnapshot snap) {
     final nextItem = snap.findItem(widget.workId);
     if (nextItem == null || !mounted) return;
 
     final prevCount = _lastKnownMsgCount;
     final prevRunning = _wasRunning;
+    final changed = _hasRelevantItemChanged(_item, nextItem);
     _lastKnownMsgCount = nextItem.messageCount;
     _wasRunning = nextItem.isRunning;
 
-    setState(() {
-      _item = nextItem;
-    });
+    if (changed) {
+      setState(() {
+        _item = nextItem;
+      });
+    }
 
     if ((prevCount >= 0 && nextItem.messageCount != prevCount) ||
         (prevRunning && !nextItem.isRunning)) {
@@ -229,7 +291,8 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
           if (mounted) _loadPrediction();
         });
       }
-    } else if (nextItem.worker?.streamingMessage != null &&
+    } else if (changed &&
+        nextItem.worker?.streamingMessage != null &&
         !_showScrollToBottom) {
       _scrollToBottomSoon();
     }

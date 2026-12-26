@@ -505,6 +505,7 @@ class _WorkbenchTabState extends State<WorkbenchTab> {
                               )
                             : ListView.builder(
                                 controller: widget.scrollController,
+                                addAutomaticKeepAlives: false,
                                 padding:
                                     const EdgeInsets.fromLTRB(14, 4, 14, 24),
                                 itemCount: filtered.length,

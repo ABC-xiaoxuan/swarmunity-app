@@ -19,6 +19,7 @@ class WhaleGirlSpriteView extends StatefulWidget {
     required this.festivalId,
     this.size = 76,
     this.flipX = false,
+    this.active = true,
   });
 
   final PetSpriteCache spriteCache;
@@ -26,31 +27,62 @@ class WhaleGirlSpriteView extends StatefulWidget {
   final String festivalId;
   final double size;
   final bool flipX;
+  final bool active;
 
   @override
   State<WhaleGirlSpriteView> createState() => _WhaleGirlSpriteViewState();
 }
 
 class _WhaleGirlSpriteViewState extends State<WhaleGirlSpriteView>
-    with SingleTickerProviderStateMixin {
+    with SingleTickerProviderStateMixin, WidgetsBindingObserver {
   ui.Image? _image;
   Timer? _frameTimer;
   int _frameIndex = 0;
   bool _pingPongForward = true;
+  bool _appForeground = true;
   late final AnimationController _motionCtrl;
 
   WhaleGirlAnimSpec get _spec =>
       kWhaleGirlAnims[widget.animState] ?? kWhaleGirlAnims['idle']!;
 
+  bool get _shouldAnimate => widget.active && _appForeground;
+
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _motionCtrl = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 2200),
-    )..repeat();
+    );
     _loadSprite();
-    _scheduleNextFrame();
+    _syncAnimationRunning();
+  }
+
+  void _syncAnimationRunning() {
+    if (_shouldAnimate) {
+      if (!_motionCtrl.isAnimating) {
+        _motionCtrl.repeat();
+      }
+      if (_frameTimer == null) {
+        _scheduleNextFrame();
+      }
+    } else {
+      if (_motionCtrl.isAnimating) {
+        _motionCtrl.stop();
+      }
+      _frameTimer?.cancel();
+      _frameTimer = null;
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final fg = state == AppLifecycleState.resumed;
+    if (fg != _appForeground) {
+      _appForeground = fg;
+      _syncAnimationRunning();
+    }
   }
 
   @override
@@ -61,7 +93,11 @@ class _WhaleGirlSpriteViewState extends State<WhaleGirlSpriteView>
       _frameIndex = 0;
       _pingPongForward = true;
       _loadSprite();
-      _scheduleNextFrame();
+      _frameTimer?.cancel();
+      _frameTimer = null;
+      _syncAnimationRunning();
+    } else if (oldWidget.active != widget.active) {
+      _syncAnimationRunning();
     }
   }
 
@@ -74,6 +110,8 @@ class _WhaleGirlSpriteViewState extends State<WhaleGirlSpriteView>
 
   void _scheduleNextFrame() {
     _frameTimer?.cancel();
+    _frameTimer = null;
+    if (!_shouldAnimate) return;
     final spec = _spec;
     if (spec.frames <= 1) return;
 
@@ -124,6 +162,7 @@ class _WhaleGirlSpriteViewState extends State<WhaleGirlSpriteView>
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _frameTimer?.cancel();
     _motionCtrl.dispose();
     super.dispose();
@@ -138,7 +177,8 @@ class _WhaleGirlSpriteViewState extends State<WhaleGirlSpriteView>
         widget.animState != 'sleep' &&
         widget.animState != 'drag';
 
-    return AnimatedBuilder(
+    return RepaintBoundary(
+      child: AnimatedBuilder(
       animation: _motionCtrl,
       builder: (context, child) {
         final t = _motionCtrl.value * 2 * math.pi;
@@ -212,6 +252,7 @@ class _WhaleGirlSpriteViewState extends State<WhaleGirlSpriteView>
               ),
           ],
         ),
+      ),
       ),
     );
   }
@@ -429,6 +470,7 @@ class FloatingSpiritPetOverlay extends StatefulWidget {
     required this.baseAnimState,
     this.transientAnimState,
     this.bubbleText,
+    this.isVisible = true,
     required this.onTapOpenSheet,
     required this.onDoubleTapPat,
   });
@@ -438,6 +480,7 @@ class FloatingSpiritPetOverlay extends StatefulWidget {
   final String baseAnimState;
   final String? transientAnimState;
   final String? bubbleText;
+  final bool isVisible;
   final VoidCallback onTapOpenSheet;
   final VoidCallback onDoubleTapPat;
 
@@ -468,8 +511,8 @@ class _FloatingSpiritPetOverlayState extends State<FloatingSpiritPetOverlay> {
   Widget build(BuildContext context) {
     MobileTheme.watch(context);
     final media = MediaQuery.of(context);
-    // 软键盘弹起时自动暂时避让，绝不遮挡底部输入框与发送按钮
-    if (media.viewInsets.bottom > 80) {
+    // 被子页面遮盖或软键盘弹起时自动暂时卸载挂件，彻底零 GPU 动画空耗且绝不遮挡输入
+    if (!widget.isVisible || media.viewInsets.bottom > 80) {
       return const SizedBox.shrink();
     }
     final screen = media.size;
