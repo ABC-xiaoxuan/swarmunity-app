@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
@@ -6,7 +7,9 @@ import 'package:material_ui/material_ui.dart';
 
 import '../core/audio_recorder_service.dart';
 import '../core/mobile_theme.dart';
+import '../core/node_storage.dart';
 import '../core/swarm_api_client.dart';
+import '../core/system_bridge_service.dart';
 import '../models/swarm_models.dart';
 import '../widgets/brand_avatar.dart';
 import '../widgets/markdown_bubble.dart';
@@ -34,6 +37,8 @@ class AssistantTab extends StatefulWidget {
     required this.a2aUnreadCount,
     required this.onOpenA2A,
     required this.onOpenWebFallback,
+    this.storage,
+    this.incomingShareNotifier,
     this.onOpenStyleMirror,
     this.onRefreshBrand,
   });
@@ -43,6 +48,8 @@ class AssistantTab extends StatefulWidget {
   final int a2aUnreadCount;
   final VoidCallback onOpenA2A;
   final VoidCallback onOpenWebFallback;
+  final NodeStorage? storage;
+  final ValueNotifier<SharedPayload?>? incomingShareNotifier;
   final VoidCallback? onOpenStyleMirror;
   final Future<void> Function()? onRefreshBrand;
 
@@ -66,12 +73,94 @@ class _AssistantTabState extends State<AssistantTab> {
   Timer? _pollTimer;
   bool _fetchingState = false;
   final List<_PendingAssistantImage> _pendingImages = <_PendingAssistantImage>[];
+  Timer? _draftDebounce;
+  bool _restoringDraft = false;
+  bool _draftDirty = false;
+
+  static const String _draftKey = 'assistant_main';
 
   @override
   void initState() {
     super.initState();
     _scrollCtrl.addListener(_onScrollChanged);
+    _inputCtrl.addListener(_onDraftTextChanged);
+    widget.incomingShareNotifier?.addListener(_onIncomingShareChanged);
+    _restoreDraft();
+    _onIncomingShareChanged();
     _loadState(scrollToBottom: true);
+  }
+
+  void _onDraftTextChanged() {
+    if (_restoringDraft) return;
+    _draftDirty = true;
+    final text = _inputCtrl.text;
+    _draftDebounce?.cancel();
+    _draftDebounce = Timer(const Duration(milliseconds: 350), () {
+      _draftDirty = false;
+      unawaited(widget.storage?.saveDraft(widget.api.node.id, _draftKey, text));
+    });
+  }
+
+  void _clearDraftImmediately() {
+    _draftDebounce?.cancel();
+    _draftDirty = false;
+    unawaited(widget.storage?.saveDraft(widget.api.node.id, _draftKey, ''));
+  }
+
+  Future<void> _restoreDraft() async {
+    final saved = await widget.storage?.getDraft(widget.api.node.id, _draftKey) ?? '';
+    if (!mounted || saved.trim().isEmpty || _inputCtrl.text.isNotEmpty) return;
+    _restoringDraft = true;
+    _inputCtrl.text = saved;
+    _inputCtrl.selection = TextSelection.fromPosition(
+      TextPosition(offset: _inputCtrl.text.length),
+    );
+    _restoringDraft = false;
+  }
+
+  void _onIncomingShareChanged() {
+    final notifier = widget.incomingShareNotifier;
+    final shared = notifier?.value;
+    if (shared == null || !shared.hasContent) return;
+    notifier!.value = null;
+    unawaited(_applySharedPayload(shared));
+  }
+
+  Future<void> _applySharedPayload(SharedPayload shared) async {
+    final incomingText = shared.combinedText;
+    if (incomingText.isNotEmpty) {
+      final cur = _inputCtrl.text.trim();
+      _inputCtrl.text = cur.isEmpty ? incomingText : '$cur\n\n$incomingText';
+      _inputCtrl.selection = TextSelection.fromPosition(
+        TextPosition(offset: _inputCtrl.text.length),
+      );
+    }
+    if (shared.hasImage) {
+      try {
+        final file = File(shared.imagePath);
+        if (await file.exists()) {
+          final bytes = await file.readAsBytes();
+          if (bytes.isNotEmpty && mounted) {
+            setState(() {
+              _pendingImages.add(
+                _PendingAssistantImage(
+                  name: shared.imageName.isNotEmpty
+                      ? shared.imageName
+                      : 'shared_image.jpg',
+                  mimeType: shared.mimeType.isNotEmpty
+                      ? shared.mimeType
+                      : 'image/jpeg',
+                  bytes: bytes,
+                ),
+              );
+            });
+          }
+        }
+      } catch (_) {}
+    }
+    if (mounted) {
+      _showSnack('已带入分享内容，可直接补充问题后发给${widget.brand.assistantName}');
+    }
   }
 
   void _onScrollChanged() {
@@ -199,10 +288,18 @@ class _AssistantTabState extends State<AssistantTab> {
 
   @override
   void dispose() {
+    _draftDebounce?.cancel();
+    if (_draftDirty) {
+      unawaited(
+        widget.storage?.saveDraft(widget.api.node.id, _draftKey, _inputCtrl.text),
+      );
+    }
+    widget.incomingShareNotifier?.removeListener(_onIncomingShareChanged);
     if (_recordingVoice) {
       AudioRecorderService.cancelRecording();
     }
     _pollTimer?.cancel();
+    _inputCtrl.removeListener(_onDraftTextChanged);
     _scrollCtrl.dispose();
     _inputCtrl.dispose();
     super.dispose();
@@ -428,6 +525,7 @@ class _AssistantTabState extends State<AssistantTab> {
       if (!mounted) return;
       if (quickPrompt == null) {
         _inputCtrl.clear();
+        _clearDraftImmediately();
         _pendingImages.clear();
       }
       setState(() {

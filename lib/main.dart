@@ -4,6 +4,7 @@ import 'core/mobile_theme.dart';
 import 'core/node_storage.dart';
 import 'core/notification_service.dart';
 import 'core/relay_auth_service.dart';
+import 'core/system_bridge_service.dart';
 import 'pages/node_list_page.dart';
 
 Future<void> main() async {
@@ -12,6 +13,7 @@ Future<void> main() async {
   PaintingBinding.instance.imageCache.maximumSize = 80;
   PaintingBinding.instance.imageCache.maximumSizeBytes = 64 * 1024 * 1024;
   NotificationService.initialize();
+  SystemBridgeService.initialize();
   final storage = NodeStorage();
   await MobileTheme.loadSaved(storage);
   runApp(SwarmunityApp(storage: storage));

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
@@ -6,7 +7,9 @@ import 'package:material_ui/material_ui.dart';
 
 import '../core/audio_recorder_service.dart';
 import '../core/mobile_theme.dart';
+import '../core/node_storage.dart';
 import '../core/swarm_api_client.dart';
+import '../core/system_bridge_service.dart';
 import '../models/swarm_models.dart';
 import '../widgets/markdown_bubble.dart';
 import '../widgets/model_picker_sheet.dart';
@@ -37,6 +40,9 @@ class SessionDetailPage extends StatefulWidget {
     required this.api,
     required this.snapshotStream,
     required this.getLatestSnapshot,
+    this.storage,
+    this.onDraftChanged,
+    this.initialSharedPayload,
     this.initialPrediction,
     this.enablePredictions = true,
     this.onPredictionsUpdated,
@@ -47,6 +53,9 @@ class SessionDetailPage extends StatefulWidget {
   final SwarmApiClient api;
   final Stream<DashboardSnapshot> snapshotStream;
   final DashboardSnapshot? Function() getLatestSnapshot;
+  final NodeStorage? storage;
+  final void Function(String workId, String draftText)? onDraftChanged;
+  final SharedPayload? initialSharedPayload;
   final SessionPrediction? initialPrediction;
   final bool enablePredictions;
   final void Function(Map<String, SessionPrediction> predictions)?
@@ -85,6 +94,11 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
   int _lastKnownMsgCount = -1;
   bool _wasRunning = false;
   final List<_PendingUploadImage> _pendingImages = <_PendingUploadImage>[];
+  Timer? _draftDebounce;
+  bool _restoringDraft = false;
+  bool _draftDirty = false;
+
+  String get _draftKey => 'work_${widget.workId}';
 
   @override
   void initState() {
@@ -96,7 +110,9 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
     _wasRunning = _item?.isRunning ?? false;
 
     _scrollCtrl.addListener(_onScrollChanged);
+    _inputCtrl.addListener(_onDraftTextChanged);
     _snapSub = widget.snapshotStream.listen(_onSnapshotUpdate);
+    _restoreDraftAndShare();
     _fetchMessages(limit: 80, scrollToBottom: true);
     if (widget.enablePredictions) {
       _loadPrediction();
@@ -105,14 +121,96 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
 
   @override
   void dispose() {
+    _draftDebounce?.cancel();
+    if (_draftDirty) {
+      final finalText = _inputCtrl.text;
+      unawaited(widget.storage?.saveDraft(widget.api.node.id, _draftKey, finalText));
+      widget.onDraftChanged?.call(widget.workId, finalText);
+    }
     if (_recordingVoice) {
       AudioRecorderService.cancelRecording();
     }
     _snapSub?.cancel();
+    _inputCtrl.removeListener(_onDraftTextChanged);
     _scrollCtrl.dispose();
     _inputCtrl.dispose();
     _searchCtrl.dispose();
     super.dispose();
+  }
+
+  void _onDraftTextChanged() {
+    if (_restoringDraft) return;
+    _draftDirty = true;
+    final text = _inputCtrl.text;
+    widget.onDraftChanged?.call(widget.workId, text);
+    _draftDebounce?.cancel();
+    _draftDebounce = Timer(const Duration(milliseconds: 350), () {
+      _draftDirty = false;
+      unawaited(widget.storage?.saveDraft(widget.api.node.id, _draftKey, text));
+    });
+  }
+
+  void _clearDraftImmediately() {
+    _draftDebounce?.cancel();
+    _draftDirty = false;
+    unawaited(widget.storage?.saveDraft(widget.api.node.id, _draftKey, ''));
+    widget.onDraftChanged?.call(widget.workId, '');
+  }
+
+  Future<void> _restoreDraftAndShare() async {
+    final saved = await widget.storage?.getDraft(widget.api.node.id, _draftKey) ?? '';
+    final shared = widget.initialSharedPayload;
+    if (!mounted) return;
+
+    if (saved.trim().isNotEmpty && _inputCtrl.text.isEmpty) {
+      _restoringDraft = true;
+      _inputCtrl.text = saved;
+      _inputCtrl.selection = TextSelection.fromPosition(
+        TextPosition(offset: _inputCtrl.text.length),
+      );
+      _restoringDraft = false;
+    }
+
+    if (shared != null && shared.hasContent) {
+      await _applySharedPayload(shared);
+    }
+  }
+
+  Future<void> _applySharedPayload(SharedPayload shared) async {
+    final incomingText = shared.combinedText;
+    if (incomingText.isNotEmpty) {
+      final cur = _inputCtrl.text.trim();
+      _inputCtrl.text = cur.isEmpty ? incomingText : '$cur\n\n$incomingText';
+      _inputCtrl.selection = TextSelection.fromPosition(
+        TextPosition(offset: _inputCtrl.text.length),
+      );
+    }
+    if (shared.hasImage) {
+      try {
+        final file = File(shared.imagePath);
+        if (await file.exists()) {
+          final bytes = await file.readAsBytes();
+          if (bytes.isNotEmpty && mounted) {
+            setState(() {
+              _pendingImages.add(
+                _PendingUploadImage(
+                  name: shared.imageName.isNotEmpty
+                      ? shared.imageName
+                      : 'shared_image.jpg',
+                  mimeType: shared.mimeType.isNotEmpty
+                      ? shared.mimeType
+                      : 'image/jpeg',
+                  bytes: bytes,
+                ),
+              );
+            });
+          }
+        }
+      } catch (_) {}
+    }
+    if (mounted) {
+      _showSnack('已带入分享内容，可直接补充指令后发送');
+    }
   }
 
   void _quoteIntoInput(String rawText) {
@@ -511,6 +609,7 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
         );
         if (!mounted) return;
         _inputCtrl.clear();
+        _clearDraftImmediately();
         _pickedPredictionText = null;
         setState(() => _sending = false);
         _showSnack('已加入排队，当前轮次跑完自动发出');
@@ -563,6 +662,7 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
       if (!mounted) return;
       if (overridePrompt == null) {
         _inputCtrl.clear();
+        _clearDraftImmediately();
         _pendingImages.clear();
       }
       setState(() {
@@ -587,6 +687,7 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
         status: 'draft',
       );
       _inputCtrl.clear();
+      _clearDraftImmediately();
       _showSnack('已存为草稿');
     } catch (e) {
       _showSnack('存草稿失败：$e', isError: true);

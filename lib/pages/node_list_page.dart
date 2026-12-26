@@ -9,6 +9,7 @@ import '../core/mobile_theme.dart';
 import '../core/node_storage.dart';
 import '../core/notification_service.dart';
 import '../core/relay_auth_service.dart';
+import '../core/system_bridge_service.dart';
 import '../core/url_utils.dart';
 import '../models/node_config.dart';
 import '../widgets/top_toast.dart';
@@ -52,6 +53,7 @@ class _NodeListPageState extends State<NodeListPage> {
   String? _connectingLabel;
   bool _cancelAutoEnter = false;
   StreamSubscription<String>? _notifTapSub;
+  StreamSubscription<SharedPayload>? _shareSub;
   bool _inWorkbench = false;
   final Map<String, _NodeProbeStatus> _probeMap = <String, _NodeProbeStatus>{};
   bool _probingAll = false;
@@ -63,12 +65,17 @@ class _NodeListPageState extends State<NodeListPage> {
       if (_inWorkbench || !mounted) return;
       _enterLastNodeForNotification(workId);
     });
+    _shareSub = SystemBridgeService.sharedPayloads.listen((payload) {
+      if (_inWorkbench || !mounted || !payload.hasContent) return;
+      _enterLastNodeForShare(payload);
+    });
     _initData();
   }
 
   @override
   void dispose() {
     _notifTapSub?.cancel();
+    _shareSub?.cancel();
     super.dispose();
   }
 
@@ -80,6 +87,20 @@ class _NodeListPageState extends State<NodeListPage> {
         );
     if (target != null) {
       _connectToNode(target, initialWorkId: workId);
+    }
+  }
+
+  void _enterLastNodeForShare(SharedPayload payload) {
+    if (_nodes.isEmpty) {
+      _showSnack('请先添加一个 Swarmunity 节点后再接收分享内容', isError: true);
+      return;
+    }
+    final target = _nodes.cast<NodeConfig?>().firstWhere(
+          (n) => n?.id == _lastNodeId,
+          orElse: () => _nodes.first,
+        );
+    if (target != null) {
+      _connectToNode(target, initialSharedPayload: payload);
     }
   }
 
@@ -97,6 +118,28 @@ class _NodeListPageState extends State<NodeListPage> {
       _bgNotificationsEnabled = bgNotify;
       _loading = false;
     });
+
+    final pendingShare = await SystemBridgeService.consumePendingShare();
+    if (!mounted) return;
+
+    if (pendingShare != null && pendingShare.hasContent && _nodes.isNotEmpty) {
+      final target = _nodes.cast<NodeConfig?>().firstWhere(
+            (n) => n?.id == _lastNodeId,
+            orElse: () => _nodes.first,
+          );
+      if (target != null) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && !_cancelAutoEnter) {
+            _connectToNode(
+              target,
+              isAutoEnter: true,
+              initialSharedPayload: pendingShare,
+            );
+          }
+        });
+        return;
+      }
+    }
 
     final pendingNotifWorkId =
         await NotificationService.consumePendingNotificationWorkId();
@@ -169,6 +212,28 @@ class _NodeListPageState extends State<NodeListPage> {
     );
   }
 
+  Future<void> _openBackupImportSheet() async {
+    HapticFeedback.selectionClick();
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: MobileTheme.bg,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+      ),
+      builder: (_) => _BackupImportSheet(
+        nodes: _nodes,
+        onExported: (msg) => _showSnack(msg),
+        onImported: (merged, added, updated) async {
+          await widget.storage.saveNodes(merged);
+          if (!mounted) return;
+          setState(() => _nodes = merged);
+          _showSnack('导入成功：新增 $added 个，更新 $updated 个节点');
+        },
+      ),
+    );
+  }
+
   Future<void> _openThemePicker() async {
     await showModalBottomSheet<void>(
       context: context,
@@ -236,6 +301,7 @@ class _NodeListPageState extends State<NodeListPage> {
     NodeConfig node, {
     bool isAutoEnter = false,
     String? initialWorkId,
+    SharedPayload? initialSharedPayload,
   }) async {
     if (_connecting) return;
 
@@ -321,6 +387,7 @@ class _NodeListPageState extends State<NodeListPage> {
           storage: widget.storage,
           initialCookies: authCookies,
           initialWorkId: initialWorkId,
+          initialSharedPayload: initialSharedPayload,
         ),
       ),
     );
@@ -606,6 +673,15 @@ class _NodeListPageState extends State<NodeListPage> {
                       color: MobileTheme.textSoft,
                     ),
             ),
+          IconButton(
+            tooltip: '备份与导入节点配置',
+            onPressed: _connecting ? null : _openBackupImportSheet,
+            icon: Icon(
+              Icons.import_export_rounded,
+              size: 20,
+              color: MobileTheme.textSoft,
+            ),
+          ),
           IconButton(
             tooltip: '切换主题',
             onPressed: _openThemePicker,
@@ -1531,6 +1607,291 @@ class _NodeEditorSheetState extends State<_NodeEditorSheet> {
               ),
             ],
           ),
+        ),
+      ),
+    );
+  }
+}
+
+class _BackupImportSheet extends StatefulWidget {
+  const _BackupImportSheet({
+    required this.nodes,
+    required this.onExported,
+    required this.onImported,
+  });
+
+  final List<NodeConfig> nodes;
+  final ValueChanged<String> onExported;
+  final Future<void> Function(
+    List<NodeConfig> merged,
+    int added,
+    int updated,
+  ) onImported;
+
+  @override
+  State<_BackupImportSheet> createState() => _BackupImportSheetState();
+}
+
+class _BackupImportSheetState extends State<_BackupImportSheet> {
+  final TextEditingController _importCtrl = TextEditingController();
+  bool _includePasswords = false;
+  String? _inlineError;
+
+  @override
+  void dispose() {
+    _importCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    MobileTheme.watch(context);
+    final bottomInset = MediaQuery.of(context).viewInsets.bottom;
+    return SafeArea(
+      child: SingleChildScrollView(
+        padding: EdgeInsets.fromLTRB(18, 10, 18, 20 + bottomInset),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Center(
+              child: Container(
+                width: 36,
+                height: 4,
+                decoration: BoxDecoration(
+                  color: MobileTheme.textMuted.withValues(alpha: 0.35),
+                  borderRadius: BorderRadius.circular(999),
+                ),
+              ),
+            ),
+            const SizedBox(height: 12),
+            Text(
+              '节点配置备份与导入',
+              style: TextStyle(
+                fontSize: 17,
+                fontWeight: FontWeight.w800,
+                color: MobileTheme.text,
+              ),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              '换手机或重装时，可通过剪贴板 JSON 一键迁移节点列表。',
+              style: TextStyle(
+                fontSize: 12.5,
+                color: MobileTheme.textMuted,
+              ),
+            ),
+            const SizedBox(height: 14),
+            Container(
+              padding: const EdgeInsets.all(13),
+              decoration: BoxDecoration(
+                color: MobileTheme.bgCard,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(
+                  color: MobileTheme.border.withValues(alpha: 0.75),
+                  width: 0.8,
+                ),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              '导出当前 ${widget.nodes.length} 个节点',
+                              style: TextStyle(
+                                fontSize: 14,
+                                fontWeight: FontWeight.w700,
+                                color: MobileTheme.text,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              _includePasswords
+                                  ? '⚠️ 导出内容包含明文密码，请勿发到公开群聊'
+                                  : '默认不含中继密码，导入后补填密码即可',
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                color: _includePasswords
+                                    ? MobileTheme.coral
+                                    : MobileTheme.textMuted,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      Switch(
+                        value: _includePasswords,
+                        activeThumbColor: Colors.white,
+                        activeTrackColor: MobileTheme.amber,
+                        onChanged: (v) =>
+                            setState(() => _includePasswords = v),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  FilledButton.icon(
+                    onPressed: widget.nodes.isEmpty
+                        ? null
+                        : () async {
+                            final jsonStr = NodeConfig.exportBackupJson(
+                              widget.nodes,
+                              includePasswords: _includePasswords,
+                            );
+                            await Clipboard.setData(
+                              ClipboardData(text: jsonStr),
+                            );
+                            if (!context.mounted) return;
+                            Navigator.of(context).pop();
+                            widget.onExported(
+                              _includePasswords
+                                  ? '已复制 ${widget.nodes.length} 个节点配置（含密码）'
+                                  : '已复制 ${widget.nodes.length} 个节点配置（已隐藏密码）',
+                            );
+                          },
+                    icon: const Icon(Icons.copy_all_rounded, size: 17),
+                    label: const Text('复制配置 JSON 到剪贴板'),
+                    style: FilledButton.styleFrom(
+                      backgroundColor: MobileTheme.accent,
+                      foregroundColor: MobileTheme.onAccent,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(11),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 14),
+            Container(
+              padding: const EdgeInsets.all(13),
+              decoration: BoxDecoration(
+                color: MobileTheme.bgCard,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(
+                  color: MobileTheme.border.withValues(alpha: 0.75),
+                  width: 0.8,
+                ),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          '导入节点配置',
+                          style: TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w700,
+                            color: MobileTheme.text,
+                          ),
+                        ),
+                      ),
+                      TextButton.icon(
+                        onPressed: () async {
+                          final data = await Clipboard.getData('text/plain');
+                          final txt = data?.text?.trim() ?? '';
+                          if (!mounted) return;
+                          if (txt.isEmpty) {
+                            setState(() => _inlineError = '剪贴板里没有文本内容');
+                            return;
+                          }
+                          _importCtrl.text = txt;
+                          setState(() => _inlineError = null);
+                        },
+                        icon: const Icon(
+                          Icons.content_paste_rounded,
+                          size: 15,
+                        ),
+                        label: const Text(
+                          '粘贴剪贴板',
+                          style: TextStyle(fontSize: 12.5),
+                        ),
+                      ),
+                    ],
+                  ),
+                  TextField(
+                    controller: _importCtrl,
+                    minLines: 3,
+                    maxLines: 5,
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontFamily: 'monospace',
+                      color: MobileTheme.text,
+                    ),
+                    decoration: InputDecoration(
+                      hintText: '在此粘贴导出的 JSON 备份内容…',
+                      hintStyle: TextStyle(
+                        fontSize: 12,
+                        color: MobileTheme.textMuted,
+                      ),
+                      filled: true,
+                      fillColor: MobileTheme.bgSubtle,
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(10),
+                        borderSide: BorderSide.none,
+                      ),
+                    ),
+                    onChanged: (_) {
+                      if (_inlineError != null) {
+                        setState(() => _inlineError = null);
+                      }
+                    },
+                  ),
+                  if (_inlineError != null) ...[
+                    const SizedBox(height: 6),
+                    Text(
+                      _inlineError!,
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: MobileTheme.coral,
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 10),
+                  OutlinedButton.icon(
+                    onPressed: () async {
+                      try {
+                        final parsed =
+                            NodeConfig.parseBackupJson(_importCtrl.text);
+                        final res = NodeConfig.mergeImportedNodes(
+                          widget.nodes,
+                          parsed,
+                        );
+                        await widget.onImported(
+                          res.merged,
+                          res.added,
+                          res.updated,
+                        );
+                        if (context.mounted) Navigator.of(context).pop();
+                      } on FormatException catch (e) {
+                        if (mounted) setState(() => _inlineError = e.message);
+                      } catch (e) {
+                        if (mounted) setState(() => _inlineError = '导入失败：$e');
+                      }
+                    },
+                    icon: const Icon(
+                      Icons.download_done_rounded,
+                      size: 17,
+                    ),
+                    label: const Text('识别并合并导入'),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: MobileTheme.accent,
+                      side: BorderSide(color: MobileTheme.accentBorder),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(11),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
         ),
       ),
     );

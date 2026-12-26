@@ -1,14 +1,18 @@
 package com.swarmunity.swarmunity_app
 
 import android.content.ContentValues
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.os.PowerManager
 import android.provider.MediaStore
+import android.provider.OpenableColumns
 import android.provider.Settings
+import android.webkit.MimeTypeMap
 import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -24,24 +28,124 @@ class MainActivity : FlutterActivity() {
         private const val NOTIFICATION_CHANNEL = "com.swarmunity.swarmunity_app/notifications"
         private const val AUDIO_CHANNEL = "com.swarmunity.swarmunity_app/audio"
         private const val OTA_CHANNEL = "com.swarmunity.swarmunity_app/ota"
+        private const val SYSTEM_CHANNEL = "com.swarmunity.swarmunity_app/system"
+        private const val MAX_SHARED_IMAGE_BYTES = 15L * 1024L * 1024L
     }
 
     private var notificationChannel: MethodChannel? = null
     private var audioChannel: MethodChannel? = null
     private var downloadChannel: MethodChannel? = null
     private var otaChannel: MethodChannel? = null
+    private var systemChannel: MethodChannel? = null
     private var pendingWorkId: String? = null
+    private var pendingSharePayload: Map<String, String>? = null
     private var audioRecorder: NativeAudioRecorder? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         captureWorkId(intent, notifyFlutter = false)
+        captureShareIntent(intent, notifyFlutter = false)
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
         captureWorkId(intent, notifyFlutter = true)
+        captureShareIntent(intent, notifyFlutter = true)
+    }
+
+    private fun captureShareIntent(intent: Intent?, notifyFlutter: Boolean) {
+        if (intent == null || intent.action != Intent.ACTION_SEND) return
+        val mime = intent.type ?: ""
+        val text = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim() ?: ""
+        val subject = intent.getStringExtra(Intent.EXTRA_SUBJECT)?.trim() ?: ""
+
+        var imagePath = ""
+        var imageName = ""
+        var imageMime = if (mime.startsWith("image/")) mime else ""
+
+        val streamUri: Uri? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+        } else {
+            @Suppress("DEPRECATION")
+            intent.getParcelableExtra(Intent.EXTRA_STREAM)
+        }
+
+        if (streamUri != null && (mime.startsWith("image/") || mime.isEmpty() || mime == "*/*")) {
+            val copied = copySharedImageToCache(streamUri, imageMime)
+            if (copied != null) {
+                imagePath = copied.first
+                imageName = copied.second
+                imageMime = copied.third
+            }
+        }
+
+        if (text.isEmpty() && subject.isEmpty() && imagePath.isEmpty()) return
+
+        val payload = mapOf(
+            "text" to text,
+            "subject" to subject,
+            "imagePath" to imagePath,
+            "imageName" to imageName,
+            "mimeType" to imageMime
+        )
+        pendingSharePayload = payload
+        if (notifyFlutter) {
+            systemChannel?.invokeMethod("onSharedContent", payload)
+        }
+    }
+
+    private fun copySharedImageToCache(uri: Uri, fallbackMime: String): Triple<String, String, String>? {
+        return try {
+            val resolver = applicationContext.contentResolver
+            val resolvedMime = resolver.getType(uri)?.takeIf { it.isNotBlank() }
+                ?: fallbackMime.ifBlank { "image/jpeg" }
+            if (!resolvedMime.startsWith("image/")) return null
+
+            var displayName = ""
+            resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) {
+                    val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0) displayName = c.getString(idx) ?: ""
+                }
+            }
+            val ext = MimeTypeMap.getSingleton().getExtensionFromMimeType(resolvedMime)
+                ?.takeIf { it.isNotBlank() } ?: "jpg"
+            val safeName = if (displayName.isNotBlank()) {
+                displayName.replace(Regex("[^a-zA-Z0-9._\\-\\u4e00-\\u9fa5]"), "_")
+            } else {
+                "shared_${System.currentTimeMillis()}.$ext"
+            }
+
+            val dir = File(cacheDir, "shared_inbox")
+            if (!dir.exists()) dir.mkdirs()
+            // 仅保留最近 5 张分享中转图，避免缓存堆积
+            dir.listFiles()?.sortedByDescending { it.lastModified() }?.drop(4)?.forEach {
+                try { it.delete() } catch (_: Exception) {}
+            }
+
+            val target = File(dir, "${System.currentTimeMillis()}_$safeName")
+            resolver.openInputStream(uri)?.use { input ->
+                FileOutputStream(target).use { out ->
+                    val buf = ByteArray(16 * 1024)
+                    var total = 0L
+                    var read = input.read(buf)
+                    while (read > 0) {
+                        total += read
+                        if (total > MAX_SHARED_IMAGE_BYTES) {
+                            throw IllegalStateException("分享图片超过 15MB 上限")
+                        }
+                        out.write(buf, 0, read)
+                        read = input.read(buf)
+                    }
+                    out.flush()
+                }
+            } ?: return null
+
+            Triple(target.absolutePath, safeName, resolvedMime)
+        } catch (_: Exception) {
+            null
+        }
     }
 
     private fun captureWorkId(intent: Intent?, notifyFlutter: Boolean) {
@@ -303,6 +407,141 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+
+        val sCh = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, SYSTEM_CHANNEL)
+        systemChannel = sCh
+        sCh.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "consumePendingShare" -> {
+                    val payload = pendingSharePayload
+                    pendingSharePayload = null
+                    result.success(payload)
+                }
+
+                "isIgnoringBatteryOptimizations" -> {
+                    try {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                            val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+                            result.success(pm.isIgnoringBatteryOptimizations(packageName))
+                        } else {
+                            result.success(true)
+                        }
+                    } catch (_: Exception) {
+                        result.success(false)
+                    }
+                }
+
+                "openBatteryOptimizationSettings" -> {
+                    val opened = try {
+                        val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                            Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                        } else {
+                            Intent(
+                                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                Uri.parse("package:$packageName")
+                            ).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                        }
+                        startActivity(intent)
+                        true
+                    } catch (_: Exception) {
+                        try {
+                            val fallback = Intent(
+                                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                Uri.parse("package:$packageName")
+                            ).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            startActivity(fallback)
+                            true
+                        } catch (_: Exception) {
+                            false
+                        }
+                    }
+                    result.success(opened)
+                }
+
+                "openAppNotificationSettings" -> {
+                    val opened = try {
+                        val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                                putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                        } else {
+                            Intent(
+                                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                Uri.parse("package:$packageName")
+                            ).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                        }
+                        startActivity(intent)
+                        true
+                    } catch (_: Exception) {
+                        false
+                    }
+                    result.success(opened)
+                }
+
+                "getAppCacheBytes" -> {
+                    result.success(measureSafeAppCacheBytes())
+                }
+
+                "clearAppCache" -> {
+                    val freed = clearSafeAppCache()
+                    result.success(freed)
+                }
+
+                else -> result.notImplemented()
+            }
+        }
+    }
+
+    private fun measureDirBytes(dir: File?): Long {
+        if (dir == null || !dir.exists()) return 0L
+        var total = 0L
+        dir.walkTopDown().forEach { f ->
+            if (f.isFile) {
+                total += f.length()
+            }
+        }
+        return total
+    }
+
+    private fun measureSafeAppCacheBytes(): Long {
+        var total = 0L
+        cacheDir?.listFiles()?.forEach { child ->
+            if (child.name.startsWith("swarmunity_pet_sprites_")) return@forEach
+            total += if (child.isDirectory) measureDirBytes(child) else child.length()
+        }
+        val webViewDir = File(dataDir, "app_webview/Default/Cache")
+        total += measureDirBytes(webViewDir)
+        return total
+    }
+
+    private fun clearSafeAppCache(): Long {
+        val before = measureSafeAppCacheBytes()
+        try {
+            cacheDir?.listFiles()?.forEach { child ->
+                // 跳过系统或灵宠目录（灵宠目录在 Dart 层单独清理并统计）
+                if (child.name.startsWith("swarmunity_pet_sprites_")) return@forEach
+                try {
+                    child.deleteRecursively()
+                } catch (_: Exception) {}
+            }
+            val webViewCache = File(dataDir, "app_webview/Default/Cache")
+            if (webViewCache.exists()) {
+                try {
+                    webViewCache.deleteRecursively()
+                } catch (_: Exception) {}
+            }
+        } catch (_: Exception) {}
+        val after = measureSafeAppCacheBytes()
+        return (before - after).coerceAtLeast(0L)
     }
 
     override fun onDestroy() {
@@ -314,6 +553,8 @@ class MainActivity : FlutterActivity() {
         downloadChannel = null
         otaChannel?.setMethodCallHandler(null)
         otaChannel = null
+        systemChannel?.setMethodCallHandler(null)
+        systemChannel = null
         audioRecorder?.cancel()
         audioRecorder = null
         super.onDestroy()

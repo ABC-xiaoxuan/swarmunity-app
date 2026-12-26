@@ -9,6 +9,7 @@ import '../core/mobile_theme.dart';
 import '../core/swarm_api_client.dart';
 import '../models/swarm_models.dart';
 import '../pages/file_viewer_page.dart';
+import 'code_highlighter.dart';
 import 'top_toast.dart';
 
 /// 通用消息气泡（同时服务于「会话详情」与「常驻助理」），支持 Markdown 渲染、
@@ -519,13 +520,32 @@ class ChatMessageBubble extends StatelessWidget {
           ),
         ),
         tableHead: TextStyle(
+          fontSize: 12.5,
           fontWeight: FontWeight.w700,
           color: MobileTheme.text,
         ),
         tableBody: TextStyle(
+          fontSize: 12.5,
           color: MobileTheme.textSoft,
+          height: 1.4,
         ),
-        tableBorder: TableBorder.all(color: MobileTheme.border, width: 1),
+        tableColumnWidth: const IntrinsicColumnWidth(),
+        tableCellsPadding: const EdgeInsets.symmetric(
+          horizontal: 11,
+          vertical: 7,
+        ),
+        tableHeadCellsDecoration: BoxDecoration(
+          color: MobileTheme.bgSubtle,
+        ),
+        tableCellsDecoration: BoxDecoration(
+          color: MobileTheme.bgCard,
+        ),
+        tableBorder: TableBorder.all(
+          color: MobileTheme.border,
+          width: 0.8,
+          borderRadius: BorderRadius.circular(10),
+        ),
+        tablePadding: const EdgeInsets.only(bottom: 4),
         a: TextStyle(
           color: MobileTheme.indigo,
           decoration: TextDecoration.underline,
@@ -691,13 +711,17 @@ class _CodeBlockBuilder extends MarkdownElementBuilder {
           SingleChildScrollView(
             scrollDirection: Axis.horizontal,
             padding: const EdgeInsets.all(10),
-            child: SelectableText(
-              code,
-              style: TextStyle(
-                fontFamily: 'monospace',
-                fontSize: 12.2,
-                color: MobileTheme.text,
-                height: 1.45,
+            child: SelectableText.rich(
+              CodeHighlighter.highlight(
+                code: code,
+                language: language,
+                isDark: MobileTheme.isDark,
+                baseStyle: TextStyle(
+                  fontFamily: 'monospace',
+                  fontSize: 12.2,
+                  color: MobileTheme.text,
+                  height: 1.45,
+                ),
               ),
             ),
           ),

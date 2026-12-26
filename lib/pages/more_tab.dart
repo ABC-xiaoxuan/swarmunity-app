@@ -33,6 +33,10 @@ class MoreTab extends StatelessWidget {
     this.onOpenPetSheet,
     this.pluginPrefs = const MobilePluginPrefs(),
     this.onOpenPluginManager,
+    this.batteryExempt,
+    this.onOpenBatteryGuide,
+    this.cacheSizeLabel,
+    this.onOpenCacheManager,
     required this.onRefreshUsage,
     required this.onOpenDetailedUsage,
     required this.onOpenTokenReceipt,
@@ -66,6 +70,10 @@ class MoreTab extends StatelessWidget {
   final VoidCallback? onOpenPetSheet;
   final MobilePluginPrefs pluginPrefs;
   final VoidCallback? onOpenPluginManager;
+  final bool? batteryExempt;
+  final VoidCallback? onOpenBatteryGuide;
+  final String? cacheSizeLabel;
+  final VoidCallback? onOpenCacheManager;
   final VoidCallback onRefreshUsage;
   final VoidCallback onOpenDetailedUsage;
   final VoidCallback onOpenTokenReceipt;
@@ -407,6 +415,26 @@ class MoreTab extends StatelessWidget {
                 value: bgNotificationsEnabled,
                 onChanged: onToggleBgNotifications,
               ),
+              if (onOpenBatteryGuide != null) ...[
+                _InsetDivider(),
+                _SettingsRow(
+                  icon: Icons.battery_charging_full_rounded,
+                  iconBg: const Color(0xFF34C759),
+                  title: '后台防杀与电池白名单',
+                  subtitle: '小米/华为/OPPO 等机型建议忽略电池优化',
+                  trailingValue: batteryExempt == true
+                      ? '已豁免'
+                      : batteryExempt == false
+                          ? '建议开启'
+                          : '查看指引',
+                  trailingValueColor: batteryExempt == true
+                      ? MobileTheme.jade
+                      : batteryExempt == false
+                          ? MobileTheme.amber
+                          : null,
+                  onTap: onOpenBatteryGuide,
+                ),
+              ],
               _InsetDivider(),
               _SettingsRow(
                 icon: Icons.notification_add_rounded,
@@ -510,6 +538,17 @@ class MoreTab extends StatelessWidget {
                 trailingValueColor: sseColor,
                 onTap: onReconnect,
               ),
+              if (onOpenCacheManager != null) ...[
+                _InsetDivider(),
+                _SettingsRow(
+                  icon: Icons.cleaning_services_rounded,
+                  iconBg: const Color(0xFFFF9500),
+                  title: '存储与缓存管理',
+                  subtitle: '查看灵宠素材、网页与图片缓存占用',
+                  trailingValue: cacheSizeLabel,
+                  onTap: onOpenCacheManager,
+                ),
+              ],
             ],
           ),
 

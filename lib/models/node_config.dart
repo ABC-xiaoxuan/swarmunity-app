@@ -128,4 +128,122 @@ class NodeConfig {
     items.sort((a, b) => a.order.compareTo(b.order));
     return items;
   }
+
+  /// 将节点列表导出为可移植的 JSON 备份文本（默认剔除中继密码，避免误分享泄密）。
+  static String exportBackupJson(
+    List<NodeConfig> nodes, {
+    bool includePasswords = false,
+  }) {
+    final payload = <String, dynamic>{
+      'format': 'swarmunity_nodes_v1',
+      'exportedAt': DateTime.now().toUtc().toIso8601String(),
+      'includePasswords': includePasswords,
+      'nodes': nodes.map((n) {
+        final map = n.toJson();
+        if (!includePasswords) {
+          map['password'] = '';
+        }
+        return map;
+      }).toList(),
+    };
+    return const JsonEncoder.withIndent('  ').convert(payload);
+  }
+
+  /// 解析备份 JSON（兼容带元数据的备份对象与纯节点数组），并校验必填地址。
+  static List<NodeConfig> parseBackupJson(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) {
+      throw const FormatException('粘贴内容为空');
+    }
+    dynamic decoded;
+    try {
+      decoded = jsonDecode(trimmed);
+    } catch (_) {
+      throw const FormatException('不是有效的 JSON 格式，请检查是否完整复制');
+    }
+
+    List<dynamic>? rawList;
+    if (decoded is List) {
+      rawList = decoded;
+    } else if (decoded is Map) {
+      final nodesField = decoded['nodes'];
+      if (nodesField is List) {
+        rawList = nodesField;
+      }
+    }
+    if (rawList == null) {
+      throw const FormatException('未在 JSON 中找到节点列表（nodes）');
+    }
+
+    final parsed = <NodeConfig>[];
+    final now = DateTime.now();
+    for (var i = 0; i < rawList.length; i++) {
+      final entry = rawList[i];
+      if (entry is! Map) continue;
+      final map = entry.map((k, v) => MapEntry(k.toString(), v));
+      final url = (map['url'] as String?)?.trim() ?? '';
+      if (url.isEmpty) continue;
+      UrlUtils.normalizeBaseUrl(url);
+      final cfg = NodeConfig.fromJson(map);
+      parsed.add(
+        cfg.copyWith(
+          id: cfg.id.isNotEmpty
+              ? cfg.id
+              : 'imp_${now.microsecondsSinceEpoch}_$i',
+          order: i,
+        ),
+      );
+    }
+    if (parsed.isEmpty) {
+      throw const FormatException('未解析出任何有效的节点配置');
+    }
+    return parsed;
+  }
+
+  /// 按「模式 + 规范化地址 + 主机识别码」去重合并导入节点；若导入项未含密码，保留本地已有密码。
+  static ({List<NodeConfig> merged, int added, int updated}) mergeImportedNodes(
+    List<NodeConfig> existing,
+    List<NodeConfig> imported,
+  ) {
+    String fingerprint(NodeConfig n) {
+      String normUrl;
+      try {
+        normUrl = n.normalizedBaseUrl.toLowerCase();
+      } catch (_) {
+        normUrl = n.url.trim().toLowerCase();
+      }
+      return '${n.mode.name}|$normUrl|${n.nodeId.trim().toLowerCase()}';
+    }
+
+    final result = List<NodeConfig>.from(existing);
+    final indexByKey = <String, int>{};
+    for (var i = 0; i < result.length; i++) {
+      indexByKey[fingerprint(result[i])] = i;
+    }
+
+    var added = 0;
+    var updated = 0;
+    for (final inc in imported) {
+      final fp = fingerprint(inc);
+      final idx = indexByKey[fp];
+      if (idx != null) {
+        final prev = result[idx];
+        result[idx] = prev.copyWith(
+          name: inc.name.trim().isNotEmpty ? inc.name.trim() : prev.name,
+          url: inc.url.trim(),
+          nodeId: inc.nodeId.trim(),
+          password: inc.password.isNotEmpty ? inc.password : prev.password,
+        );
+        updated++;
+      } else {
+        final uniqueId = result.any((e) => e.id == inc.id)
+            ? 'imp_${DateTime.now().microsecondsSinceEpoch}_${result.length}'
+            : inc.id;
+        indexByKey[fp] = result.length;
+        result.add(inc.copyWith(id: uniqueId, order: result.length));
+        added++;
+      }
+    }
+    return (merged: result, added: added, updated: updated);
+  }
 }

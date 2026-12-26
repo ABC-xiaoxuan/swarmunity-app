@@ -30,6 +30,8 @@ class NodeStorage {
   static const String _pluginPetKey = 'swarmunity_plugin_pet_enabled_v1';
   static const String _pluginReceiptKey = 'swarmunity_plugin_receipt_enabled_v1';
   static const String _pluginStyleKey = 'swarmunity_plugin_style_enabled_v1';
+  static const String _draftsPrefix = 'swarmunity_input_drafts_v1_';
+  static const int _maxDraftEntriesPerNode = 60;
 
   final FlutterSecureStorage _secureStorage;
 
@@ -191,6 +193,66 @@ class NodeStorage {
     await prefs.setBool(_pluginPetKey, value.petEnabled);
     await prefs.setBool(_pluginReceiptKey, value.tokenReceiptEnabled);
     await prefs.setBool(_pluginStyleKey, value.styleMirrorEnabled);
+  }
+
+  /// 读取某节点下全部未发送本地草稿（key 通常为 `work_<workId>` 或 `assistant_main`）。
+  Future<Map<String, String>> loadDrafts(String nodeId) async {
+    if (nodeId.trim().isEmpty) return <String, String>{};
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString('$_draftsPrefix$nodeId');
+      if (raw == null || raw.trim().isEmpty) return <String, String>{};
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return <String, String>{};
+      final result = <String, String>{};
+      decoded.forEach((k, v) {
+        final key = k.toString().trim();
+        final text = v?.toString() ?? '';
+        if (key.isNotEmpty && text.trim().isNotEmpty) {
+          result[key] = text;
+        }
+      });
+      return result;
+    } catch (_) {
+      return <String, String>{};
+    }
+  }
+
+  Future<String> getDraft(String nodeId, String draftKey) async {
+    final all = await loadDrafts(nodeId);
+    return all[draftKey] ?? '';
+  }
+
+  Future<void> saveDraft(String nodeId, String draftKey, String text) async {
+    if (nodeId.trim().isEmpty || draftKey.trim().isEmpty) return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final all = await loadDrafts(nodeId);
+      if (text.trim().isEmpty) {
+        if (!all.containsKey(draftKey)) return;
+        all.remove(draftKey);
+      } else {
+        // 移除再插入，把最近编辑的条目保持在末尾，超过上限时淘汰最旧草稿
+        all.remove(draftKey);
+        all[draftKey] = text;
+        while (all.length > _maxDraftEntriesPerNode) {
+          all.remove(all.keys.first);
+        }
+      }
+      if (all.isEmpty) {
+        await prefs.remove('$_draftsPrefix$nodeId');
+      } else {
+        await prefs.setString('$_draftsPrefix$nodeId', jsonEncode(all));
+      }
+    } catch (_) {}
+  }
+
+  Future<void> clearAllDrafts(String nodeId) async {
+    if (nodeId.trim().isEmpty) return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove('$_draftsPrefix$nodeId');
+    } catch (_) {}
   }
 }
 

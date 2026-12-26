@@ -1,8 +1,10 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../core/cache_manager_service.dart';
 import '../core/cookie_parser.dart';
 import '../core/mobile_theme.dart';
 import '../core/node_storage.dart';
@@ -13,6 +15,7 @@ import '../core/pet_sprite_cache.dart';
 import '../core/relay_auth_service.dart';
 import '../core/sse_client.dart';
 import '../core/swarm_api_client.dart';
+import '../core/system_bridge_service.dart';
 import '../models/node_config.dart';
 import '../models/pet_models.dart';
 import '../models/style_mirror_models.dart';
@@ -42,6 +45,7 @@ class NativeShellPage extends StatefulWidget {
     required this.storage,
     this.initialCookies = const <ParsedCookie>[],
     this.initialWorkId,
+    this.initialSharedPayload,
   });
 
   final NodeConfig node;
@@ -49,6 +53,7 @@ class NativeShellPage extends StatefulWidget {
   final NodeStorage storage;
   final List<ParsedCookie> initialCookies;
   final String? initialWorkId;
+  final SharedPayload? initialSharedPayload;
 
   @override
   State<NativeShellPage> createState() => _NativeShellPageState();
@@ -63,6 +68,12 @@ class _NativeShellPageState extends State<NativeShellPage>
   StreamSubscription<DashboardSnapshot>? _snapSub;
   StreamSubscription<SseConnectionState>? _stateSub;
   StreamSubscription<String>? _notifTapSub;
+  StreamSubscription<SharedPayload>? _shareSub;
+  final ValueNotifier<SharedPayload?> _assistantShareNotifier =
+      ValueNotifier<SharedPayload?>(null);
+  Map<String, String> _localDrafts = <String, String>{};
+  bool? _batteryExempt;
+  CacheStats? _cacheStats;
 
   int _tabIndex = 0; // 0 = 会话, 1 = 提示板, 2 = 助理, 3 = 设置
   final ScrollController _workbenchScrollCtrl = ScrollController();
@@ -125,6 +136,7 @@ class _NativeShellPageState extends State<NativeShellPage>
       setState(() => _sseState = st);
     });
     _notifTapSub = NotificationService.tappedWorkIds.listen(_openSessionById);
+    _shareSub = SystemBridgeService.sharedPayloads.listen(_handleIncomingShare);
 
     _bootstrap();
   }
@@ -134,11 +146,13 @@ class _NativeShellPageState extends State<NativeShellPage>
     WidgetsBinding.instance.removeObserver(this);
     _petTransientTimer?.cancel();
     _workbenchScrollCtrl.dispose();
+    _assistantShareNotifier.dispose();
     _petScheduler.dispose();
     _petSpriteCache.dispose();
     _snapSub?.cancel();
     _stateSub?.cancel();
     _notifTapSub?.cancel();
+    _shareSub?.cancel();
     _sse.dispose();
     _api.dispose();
     super.dispose();
@@ -156,6 +170,7 @@ class _NativeShellPageState extends State<NativeShellPage>
     }
     if (state == AppLifecycleState.resumed && mounted) {
       _sse.resume();
+      unawaited(_refreshBatteryStatus());
       final stale = _lastSnapshotAt == null ||
           DateTime.now().difference(_lastSnapshotAt!) >
               const Duration(seconds: 15);
@@ -194,6 +209,7 @@ class _NativeShellPageState extends State<NativeShellPage>
       widget.storage.getPetFloatingVisible(),
       widget.storage.getPetNotificationsEnabled(),
       widget.storage.getMobilePluginPrefs(),
+      widget.storage.loadDrafts(widget.node.id),
     ]);
 
     final bgEnabled = localPrefs[0] as bool;
@@ -204,6 +220,13 @@ class _NativeShellPageState extends State<NativeShellPage>
     final petVisible = localPrefs[5] as bool;
     final petNotify = localPrefs[6] as bool;
     final pluginPrefs = localPrefs[7] as MobilePluginPrefs;
+    final rawDrafts = localPrefs[8] as Map<String, String>;
+    final workDrafts = <String, String>{};
+    rawDrafts.forEach((k, v) {
+      if (k.startsWith('work_') && v.trim().isNotEmpty) {
+        workDrafts[k.substring(5)] = v;
+      }
+    });
 
     if (mounted) {
       setState(() {
@@ -214,6 +237,7 @@ class _NativeShellPageState extends State<NativeShellPage>
         _petFloatingVisible = petVisible;
         _petNotificationsEnabled = petNotify;
         _pluginPrefs = pluginPrefs;
+        _localDrafts = workDrafts;
         if (cachedBrand != null) {
           _brand = cachedBrand;
         }
@@ -229,19 +253,29 @@ class _NativeShellPageState extends State<NativeShellPage>
       _loadBrand(retryOnceOnNull: true),
     ]);
 
-    // 3. 处理通知栏冷启动直达会话
-    final pendingWorkId = widget.initialWorkId ??
-        await NotificationService.consumePendingNotificationWorkId();
-    if (pendingWorkId != null && pendingWorkId.isNotEmpty && mounted) {
+    // 3. 处理系统「分享到 Swarmunity」或通知栏冷启动直达会话
+    final pendingShare = widget.initialSharedPayload ??
+        await SystemBridgeService.consumePendingShare();
+    if (pendingShare != null && pendingShare.hasContent && mounted) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _openSessionById(pendingWorkId);
+        if (mounted) _handleIncomingShare(pendingShare);
       });
+    } else {
+      final pendingWorkId = widget.initialWorkId ??
+          await NotificationService.consumePendingNotificationWorkId();
+      if (pendingWorkId != null && pendingWorkId.isNotEmpty && mounted) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _openSessionById(pendingWorkId);
+        });
+      }
     }
 
     // 4. 非首屏数据后台静默并行拉取（不卡首屏渲染）
     unawaited(_loadUsage(forceRefresh: false));
     unawaited(_loadA2AUnread());
     unawaited(_loadRadar());
+    unawaited(_refreshBatteryStatus());
+    unawaited(_refreshCacheStats());
     if (pluginPrefs.styleMirrorEnabled) {
       unawaited(_loadPredictions());
       unawaited(_loadStyleMirror());
@@ -698,9 +732,580 @@ class _NativeShellPageState extends State<NativeShellPage>
     await _openSessionById(item.workId, initialItem: item);
   }
 
+  Future<void> _refreshBatteryStatus() async {
+    final exempt = await SystemBridgeService.isIgnoringBatteryOptimizations();
+    if (mounted && exempt != null) {
+      setState(() => _batteryExempt = exempt);
+    }
+  }
+
+  Future<void> _refreshCacheStats() async {
+    final stats = await CacheManagerService.measure();
+    if (mounted) {
+      setState(() => _cacheStats = stats);
+    }
+  }
+
+  void _onSessionDraftChanged(String workId, String text) {
+    final trimmed = text.trim();
+    final existing = _localDrafts[workId];
+    if (trimmed.isEmpty) {
+      if (existing == null) return;
+      if (mounted) {
+        setState(() {
+          _localDrafts = Map<String, String>.from(_localDrafts)..remove(workId);
+        });
+      }
+      return;
+    }
+    if (existing == text) return;
+    if (mounted) {
+      setState(() {
+        _localDrafts = Map<String, String>.from(_localDrafts)
+          ..[workId] = text;
+      });
+    }
+  }
+
+  Future<void> _handleIncomingShare(SharedPayload payload) async {
+    if (!mounted || !payload.hasContent) return;
+    HapticFeedback.mediumImpact();
+    final activeSessions = (_snapshot?.items ?? const <ManagedWorkItem>[])
+        .where((i) => !i.isHibernated && !i.isManual)
+        .take(6)
+        .toList();
+
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: MobileTheme.bg,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+      ),
+      builder: (ctx) {
+        MobileTheme.watch(ctx);
+        return SafeArea(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(18, 10, 18, 22),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Center(
+                  child: Container(
+                    width: 36,
+                    height: 4,
+                    decoration: BoxDecoration(
+                      color: MobileTheme.textMuted.withValues(alpha: 0.35),
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  '收到系统分享内容',
+                  style: TextStyle(
+                    fontSize: 17,
+                    fontWeight: FontWeight.w800,
+                    color: MobileTheme.text,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  '选择要带入的目标，内容会先填入输入框供你补充后再发送',
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    color: MobileTheme.textMuted,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Container(
+                  padding: const EdgeInsets.all(11),
+                  decoration: BoxDecoration(
+                    color: MobileTheme.bgCard,
+                    borderRadius: BorderRadius.circular(13),
+                    border: Border.all(
+                      color: MobileTheme.border.withValues(alpha: 0.75),
+                      width: 0.8,
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      if (payload.hasImage &&
+                          File(payload.imagePath).existsSync()) ...[
+                        ClipRRect(
+                          borderRadius: BorderRadius.circular(8),
+                          child: Image.file(
+                            File(payload.imagePath),
+                            width: 48,
+                            height: 48,
+                            fit: BoxFit.cover,
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                      ],
+                      Expanded(
+                        child: Text(
+                          payload.hasText
+                              ? payload.combinedText
+                              : '图片：${payload.imageName.isNotEmpty ? payload.imageName : '已附加 1 张图片'}',
+                          maxLines: 3,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 13,
+                            color: MobileTheme.textSoft,
+                            height: 1.4,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 14),
+                Material(
+                  color: MobileTheme.bgCard,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(14),
+                    side: BorderSide(
+                      color: MobileTheme.border.withValues(alpha: 0.75),
+                      width: 0.8,
+                    ),
+                  ),
+                  clipBehavior: Clip.antiAlias,
+                  child: ListTile(
+                    leading: Container(
+                      width: 34,
+                      height: 34,
+                      decoration: BoxDecoration(
+                        color: MobileTheme.accentBg,
+                        borderRadius: BorderRadius.circular(9),
+                      ),
+                      child: Icon(
+                        Icons.auto_awesome_rounded,
+                        color: MobileTheme.accent,
+                        size: 19,
+                      ),
+                    ),
+                    title: Text(
+                      '发给${_brand.assistantName}（常驻助理）',
+                      style: TextStyle(
+                        fontSize: 14.5,
+                        fontWeight: FontWeight.w700,
+                        color: MobileTheme.text,
+                      ),
+                    ),
+                    subtitle: Text(
+                      '切换到助理页并自动填入内容',
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: MobileTheme.textMuted,
+                      ),
+                    ),
+                    trailing: Icon(
+                      Icons.chevron_right_rounded,
+                      color: MobileTheme.textMuted,
+                    ),
+                    onTap: () {
+                      Navigator.of(ctx).pop();
+                      setState(() => _tabIndex = 2);
+                      _assistantShareNotifier.value = payload;
+                    },
+                  ),
+                ),
+                if (activeSessions.isNotEmpty) ...[
+                  const SizedBox(height: 14),
+                  Padding(
+                    padding: const EdgeInsets.only(left: 4, bottom: 6),
+                    child: Text(
+                      '或带入最近活跃会话',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: MobileTheme.textMuted,
+                      ),
+                    ),
+                  ),
+                  Material(
+                    color: MobileTheme.bgCard,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(14),
+                      side: BorderSide(
+                        color: MobileTheme.border.withValues(alpha: 0.75),
+                        width: 0.8,
+                      ),
+                    ),
+                    clipBehavior: Clip.antiAlias,
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        for (var i = 0; i < activeSessions.length; i++) ...[
+                          if (i > 0)
+                            Divider(
+                              height: 0.6,
+                              indent: 14,
+                              color: MobileTheme.border,
+                            ),
+                          ListTile(
+                            dense: true,
+                            title: Text(
+                              activeSessions[i].title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 13.5,
+                                fontWeight: FontWeight.w600,
+                                color: MobileTheme.text,
+                              ),
+                            ),
+                            subtitle: Text(
+                              '${activeSessions[i].engineLabel} · ${activeSessions[i].stateLabel}',
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                color: MobileTheme.textMuted,
+                              ),
+                            ),
+                            trailing: Icon(
+                              Icons.chevron_right_rounded,
+                              size: 18,
+                              color: MobileTheme.textMuted,
+                            ),
+                            onTap: () {
+                              Navigator.of(ctx).pop();
+                              _openSessionById(
+                                activeSessions[i].workId,
+                                initialItem: activeSessions[i],
+                                initialSharedPayload: payload,
+                              );
+                            },
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Future<void> _openBatteryKeepAliveSheet() async {
+    await _refreshBatteryStatus();
+    if (!mounted) return;
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: MobileTheme.bg,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+      ),
+      builder: (ctx) {
+        MobileTheme.watch(ctx);
+        final exempt = _batteryExempt == true;
+        return SafeArea(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(18, 10, 18, 22),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Center(
+                  child: Container(
+                    width: 36,
+                    height: 4,
+                    decoration: BoxDecoration(
+                      color: MobileTheme.textMuted.withValues(alpha: 0.35),
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        '后台防杀与电池白名单',
+                        style: TextStyle(
+                          fontSize: 17,
+                          fontWeight: FontWeight.w800,
+                          color: MobileTheme.text,
+                        ),
+                      ),
+                    ),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 9,
+                        vertical: 4,
+                      ),
+                      decoration: BoxDecoration(
+                        color: exempt
+                            ? MobileTheme.jadeBg
+                            : MobileTheme.amberBg,
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                      child: Text(
+                        exempt ? '已忽略电池优化' : '未加入白名单',
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w700,
+                          color: exempt
+                              ? MobileTheme.jade
+                              : MobileTheme.amber,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  '国产安卓系统在息屏 15～30 分钟后容易休眠后台网络，按下面两步放行后，锁屏收任务完成/审批通知会稳很多：',
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    color: MobileTheme.textSoft,
+                    height: 1.45,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Container(
+                  padding: const EdgeInsets.all(13),
+                  decoration: BoxDecoration(
+                    color: MobileTheme.bgCard,
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(
+                      color: MobileTheme.border.withValues(alpha: 0.75),
+                      width: 0.8,
+                    ),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        '1. 小米 / 澎湃OS：省电策略选「无限制」，并打开「自启动」\n'
+                        '2. 华为 / 荣耀：应用启动管理关闭「自动管理」，勾选允许后台活动\n'
+                        '3. OPPO / vivo：耗电管理开启「允许完全后台行为」与「允许自启动」',
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          color: MobileTheme.textSoft,
+                          height: 1.55,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 14),
+                FilledButton.icon(
+                  onPressed: () async {
+                    Navigator.of(ctx).pop();
+                    final ok = await SystemBridgeService
+                        .openBatteryOptimizationSettings();
+                    if (!ok && mounted) {
+                      _showSnack('未能自动打开系统设置，请手动前往电池优化设置', isError: true);
+                    }
+                  },
+                  icon: const Icon(
+                    Icons.battery_charging_full_rounded,
+                    size: 18,
+                  ),
+                  label: const Text('前往系统电池优化设置'),
+                  style: FilledButton.styleFrom(
+                    backgroundColor: MobileTheme.accent,
+                    foregroundColor: MobileTheme.onAccent,
+                    padding: const EdgeInsets.symmetric(vertical: 12),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                OutlinedButton.icon(
+                  onPressed: () async {
+                    Navigator.of(ctx).pop();
+                    await SystemBridgeService.openAppNotificationSettings();
+                  },
+                  icon: const Icon(
+                    Icons.notifications_outlined,
+                    size: 18,
+                  ),
+                  label: const Text('检查系统通知与横幅权限'),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: MobileTheme.text,
+                    side: BorderSide(color: MobileTheme.border),
+                    padding: const EdgeInsets.symmetric(vertical: 11),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Future<void> _openCacheManagerSheet() async {
+    await _refreshCacheStats();
+    if (!mounted) return;
+    var clearing = false;
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: MobileTheme.bg,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+      ),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setModalState) {
+          MobileTheme.watch(ctx);
+          final stats = _cacheStats;
+          return SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(18, 10, 18, 22),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Center(
+                    child: Container(
+                      width: 36,
+                      height: 4,
+                      decoration: BoxDecoration(
+                        color: MobileTheme.textMuted.withValues(alpha: 0.35),
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  Text(
+                    '存储与缓存管理',
+                    style: TextStyle(
+                      fontSize: 17,
+                      fontWeight: FontWeight.w800,
+                      color: MobileTheme.text,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    '清理缓存不会影响已保存的节点、密码或未发送的本地草稿。',
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      color: MobileTheme.textMuted,
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 12,
+                    ),
+                    decoration: BoxDecoration(
+                      color: MobileTheme.bgCard,
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(
+                        color: MobileTheme.border.withValues(alpha: 0.75),
+                        width: 0.8,
+                      ),
+                    ),
+                    child: Column(
+                      children: [
+                        _cacheBreakdownRow(
+                          '大肥鱼灵宠精灵图缓存',
+                          CacheStats.formatBytes(stats?.petSpritesBytes ?? 0),
+                        ),
+                        Divider(height: 18, color: MobileTheme.border),
+                        _cacheBreakdownRow(
+                          '应用临时与网页缓存',
+                          CacheStats.formatBytes(stats?.nativeCacheBytes ?? 0),
+                        ),
+                        Divider(height: 18, color: MobileTheme.border),
+                        _cacheBreakdownRow(
+                          '图片内存缓存（${stats?.memoryImageCount ?? 0} 张）',
+                          CacheStats.formatBytes(stats?.memoryImageBytes ?? 0),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  FilledButton.icon(
+                    onPressed: clearing
+                        ? null
+                        : () async {
+                            setModalState(() => clearing = true);
+                            final freed = await CacheManagerService.clearAll(
+                              petSpriteCache: _petSpriteCache,
+                            );
+                            await _refreshCacheStats();
+                            if (!ctx.mounted) return;
+                            setModalState(() => clearing = false);
+                            Navigator.of(ctx).pop();
+                            _showSnack(
+                              '已清理缓存，释放 ${CacheStats.formatBytes(freed)}',
+                            );
+                          },
+                    icon: clearing
+                        ? const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: Colors.white,
+                            ),
+                          )
+                        : const Icon(Icons.delete_sweep_rounded, size: 18),
+                    label: Text(
+                      clearing
+                          ? '正在清理…'
+                          : '一键清理全部缓存（${CacheStats.formatBytes(stats?.totalBytes ?? 0)}）',
+                    ),
+                    style: FilledButton.styleFrom(
+                      backgroundColor: MobileTheme.coral,
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(vertical: 12),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _cacheBreakdownRow(String label, String value) {
+    return Row(
+      children: [
+        Expanded(
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: 13.5,
+              fontWeight: FontWeight.w500,
+              color: MobileTheme.text,
+            ),
+          ),
+        ),
+        Text(
+          value,
+          style: TextStyle(
+            fontSize: 13.5,
+            fontWeight: FontWeight.w700,
+            color: MobileTheme.textSoft,
+          ),
+        ),
+      ],
+    );
+  }
+
   Future<void> _openSessionById(
     String workId, {
     ManagedWorkItem? initialItem,
+    SharedPayload? initialSharedPayload,
   }) async {
     if (!mounted || workId.isEmpty) return;
     if (_activeDetailWorkId == workId) return;
@@ -715,6 +1320,9 @@ class _NativeShellPageState extends State<NativeShellPage>
           api: _api,
           snapshotStream: _sse.snapshots,
           getLatestSnapshot: () => _snapshot,
+          storage: widget.storage,
+          onDraftChanged: _onSessionDraftChanged,
+          initialSharedPayload: initialSharedPayload,
           initialPrediction:
               _pluginPrefs.styleMirrorEnabled ? _predictions[workId] : null,
           enablePredictions: _pluginPrefs.styleMirrorEnabled,
@@ -808,6 +1416,7 @@ class _NativeShellPageState extends State<NativeShellPage>
                     predictions: _pluginPrefs.styleMirrorEnabled
                         ? _predictions
                         : const <String, SessionPrediction>{},
+                    localDrafts: _localDrafts,
                     onRefresh: () async {
                       await Future.wait<void>([
                         _refreshSnapshot(),
@@ -841,6 +1450,8 @@ class _NativeShellPageState extends State<NativeShellPage>
                     a2aUnreadCount: _a2aUnreadCount,
                     onOpenA2A: _openA2AInbox,
                     onOpenWebFallback: _openWebFallback,
+                    storage: widget.storage,
+                    incomingShareNotifier: _assistantShareNotifier,
                     onOpenStyleMirror: _pluginPrefs.styleMirrorEnabled
                         ? _openStyleMirror
                         : null,
@@ -872,6 +1483,12 @@ class _NativeShellPageState extends State<NativeShellPage>
                             : null,
                     pluginPrefs: _pluginPrefs,
                     onOpenPluginManager: _openPluginManager,
+                    batteryExempt: _batteryExempt,
+                    onOpenBatteryGuide: _openBatteryKeepAliveSheet,
+                    cacheSizeLabel: _cacheStats != null
+                        ? CacheStats.formatBytes(_cacheStats!.totalBytes)
+                        : null,
+                    onOpenCacheManager: _openCacheManagerSheet,
                     onRefreshUsage: () => _loadUsage(forceRefresh: true),
                     onOpenDetailedUsage: () =>
                         _openUsageOrReceiptModal(initialTab: 0),

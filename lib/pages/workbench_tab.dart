@@ -22,6 +22,7 @@ class WorkbenchTab extends StatefulWidget {
     required this.usage,
     required this.a2aUnreadCount,
     this.predictions = const <String, SessionPrediction>{},
+    this.localDrafts = const <String, String>{},
     required this.onRefresh,
     required this.onOpenSession,
     required this.onOpenA2A,
@@ -40,6 +41,7 @@ class WorkbenchTab extends StatefulWidget {
   final UsageOverview? usage;
   final int a2aUnreadCount;
   final Map<String, SessionPrediction> predictions;
+  final Map<String, String> localDrafts;
   final Future<void> Function() onRefresh;
   final void Function(ManagedWorkItem item) onOpenSession;
   final VoidCallback onOpenA2A;
@@ -507,6 +509,7 @@ class _WorkbenchTabState extends State<WorkbenchTab> {
                                   final row = _InboxRow(
                                     item: it,
                                     prediction: widget.predictions[it.workId],
+                                    localDraft: widget.localDrafts[it.workId],
                                     busy: _busyIds.contains(it.workId),
                                     onTap: () => widget.onOpenSession(it),
                                     onWake: () => _wakeItem(it),
@@ -695,6 +698,7 @@ class _InboxRow extends StatelessWidget {
   const _InboxRow({
     required this.item,
     this.prediction,
+    this.localDraft,
     required this.busy,
     required this.onTap,
     required this.onWake,
@@ -702,6 +706,7 @@ class _InboxRow extends StatelessWidget {
 
   final ManagedWorkItem item;
   final SessionPrediction? prediction;
+  final String? localDraft;
   final bool busy;
   final VoidCallback onTap;
   final VoidCallback onWake;
@@ -713,6 +718,8 @@ class _InboxRow extends StatelessWidget {
     final dotColor = MobileTheme.stateDotColor(dState);
     final engColor = MobileTheme.engineTagColor(item.sourceType);
     final engBg = MobileTheme.engineTagBg(item.sourceType);
+    final cleanDraft = (localDraft ?? '').trim().replaceAll(RegExp(r'\s+'), ' ');
+    final hasLocalDraft = cleanDraft.isNotEmpty;
     final snippet = item.recapOneLine.isNotEmpty
         ? item.recapOneLine
         : item.lastAgentPreview.isNotEmpty
@@ -865,16 +872,42 @@ class _InboxRow extends StatelessWidget {
                       ],
                     ),
                     const SizedBox(height: 4),
-                    Text(
-                      snippet,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 12.5,
-                        color: MobileTheme.textSoft,
-                        height: 1.38,
+                    if (hasLocalDraft)
+                      Text.rich(
+                        TextSpan(
+                          children: [
+                            TextSpan(
+                              text: '[草稿] ',
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w700,
+                                color: MobileTheme.coral,
+                              ),
+                            ),
+                            TextSpan(
+                              text: cleanDraft,
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                color: MobileTheme.textSoft,
+                              ),
+                            ),
+                          ],
+                        ),
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(height: 1.38),
+                      )
+                    else
+                      Text(
+                        snippet,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          color: MobileTheme.textSoft,
+                          height: 1.38,
+                        ),
                       ),
-                    ),
                   ],
                 ),
               ),
