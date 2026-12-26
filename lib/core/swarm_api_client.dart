@@ -524,6 +524,25 @@ class SwarmApiClient {
     return _parsePluginList(data);
   }
 
+  /// 将 `.swarmplugin.zip` 原始字节上传到电脑节点并立即热安装/覆盖升级。
+  Future<List<PluginRecord>> importNodePluginZip(Uint8List zipBytes) async {
+    final data = await _requestRawUpload(
+      path: '/api/plugins/import',
+      bytes: zipBytes,
+      mimeType: 'application/zip',
+    );
+    return _parsePluginList(data);
+  }
+
+  /// 远程卸载电脑节点上的指定插件（立即生效，不重启 3722）。
+  Future<List<PluginRecord>> uninstallNodePlugin(String pluginId) async {
+    final data = await _requestJson(
+      'DELETE',
+      '/api/plugins/${Uri.encodeComponent(pluginId)}',
+    );
+    return _parsePluginList(data);
+  }
+
   /// 拉取 `token-receipt` 插件生成的 Token 小票明细。
   Future<TokenReceiptData> fetchTokenReceipt({
     String range = 'today',

@@ -16,9 +16,11 @@ Swarmunity 原生自带优秀的 Web 移动端界面，但在手机浏览器里�
 
 ---
 
-## 核心特性（v1.11.0）
+## 核心特性（v1.12.0）
 
 | 模块 | 能力说明 |
+| --- | --- |
+| **原生插件市场与热装/升级/卸载** | 插件管理升级为「已安装 / 插件市场」双标签页：直连 Swarmunity 官方插件市场浏览、分类筛选与搜索，自动与电脑节点已安装版本比对并标出可升级红点；支持 **SHA-256 完整性校验一键直装/覆盖升级**（含后端安全确认、实时推送节点热加载，不重启 3722）、**一键转交常驻助理审计源码后安装**，以及已安装插件一键卸载与网页容器打开 |
 | --- | --- |
 | **原生多人协作会话（Collab）** | 1:1 复刻 Web 端多人协作体验：会话列表顶部新增 **`👥 多人`** 筛选分组，集中展示你加入的**外部房主协作房间**、**本机多人协作 Session** 与**多 Agent 群聊室**；点进外部协作房间走全原生聊天页（按运行/空闲自动轮询、多协作者署名气泡、单人↔协作模式切换横幅、本地草稿记忆、引用回复、房主关闭自动提示与署名/移除管理），本机任意会话均可在右上角 `⋯` 菜单一键开启/关闭协作并复制分享链接 |
 | --- | --- |
@@ -45,7 +47,7 @@ Swarmunity 原生自带优秀的 Web 移动端界面，但在手机浏览器里�
 - 上游服务端仓库：**[https://github.com/swfly/Swarmunity](https://github.com/swfly/Swarmunity)**
 
 ### 2. 下载并安装 Android 客户端
-前往本仓库 **[Releases](https://github.com/ABC-xiaoxuan/swarmunity-app/releases)** 下载最新正式签名的 `swarmunity-v1.11.0-arm64.apk`（arm64 瘦身包，约 9.8 MB）安装到 Android 7.0+ 手机：
+前往本仓库 **[Releases](https://github.com/ABC-xiaoxuan/swarmunity-app/releases)** 下载最新正式签名的 `swarmunity-v1.12.0-arm64.apk`（arm64 瘦身包，约 9.8 MB）安装到 Android 7.0+ 手机：
 1. 首次安装按系统提示允许「安装未知来源应用」；
 2. 打开 App → 点击右上角 **「添加节点」**：
    - **☁️ Swarmunity Plus 模式**：填写 `smucloud.com` 官网用户名/邮箱与密码即可自动免登进入云端工作台；
@@ -63,7 +65,7 @@ Swarmunity 原生自带优秀的 Web 移动端界面，但在手机浏览器里�
 - **托管会话与多人协作**：`GET /api/managed/{work_id}/messages`、`POST /send` `/wake` `/hibernate` `/cancel` `/permission`、`PATCH /memory`、`POST/PATCH/DELETE /ideas`、`POST /api/managed/new`、`GET /api/discover/sessions`、`POST /api/managed/adopt`、`DELETE /api/managed/{work_id}`、`POST /api/uploads/file`；协作接口 `GET /api/collab/sessions`、`POST /api/managed/{work_id}/mode`、`DELETE /api/collab/joined/{token}`、`GET /api/room/{token}/state`、`POST /api/room/{token}/send`、`POST /api/chatgroup`
 - **文件浏览与风格镜像**：`GET /api/files/read`、`GET /api/files/list`、`/api/style/predictions`、`/api/style/mirror` (`/rules` `/extract`)
 - **提示板与常驻助理**：`/api/radar` (`/scan` `/cancel` `/items/{id}`)、`/api/chat` (`/cancel` `/upload` `/config`)、`/api/briefing`、`/api/voice/stt`
-- **A2A 站内信、插件与用量**：`/api/a2a/state` `/sync` `/send` `/threads/{id}/read`、`/api/plugins` (`/toggle` `/reload`)、`/api/usage` (`/refresh`)；启用对应插件时自动接入 `/api/plugin-api/token-receipt/*` 与 `/api/plugin-api/dafeiyu-pet/*`
+- **A2A 站内信、插件市场与用量**：`/api/a2a/state` `/sync` `/send` `/threads/{id}/read`、`/api/plugins` (`/import` `/toggle` `/reload` `DELETE /{id}`)、官方插件市场 `GET /api/plugins`（含 SHA-256 校验与 `install_prompt` 审计安装）、`/api/usage` (`/refresh`)；启用对应插件时自动接入 `/api/plugin-api/token-receipt/*` 与 `/api/plugin-api/dafeiyu-pet/*`
 
 ---
 
@@ -80,6 +82,7 @@ lib/
 │   ├── system_bridge_service.dart   # Android 系统分享、电池白名单检测与原生缓存桥接
 │   ├── cache_manager_service.dart   # 灵宠/应用网页/内存图片缓存统计与一键清理
 │   ├── notification_service.dart    # 系统通知与前后台单连接保活接力桥接
+│   ├── plugin_market_service.dart   # 官方插件市场目录拉取、下载与 SHA-256 校验服务
 │   ├── ota_update_service.dart      # 自有服务器 OTA 检查、下载与 SHA-256 校验
 │   ├── pet_sprite_cache.dart        # 大肥鱼精灵图按需缓存与 LRU 显存控制
 │   ├── pet_reminder_scheduler.dart  # 喝水/久坐/下雨/自定义本地提醒调度
@@ -93,6 +96,7 @@ lib/
 │   ├── collab_models.dart           # 本机协作 / 外部加入房间 / 群聊室与实时房间状态模型
 │   ├── token_receipt_models.dart    # 四引擎精细额度与 Token 小票模型
 │   ├── pet_models.dart              # 大肥鱼灵宠、天气与节日换装模型
+│   ├── plugin_market_models.dart    # 官方插件市场条目与版本比对模型
 │   └── plugin_models.dart           # 手机端与节点远端插件模型
 ├── pages/
 │   ├── node_list_page.dart          # Apple 风格多节点管理与登录入口

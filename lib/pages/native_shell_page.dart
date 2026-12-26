@@ -485,13 +485,63 @@ class _NativeShellPageState extends State<NativeShellPage>
   Future<void> _openPluginManager() async {
     await _pushSubRoute<void>(
       MaterialPageRoute<void>(
-        builder: (_) => PluginManagerPage(
+        builder: (routeCtx) => PluginManagerPage(
           api: _api,
           initialPrefs: _pluginPrefs,
+          assistantName: _brand.assistantName,
           onUpdatePrefs: _applyPluginPrefs,
           onNodePluginsChanged: () {
             if (_pluginPrefs.petEnabled) unawaited(_loadPet());
             unawaited(_loadUsage(forceRefresh: false));
+          },
+          onSendInstallPromptToAssistant: (prompt, pluginName) async {
+            if (Navigator.of(routeCtx).canPop()) {
+              Navigator.of(routeCtx).pop();
+            }
+            if (!mounted) return;
+            setState(() {
+              _mountedTabs.add(2);
+              _tabIndex = 2;
+            });
+            try {
+              await _api.sendAssistantMessage(message: prompt);
+              if (mounted) {
+                TopToast.show(
+                  context,
+                  '已交给${_brand.assistantName}审计并安装「$pluginName」',
+                );
+              }
+            } catch (_) {
+              if (mounted) {
+                _assistantShareNotifier.value = SharedPayload(text: prompt);
+                TopToast.show(
+                  context,
+                  '已将「$pluginName」审计安装指令填入助理输入框',
+                );
+              }
+            }
+          },
+          onOpenPluginInWeb: (plugin) async {
+            if (_activeNode.requiresAuth) {
+              await _api.syncCookiesToWebView();
+              if (_api.cookieHeader.isEmpty) {
+                await _api.reloginRelay();
+              }
+            }
+            if (!mounted) return;
+            final theme = MobileTheme.isDark ? 'dark' : 'light';
+            final url =
+                '${_api.baseUrl}/?plugin_only=${Uri.encodeComponent(plugin.id)}&theme=$theme';
+            await _pushSubRoute<void>(
+              MaterialPageRoute<void>(
+                builder: (_) => WorkbenchWebViewPage(
+                  node: _activeNode,
+                  authService: widget.authService,
+                  storage: widget.storage,
+                  initialUrl: url,
+                ),
+              ),
+            );
           },
         ),
       ),
