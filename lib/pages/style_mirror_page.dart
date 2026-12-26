@@ -1,11 +1,13 @@
 import 'dart:async';
 
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../core/mobile_theme.dart';
 import '../core/swarm_api_client.dart';
 import '../models/style_mirror_models.dart';
 import '../models/swarm_models.dart';
+import '../widgets/top_toast.dart';
 
 /// 1:1 原生复刻 Swarmunity `StyleMirrorModal.jsx`（🧠 思维镜像 · 长期风格复盘）。
 /// 包含 4 大页签：风格档案 / 长期复盘 / 预测反馈 / 长效设置，全量支持 Apple 浅色与深色切换。
@@ -400,18 +402,11 @@ class _StyleMirrorPageState extends State<StyleMirrorPage> {
 
   void _toast(String msg, {bool isError = false}) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(
-        SnackBar(
-          content: Text(msg),
-          backgroundColor: isError ? MobileTheme.coral : null,
-          duration: const Duration(seconds: 2),
-        ),
-      );
+    TopToast.show(context, msg, isError: isError);
   }
 
   void _switchTab(int idx) {
+    HapticFeedback.selectionClick();
     setState(() => _tabIndex = idx);
     if (idx == 1 && !_reviewsLoadedOnce) {
       _loadReviews(reset: true);
@@ -431,16 +426,19 @@ class _StyleMirrorPageState extends State<StyleMirrorPage> {
     return Scaffold(
       backgroundColor: MobileTheme.bg,
       appBar: AppBar(
-        backgroundColor: MobileTheme.bgElev,
+        backgroundColor: MobileTheme.bg,
         surfaceTintColor: Colors.transparent,
+        elevation: 0,
+        scrolledUnderElevation: 0,
         titleSpacing: 0,
         title: Row(
           children: [
             Text(
-              '🧠 思维镜像',
+              '思维镜像',
               style: TextStyle(
-                fontSize: 16,
-                fontWeight: FontWeight.w700,
+                fontSize: 18,
+                fontWeight: FontWeight.w800,
+                letterSpacing: -0.3,
                 color: MobileTheme.text,
               ),
             ),
@@ -480,14 +478,17 @@ class _StyleMirrorPageState extends State<StyleMirrorPage> {
               ),
             ),
             Padding(
-              padding: const EdgeInsets.only(right: 10),
+              padding: const EdgeInsets.only(right: 12),
               child: FilledButton(
                 onPressed: learning ? null : () => _triggerLearn(forceFull: false),
                 style: FilledButton.styleFrom(
                   backgroundColor: MobileTheme.accent,
                   foregroundColor: MobileTheme.onAccent,
-                  padding: const EdgeInsets.symmetric(horizontal: 10),
-                  minimumSize: const Size(0, 30),
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  minimumSize: const Size(0, 31),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(999),
+                  ),
                 ),
                 child: Text(
                   learning ? '提炼中…' : '增量学习',
@@ -500,10 +501,6 @@ class _StyleMirrorPageState extends State<StyleMirrorPage> {
             ),
           ],
         ],
-        bottom: PreferredSize(
-          preferredSize: const Size.fromHeight(1),
-          child: Divider(height: 1, color: MobileTheme.border),
-        ),
       ),
       body: _loading
           ? Center(
@@ -573,15 +570,15 @@ class _StyleMirrorPageState extends State<StyleMirrorPage> {
                           ],
                         ),
                       ),
-                    // 4 页签栏
+                    // 4 页签栏（全宽 Apple 分段样式）
                     Container(
-                      color: MobileTheme.bgElev,
-                      padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+                      color: MobileTheme.bg,
+                      padding: const EdgeInsets.fromLTRB(14, 6, 14, 8),
                       child: Container(
                         padding: const EdgeInsets.all(3),
                         decoration: BoxDecoration(
                           color: MobileTheme.bgSubtle,
-                          borderRadius: BorderRadius.circular(10),
+                          borderRadius: BorderRadius.circular(11),
                         ),
                         child: Row(
                           children: [
@@ -1808,13 +1805,14 @@ class _TabPill extends StatelessWidget {
   Widget build(BuildContext context) {
     return Expanded(
       child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
         onTap: onTap,
         child: AnimatedContainer(
-          duration: const Duration(milliseconds: 150),
-          padding: const EdgeInsets.symmetric(vertical: 6),
+          duration: const Duration(milliseconds: 160),
+          padding: const EdgeInsets.symmetric(vertical: 7),
           decoration: BoxDecoration(
             color: selected ? MobileTheme.bgCard : Colors.transparent,
-            borderRadius: BorderRadius.circular(7),
+            borderRadius: BorderRadius.circular(8.5),
             boxShadow: selected
                 ? [
                     BoxShadow(
@@ -1851,11 +1849,17 @@ class _CardBox extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
-      padding: const EdgeInsets.all(13),
+      padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
         color: MobileTheme.bgCard,
-        borderRadius: BorderRadius.circular(13),
-        border: Border.all(color: borderColor ?? MobileTheme.border),
+        borderRadius: BorderRadius.circular(15),
+        border: Border.all(
+          color: borderColor ??
+              (MobileTheme.isDark
+                  ? MobileTheme.border
+                  : MobileTheme.border.withValues(alpha: 0.65)),
+          width: 0.8,
+        ),
       ),
       child: child,
     );

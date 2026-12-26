@@ -6,6 +6,7 @@ import '../core/sse_client.dart';
 import '../core/swarm_api_client.dart';
 import '../models/swarm_models.dart';
 import '../widgets/brand_avatar.dart';
+import '../widgets/top_toast.dart';
 
 enum _InboxFilter { attention, active, running, ideas, hibernated }
 
@@ -153,15 +154,7 @@ class _WorkbenchTabState extends State<WorkbenchTab> {
 
   void _showSnack(String msg, {bool isError = false}) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(
-        SnackBar(
-          content: Text(msg),
-          backgroundColor: isError ? MobileTheme.coral : null,
-          behavior: SnackBarBehavior.floating,
-        ),
-      );
+    TopToast.show(context, msg, isError: isError);
   }
 
   @override
@@ -1164,15 +1157,7 @@ class _NewOrAdoptSheetState extends State<_NewOrAdoptSheet> {
     } catch (e) {
       if (!mounted) return;
       setState(() => _submitting = false);
-      ScaffoldMessenger.of(context)
-        ..hideCurrentSnackBar()
-        ..showSnackBar(
-          SnackBar(
-            content: Text('新建失败：$e'),
-            backgroundColor: MobileTheme.coral,
-            behavior: SnackBarBehavior.floating,
-          ),
-        );
+      TopToast.show(context, '新建失败：$e', isError: true);
     }
   }
 
@@ -1185,15 +1170,7 @@ class _NewOrAdoptSheetState extends State<_NewOrAdoptSheet> {
     } catch (e) {
       if (!mounted) return;
       setState(() => _submitting = false);
-      ScaffoldMessenger.of(context)
-        ..hideCurrentSnackBar()
-        ..showSnackBar(
-          SnackBar(
-            content: Text('接管失败：$e'),
-            backgroundColor: MobileTheme.coral,
-            behavior: SnackBarBehavior.floating,
-          ),
-        );
+      TopToast.show(context, '接管失败：$e', isError: true);
     }
   }
 

@@ -7,6 +7,7 @@ import '../core/mobile_theme.dart';
 import '../core/swarm_api_client.dart';
 import '../models/swarm_models.dart';
 import '../widgets/brand_avatar.dart';
+import '../widgets/top_toast.dart';
 
 /// 1:1 复刻 `MobileApp.jsx` 的「📡 聊天提示板」Tab（RadarBoard）。
 class RadarTab extends StatefulWidget {
@@ -117,15 +118,7 @@ class _RadarTabState extends State<RadarTab> {
 
   void _showSnack(String msg, {bool isError = false}) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(
-        SnackBar(
-          content: Text(msg),
-          backgroundColor: isError ? MobileTheme.coral : null,
-          behavior: SnackBarBehavior.floating,
-        ),
-      );
+    TopToast.show(context, msg, isError: isError);
   }
 
   @override

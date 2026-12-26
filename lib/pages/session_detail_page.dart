@@ -59,6 +59,7 @@ class SessionDetailPage extends StatefulWidget {
 class _SessionDetailPageState extends State<SessionDetailPage> {
   final ScrollController _scrollCtrl = ScrollController();
   final TextEditingController _inputCtrl = TextEditingController();
+  final TextEditingController _searchCtrl = TextEditingController();
   final ImagePicker _picker = ImagePicker();
 
   StreamSubscription<DashboardSnapshot>? _snapSub;
@@ -73,6 +74,8 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
   bool _showScrollToBottom = false;
   bool _recapOpen = false;
   bool _showOptPopover = false;
+  bool _searchOpen = false;
+  String _searchQuery = '';
   bool _predictionDismissed = false;
   bool _refreshingPred = false;
   String? _pickedPredictionText;
@@ -108,6 +111,7 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
     _snapSub?.cancel();
     _scrollCtrl.dispose();
     _inputCtrl.dispose();
+    _searchCtrl.dispose();
     super.dispose();
   }
 
@@ -339,16 +343,28 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
 
   List<ChatMessage> _displayMessages() {
     final streamMsg = _item?.worker?.streamingMessage;
-    if (streamMsg == null) return _messages;
-
-    final merged = List<ChatMessage>.from(_messages);
-    final idx = merged.indexWhere((m) => m.streaming || m.id == streamMsg.id);
-    if (idx >= 0) {
-      merged[idx] = streamMsg;
+    List<ChatMessage> base;
+    if (streamMsg == null) {
+      base = _messages;
     } else {
-      merged.add(streamMsg);
+      final merged = List<ChatMessage>.from(_messages);
+      final idx = merged.indexWhere((m) => m.streaming || m.id == streamMsg.id);
+      if (idx >= 0) {
+        merged[idx] = streamMsg;
+      } else {
+        merged.add(streamMsg);
+      }
+      base = merged;
     }
-    return merged;
+
+    final q = _searchQuery.trim().toLowerCase();
+    if (!_searchOpen || q.isEmpty) return base;
+    return base.where((m) {
+      if (m.text.toLowerCase().contains(q)) return true;
+      if (m.thinking.toLowerCase().contains(q)) return true;
+      if (m.tools.any((t) => t.title.toLowerCase().contains(q))) return true;
+      return false;
+    }).toList();
   }
 
   Future<void> _pickImage(ImageSource source) async {
@@ -822,6 +838,27 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
                       child: const Text('⏹', style: TextStyle(fontSize: 12)),
                     ),
                   IconButton(
+                    tooltip: '搜索本会话消息',
+                    visualDensity: VisualDensity.compact,
+                    icon: Icon(
+                      _searchOpen ? Icons.search_off_rounded : Icons.search_rounded,
+                      size: 20,
+                      color: _searchOpen
+                          ? MobileTheme.accent
+                          : MobileTheme.textSoft,
+                    ),
+                    onPressed: () {
+                      HapticFeedback.selectionClick();
+                      setState(() {
+                        _searchOpen = !_searchOpen;
+                        if (!_searchOpen) {
+                          _searchCtrl.clear();
+                          _searchQuery = '';
+                        }
+                      });
+                    },
+                  ),
+                  IconButton(
                     tooltip: '更多操作与记忆',
                     icon: Icon(
                       Icons.more_horiz_rounded,
@@ -834,6 +871,108 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
                 ],
               ),
             ),
+
+            // 会话内消息实时搜索条
+            if (_searchOpen)
+              Container(
+                padding: const EdgeInsets.fromLTRB(12, 6, 12, 8),
+                decoration: BoxDecoration(
+                  color: MobileTheme.bg,
+                  border: Border(
+                    bottom: BorderSide(
+                      color: MobileTheme.border.withValues(alpha: 0.7),
+                      width: 0.6,
+                    ),
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: SizedBox(
+                        height: 36,
+                        child: TextField(
+                          controller: _searchCtrl,
+                          autofocus: true,
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            color: MobileTheme.text,
+                          ),
+                          decoration: InputDecoration(
+                            hintText: '搜索本会话消息、思考或工具…',
+                            hintStyle: TextStyle(
+                              fontSize: 12.5,
+                              color: MobileTheme.textMuted,
+                            ),
+                            prefixIcon: Icon(
+                              Icons.search_rounded,
+                              size: 17,
+                              color: MobileTheme.textMuted,
+                            ),
+                            suffixIcon: _searchQuery.isNotEmpty
+                                ? IconButton(
+                                    icon: const Icon(
+                                      Icons.close_rounded,
+                                      size: 15,
+                                    ),
+                                    onPressed: () {
+                                      _searchCtrl.clear();
+                                      setState(() => _searchQuery = '');
+                                    },
+                                  )
+                                : null,
+                            filled: true,
+                            fillColor: MobileTheme.bgCard,
+                            isDense: true,
+                            contentPadding:
+                                const EdgeInsets.symmetric(vertical: 7),
+                            border: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(11),
+                              borderSide: BorderSide.none,
+                            ),
+                            enabledBorder: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(11),
+                              borderSide: BorderSide.none,
+                            ),
+                            focusedBorder: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(11),
+                              borderSide: BorderSide(
+                                color: MobileTheme.accentBorder,
+                                width: 1,
+                              ),
+                            ),
+                          ),
+                          onChanged: (v) => setState(() => _searchQuery = v),
+                        ),
+                      ),
+                    ),
+                    if (_searchQuery.trim().isNotEmpty) ...[
+                      const SizedBox(width: 8),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 4,
+                        ),
+                        decoration: BoxDecoration(
+                          color: messages.isEmpty
+                              ? MobileTheme.coralBg
+                              : MobileTheme.accentBg,
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: Text(
+                          messages.isEmpty ? '0 命中' : '${messages.length} 条',
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w700,
+                            color: messages.isEmpty
+                                ? MobileTheme.coral
+                                : MobileTheme.accent,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
 
             // 1:1 复刻 m-error-handoff-bar
             if (item != null && item.isError)
@@ -975,19 +1114,42 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
                           mainAxisSize: MainAxisSize.min,
                           children: [
                             Icon(
-                              Icons.chat_bubble_outline_rounded,
+                              _searchOpen && _searchQuery.trim().isNotEmpty
+                                  ? Icons.search_off_rounded
+                                  : Icons.chat_bubble_outline_rounded,
                               size: 40,
                               color: MobileTheme.textMuted,
                             ),
                             const SizedBox(height: 10),
                             Text(
-                              (item?.isHibernated == true)
-                                  ? '该会话处于休眠状态，暂未缓存历史消息'
-                                  : '空白会话，在下方直接发消息开始聊',
+                              _searchOpen && _searchQuery.trim().isNotEmpty
+                                  ? '当前已加载消息中未找到「${_searchQuery.trim()}」'
+                                  : (item?.isHibernated == true)
+                                      ? '该会话处于休眠状态，暂未缓存历史消息'
+                                      : '空白会话，在下方直接发消息开始聊',
                               textAlign: TextAlign.center,
                               style:
                                   TextStyle(color: MobileTheme.textMuted),
                             ),
+                            if (_searchOpen &&
+                                _searchQuery.trim().isNotEmpty &&
+                                _hasMore) ...[
+                              const SizedBox(height: 12),
+                              OutlinedButton(
+                                onPressed: _loadingOlder
+                                    ? null
+                                    : () {
+                                        setState(() => _loadingOlder = true);
+                                        _fetchMessages(
+                                          limit: 0,
+                                          scrollToBottom: false,
+                                        );
+                                      },
+                                child: Text(
+                                  _loadingOlder ? '加载中…' : '加载全部更早历史以扩大搜索',
+                                ),
+                              ),
+                            ],
                             if (item?.isHibernated == true &&
                                 item?.isManual == false) ...[
                               const SizedBox(height: 14),

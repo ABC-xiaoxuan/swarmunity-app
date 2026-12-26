@@ -1,5 +1,7 @@
 import 'dart:async';
+import 'dart:io';
 
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../core/cookie_parser.dart';
@@ -9,7 +11,22 @@ import '../core/notification_service.dart';
 import '../core/relay_auth_service.dart';
 import '../core/url_utils.dart';
 import '../models/node_config.dart';
+import '../widgets/top_toast.dart';
 import 'native_shell_page.dart';
+
+class _NodeProbeStatus {
+  const _NodeProbeStatus({
+    this.probing = false,
+    this.online,
+    this.latencyMs,
+    this.message = '',
+  });
+
+  final bool probing;
+  final bool? online;
+  final int? latencyMs;
+  final String message;
+}
 
 class NodeListPage extends StatefulWidget {
   const NodeListPage({
@@ -36,6 +53,8 @@ class _NodeListPageState extends State<NodeListPage> {
   bool _cancelAutoEnter = false;
   StreamSubscription<String>? _notifTapSub;
   bool _inWorkbench = false;
+  final Map<String, _NodeProbeStatus> _probeMap = <String, _NodeProbeStatus>{};
+  bool _probingAll = false;
 
   @override
   void initState() {
@@ -325,6 +344,7 @@ class _NodeListPageState extends State<NodeListPage> {
       builder: (_) => _NodeEditorSheet(
         initial: editing,
         nextOrder: _nodes.length,
+        authService: widget.authService,
       ),
     );
 
@@ -400,15 +420,80 @@ class _NodeListPageState extends State<NodeListPage> {
 
   void _showSnack(String message, {bool isError = false}) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(
-        SnackBar(
-          content: Text(message),
-          backgroundColor: isError ? MobileTheme.coral : null,
-          behavior: SnackBarBehavior.floating,
-        ),
+    TopToast.show(context, message, isError: isError);
+  }
+
+  Future<_NodeProbeStatus> _probeSingleNode(NodeConfig node) async {
+    final sw = Stopwatch()..start();
+    if (node.isRelay) {
+      final res = await widget.authService.login(node);
+      sw.stop();
+      if (res.ok) {
+        return _NodeProbeStatus(
+          online: true,
+          latencyMs: sw.elapsedMilliseconds,
+          message: '连接成功，密码验证通过',
+        );
+      }
+      return _NodeProbeStatus(
+        online: false,
+        latencyMs: sw.elapsedMilliseconds,
+        message: res.errorMessage ?? '连接或登录失败',
       );
+    }
+
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 6);
+    try {
+      final uri = Uri.parse('${node.url}/api/brand');
+      final req = await client.getUrl(uri).timeout(const Duration(seconds: 6));
+      final resp = await req.close().timeout(const Duration(seconds: 6));
+      await resp.drain<void>();
+      sw.stop();
+      if (resp.statusCode >= 200 && resp.statusCode < 400) {
+        return _NodeProbeStatus(
+          online: true,
+          latencyMs: sw.elapsedMilliseconds,
+          message: '局域网节点在线',
+        );
+      }
+      return _NodeProbeStatus(
+        online: false,
+        latencyMs: sw.elapsedMilliseconds,
+        message: '返回 HTTP ${resp.statusCode}',
+      );
+    } catch (e) {
+      sw.stop();
+      return _NodeProbeStatus(
+        online: false,
+        message: '无法连通节点（$e）',
+      );
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  Future<void> _probeAllNodes() async {
+    if (_probingAll || _nodes.isEmpty) return;
+    HapticFeedback.selectionClick();
+    setState(() {
+      _probingAll = true;
+      for (final n in _nodes) {
+        _probeMap[n.id] = const _NodeProbeStatus(probing: true);
+      }
+    });
+    final targets = List<NodeConfig>.of(_nodes);
+    var onlineCount = 0;
+    await Future.wait<void>(
+      targets.map((n) async {
+        final st = await _probeSingleNode(n);
+        if (st.online == true) onlineCount++;
+        if (!mounted) return;
+        setState(() => _probeMap[n.id] = st);
+      }),
+    );
+    if (!mounted) return;
+    setState(() => _probingAll = false);
+    _showSnack('测速完成：$onlineCount/${targets.length} 个节点在线');
   }
 
   void _showErrorDialog({required String title, required String message}) {
@@ -502,6 +587,25 @@ class _NodeListPageState extends State<NodeListPage> {
           ],
         ),
         actions: [
+          if (_nodes.isNotEmpty)
+            IconButton(
+              tooltip: '检测所有节点在线与延迟',
+              onPressed: _probingAll ? null : _probeAllNodes,
+              icon: _probingAll
+                  ? SizedBox(
+                      width: 17,
+                      height: 17,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: MobileTheme.accent,
+                      ),
+                    )
+                  : Icon(
+                      Icons.speed_rounded,
+                      size: 20,
+                      color: MobileTheme.textSoft,
+                    ),
+            ),
           IconButton(
             tooltip: '切换主题',
             onPressed: _openThemePicker,
@@ -744,30 +848,35 @@ class _NodeListPageState extends State<NodeListPage> {
   }
 
   Widget _buildNodeList() {
-    return ReorderableListView.builder(
-      padding: const EdgeInsets.fromLTRB(16, 4, 16, 28),
-      itemCount: _nodes.length,
-      onReorderItem: _onReorderItem,
-      proxyDecorator: (child, index, animation) {
-        return Material(
-          color: Colors.transparent,
-          elevation: 6,
-          child: child,
-        );
-      },
-      itemBuilder: (context, index) {
-        final node = _nodes[index];
-        final isLast = node.id == _lastNodeId;
-        return _NodeCard(
-          key: ValueKey(node.id),
-          node: node,
-          index: index,
-          isLastUsed: isLast,
-          onTap: () => _connectToNode(node),
-          onEdit: () => _openNodeEditor(editing: node),
-          onDelete: () => _deleteNode(node),
-        );
-      },
+    return RefreshIndicator(
+      color: MobileTheme.accent,
+      onRefresh: _probeAllNodes,
+      child: ReorderableListView.builder(
+        padding: const EdgeInsets.fromLTRB(16, 4, 16, 28),
+        itemCount: _nodes.length,
+        onReorderItem: _onReorderItem,
+        proxyDecorator: (child, index, animation) {
+          return Material(
+            color: Colors.transparent,
+            elevation: 6,
+            child: child,
+          );
+        },
+        itemBuilder: (context, index) {
+          final node = _nodes[index];
+          final isLast = node.id == _lastNodeId;
+          return _NodeCard(
+            key: ValueKey(node.id),
+            node: node,
+            index: index,
+            isLastUsed: isLast,
+            probeStatus: _probeMap[node.id],
+            onTap: () => _connectToNode(node),
+            onEdit: () => _openNodeEditor(editing: node),
+            onDelete: () => _deleteNode(node),
+          );
+        },
+      ),
     );
   }
 
@@ -824,6 +933,7 @@ class _NodeCard extends StatelessWidget {
     required this.node,
     required this.index,
     required this.isLastUsed,
+    this.probeStatus,
     required this.onTap,
     required this.onEdit,
     required this.onDelete,
@@ -832,6 +942,7 @@ class _NodeCard extends StatelessWidget {
   final NodeConfig node;
   final int index;
   final bool isLastUsed;
+  final _NodeProbeStatus? probeStatus;
   final VoidCallback onTap;
   final VoidCallback onEdit;
   final VoidCallback onDelete;
@@ -927,6 +1038,59 @@ class _NodeCard extends StatelessWidget {
                             ),
                           ),
                         ],
+                        if (probeStatus != null) ...[
+                          const SizedBox(width: 6),
+                          if (probeStatus!.probing)
+                            SizedBox(
+                              width: 11,
+                              height: 11,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 1.6,
+                                color: MobileTheme.accent,
+                              ),
+                            )
+                          else if (probeStatus!.online == true)
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                                vertical: 1.5,
+                              ),
+                              decoration: BoxDecoration(
+                                color: MobileTheme.jade.withValues(alpha: 0.14),
+                                borderRadius: BorderRadius.circular(999),
+                              ),
+                              child: Text(
+                                probeStatus!.latencyMs != null
+                                    ? '${probeStatus!.latencyMs}ms'
+                                    : '在线',
+                                style: TextStyle(
+                                  fontSize: 10,
+                                  fontFamily: 'monospace',
+                                  fontWeight: FontWeight.w700,
+                                  color: MobileTheme.jade,
+                                ),
+                              ),
+                            )
+                          else if (probeStatus!.online == false)
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                                vertical: 1.5,
+                              ),
+                              decoration: BoxDecoration(
+                                color: MobileTheme.coralBg,
+                                borderRadius: BorderRadius.circular(999),
+                              ),
+                              child: Text(
+                                '离线',
+                                style: TextStyle(
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.w700,
+                                  color: MobileTheme.coral,
+                                ),
+                              ),
+                            ),
+                        ],
                       ],
                     ),
                     const SizedBox(height: 5),
@@ -984,10 +1148,12 @@ class _NodeEditorSheet extends StatefulWidget {
   const _NodeEditorSheet({
     this.initial,
     required this.nextOrder,
+    required this.authService,
   });
 
   final NodeConfig? initial;
   final int nextOrder;
+  final RelayAuthService authService;
 
   @override
   State<_NodeEditorSheet> createState() => _NodeEditorSheetState();
@@ -1001,6 +1167,9 @@ class _NodeEditorSheetState extends State<_NodeEditorSheet> {
   late final TextEditingController _nodeIdCtrl;
   late final TextEditingController _passwordCtrl;
   bool _obscurePassword = true;
+  bool _testing = false;
+  bool? _testOk;
+  String? _testMessage;
 
   @override
   void initState() {
@@ -1020,6 +1189,72 @@ class _NodeEditorSheetState extends State<_NodeEditorSheet> {
     _nodeIdCtrl.dispose();
     _passwordCtrl.dispose();
     super.dispose();
+  }
+
+  Future<void> _testConnection() async {
+    if (_testing) return;
+    if (!_formKey.currentState!.validate()) return;
+    HapticFeedback.selectionClick();
+    setState(() {
+      _testing = true;
+      _testOk = null;
+      _testMessage = '正在检测连通性与凭据…';
+    });
+
+    final normalizedUrl = UrlUtils.normalizeBaseUrl(_urlCtrl.text);
+    final candidate = NodeConfig(
+      id: 'probe',
+      name: _nameCtrl.text.trim(),
+      mode: _mode,
+      url: normalizedUrl,
+      nodeId: _mode == NodeMode.relay ? _nodeIdCtrl.text.trim() : '',
+      password: _mode == NodeMode.relay ? _passwordCtrl.text : '',
+      createdAt: DateTime.now(),
+    );
+
+    final sw = Stopwatch()..start();
+    if (candidate.isRelay) {
+      final res = await widget.authService.login(candidate);
+      sw.stop();
+      if (!mounted) return;
+      setState(() {
+        _testing = false;
+        _testOk = res.ok;
+        _testMessage = res.ok
+            ? '连接成功（${sw.elapsedMilliseconds}ms），中继登录验证通过'
+            : (res.errorMessage ?? '中继连接或登录失败');
+      });
+      return;
+    }
+
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 6);
+    try {
+      final req = await client
+          .getUrl(Uri.parse('${candidate.url}/api/brand'))
+          .timeout(const Duration(seconds: 6));
+      final resp = await req.close().timeout(const Duration(seconds: 6));
+      await resp.drain<void>();
+      sw.stop();
+      if (!mounted) return;
+      final ok = resp.statusCode >= 200 && resp.statusCode < 400;
+      setState(() {
+        _testing = false;
+        _testOk = ok;
+        _testMessage = ok
+            ? '直连成功（${sw.elapsedMilliseconds}ms），局域网节点在线'
+            : '节点响应异常（HTTP ${resp.statusCode}）';
+      });
+    } catch (e) {
+      sw.stop();
+      if (!mounted) return;
+      setState(() {
+        _testing = false;
+        _testOk = false;
+        _testMessage = '无法连接到节点：$e';
+      });
+    } finally {
+      client.close(force: true);
+    }
   }
 
   void _save() {
@@ -1190,18 +1425,109 @@ class _NodeEditorSheetState extends State<_NodeEditorSheet> {
                   },
                 ),
               ],
-              const SizedBox(height: 18),
-              FilledButton(
-                onPressed: _save,
-                style: FilledButton.styleFrom(
-                  backgroundColor: MobileTheme.accent,
-                  foregroundColor: MobileTheme.onAccent,
-                  padding: const EdgeInsets.symmetric(vertical: 14),
+              if (_testMessage != null) ...[
+                const SizedBox(height: 12),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 9,
+                  ),
+                  decoration: BoxDecoration(
+                    color: _testOk == true
+                        ? MobileTheme.jade.withValues(alpha: 0.12)
+                        : (_testOk == false
+                            ? MobileTheme.coralBg
+                            : MobileTheme.accentBg),
+                    borderRadius: BorderRadius.circular(11),
+                    border: Border.all(
+                      color: _testOk == true
+                          ? MobileTheme.jade.withValues(alpha: 0.4)
+                          : (_testOk == false
+                              ? MobileTheme.coralBorder
+                              : MobileTheme.accentBorder),
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      if (_testing)
+                        SizedBox(
+                          width: 14,
+                          height: 14,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: MobileTheme.accent,
+                          ),
+                        )
+                      else
+                        Icon(
+                          _testOk == true
+                              ? Icons.check_circle_rounded
+                              : Icons.error_outline_rounded,
+                          size: 16,
+                          color: _testOk == true
+                              ? MobileTheme.jade
+                              : MobileTheme.coral,
+                        ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          _testMessage!,
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                            color: _testOk == true
+                                ? MobileTheme.jade
+                                : (_testOk == false
+                                    ? MobileTheme.coral
+                                    : MobileTheme.accent),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
-                child: const Text(
-                  '保存节点',
-                  style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
-                ),
+              ],
+              const SizedBox(height: 16),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: _testing ? null : _testConnection,
+                      icon: const Icon(Icons.network_check_rounded, size: 17),
+                      label: Text(_testing ? '测试中…' : '测试连接'),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: MobileTheme.accent,
+                        side: BorderSide(color: MobileTheme.accentBorder),
+                        padding: const EdgeInsets.symmetric(vertical: 13),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    flex: 2,
+                    child: FilledButton(
+                      onPressed: _save,
+                      style: FilledButton.styleFrom(
+                        backgroundColor: MobileTheme.accent,
+                        foregroundColor: MobileTheme.onAccent,
+                        padding: const EdgeInsets.symmetric(vertical: 13),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                      ),
+                      child: const Text(
+                        '保存节点',
+                        style: TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ],
           ),

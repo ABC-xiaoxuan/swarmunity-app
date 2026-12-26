@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../core/mobile_theme.dart';
@@ -112,7 +113,11 @@ class _PredictionBarState extends State<PredictionBar> {
           children: [
             Expanded(
               child: GestureDetector(
-                onTap: () => setState(() => _expanded = true),
+                behavior: HitTestBehavior.opaque,
+                onTap: () {
+                  HapticFeedback.selectionClick();
+                  setState(() => _expanded = true);
+                },
                 child: Row(
                   children: [
                     Text(
@@ -226,7 +231,11 @@ class _PredictionBarState extends State<PredictionBar> {
           children: [
             Expanded(
               child: GestureDetector(
-                onTap: () => setState(() => _expanded = true),
+                behavior: HitTestBehavior.opaque,
+                onTap: () {
+                  HapticFeedback.selectionClick();
+                  setState(() => _expanded = true);
+                },
                 child: Row(
                   children: [
                     Text(
@@ -278,7 +287,10 @@ class _PredictionBarState extends State<PredictionBar> {
             _MiniBtn(
               label: '展开 ▴',
               accent: true,
-              onTap: () => setState(() => _expanded = true),
+              onTap: () {
+                HapticFeedback.selectionClick();
+                setState(() => _expanded = true);
+              },
             ),
           ],
         ),
@@ -354,8 +366,10 @@ class _PredictionBarState extends State<PredictionBar> {
               if (options.length > 1)
                 _MiniBtn(
                   label: '换(${(_idx % options.length) + 1}/${options.length})',
-                  onTap: () =>
-                      setState(() => _idx = (_idx + 1) % options.length),
+                  onTap: () {
+                    HapticFeedback.selectionClick();
+                    setState(() => _idx = (_idx + 1) % options.length);
+                  },
                 ),
               _MiniIconBtn(
                 icon: Icons.refresh_rounded,

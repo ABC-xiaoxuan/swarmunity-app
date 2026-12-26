@@ -20,6 +20,7 @@ import '../models/swarm_models.dart';
 import '../widgets/floating_spirit_pet.dart';
 import '../widgets/mobile_bottom_dock.dart';
 import '../widgets/ota_update_sheet.dart';
+import '../widgets/top_toast.dart';
 import 'a2a_inbox_page.dart';
 import 'assistant_tab.dart';
 import 'more_tab.dart';
@@ -763,15 +764,7 @@ class _NativeShellPageState extends State<NativeShellPage>
 
   void _showSnack(String msg, {bool isError = false}) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(
-        SnackBar(
-          content: Text(msg),
-          backgroundColor: isError ? MobileTheme.coral : null,
-          behavior: SnackBarBehavior.floating,
-        ),
-      );
+    TopToast.show(context, msg, isError: isError);
   }
 
   @override

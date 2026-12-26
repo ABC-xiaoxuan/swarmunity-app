@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import '../core/mobile_theme.dart';
 import '../core/node_storage.dart';
 import '../core/ota_update_service.dart';
+import 'top_toast.dart';
 
 /// 展示自有服务器 OTA 更新弹窗（版本对比 + 流式下载进度 + SHA-256 校验 + 一键调起系统安装）。
 Future<void> showOtaUpdateSheet(
@@ -84,11 +85,7 @@ Future<String?> showOtaConfigDialog(
                                 text: OtaUpdateService.sampleManifestJson,
                               ),
                             );
-                            ScaffoldMessenger.of(ctx).showSnackBar(
-                              const SnackBar(
-                                content: Text('已复制 latest.json 模板'),
-                              ),
-                            );
+                            TopToast.show(ctx, '已复制 latest.json 模板');
                           },
                           child: Text(
                             '复制模板',

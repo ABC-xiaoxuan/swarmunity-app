@@ -5,15 +5,13 @@ import 'package:material_ui/material_ui.dart';
 import '../core/mobile_theme.dart';
 
 /// 顶部灵动悬浮轻提示（替代默认底部 SnackBar，绝不遮挡聊天输入框与键盘）。
+/// 定时器由 Overlay Widget 自身生命周期托管，页面/树销毁时自动取消，零定时器泄露。
 class TopToast {
   TopToast._();
 
   static OverlayEntry? _activeEntry;
-  static Timer? _dismissTimer;
 
   static void dismiss() {
-    _dismissTimer?.cancel();
-    _dismissTimer = null;
     try {
       _activeEntry?.remove();
     } catch (_) {}
@@ -50,6 +48,7 @@ class TopToast {
       builder: (ctx) => _TopToastOverlay(
         message: msg,
         isError: isError,
+        duration: duration ?? Duration(milliseconds: isError ? 3200 : 2100),
         onDismiss: () {
           if (_activeEntry == entry) {
             dismiss();
@@ -60,14 +59,6 @@ class TopToast {
 
     _activeEntry = entry;
     overlay.insert(entry);
-    _dismissTimer = Timer(
-      duration ?? Duration(milliseconds: isError ? 3200 : 2100),
-      () {
-        if (_activeEntry == entry) {
-          dismiss();
-        }
-      },
-    );
   }
 }
 
@@ -75,11 +66,13 @@ class _TopToastOverlay extends StatefulWidget {
   const _TopToastOverlay({
     required this.message,
     required this.isError,
+    required this.duration,
     required this.onDismiss,
   });
 
   final String message;
   final bool isError;
+  final Duration duration;
   final VoidCallback onDismiss;
 
   @override
@@ -91,6 +84,7 @@ class _TopToastOverlayState extends State<_TopToastOverlay>
   late final AnimationController _ctrl;
   late final Animation<double> _opacity;
   late final Animation<Offset> _slide;
+  Timer? _autoDismissTimer;
 
   @override
   void initState() {
@@ -105,10 +99,13 @@ class _TopToastOverlayState extends State<_TopToastOverlay>
       end: Offset.zero,
     ).animate(CurvedAnimation(parent: _ctrl, curve: Curves.easeOutCubic));
     _ctrl.forward();
+    _autoDismissTimer = Timer(widget.duration, widget.onDismiss);
   }
 
   @override
   void dispose() {
+    _autoDismissTimer?.cancel();
+    _autoDismissTimer = null;
     _ctrl.dispose();
     super.dispose();
   }

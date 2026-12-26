@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import '../core/mobile_theme.dart';
 import '../core/swarm_api_client.dart';
 import '../models/swarm_models.dart';
+import '../widgets/top_toast.dart';
 
 /// 原生 A2A 站内信收件箱与对话页（Apple Mail & Messages 分组风格，支持浅/深色主题动态切换）。
 class A2AInboxPage extends StatefulWidget {
@@ -99,15 +100,7 @@ class _A2AInboxPageState extends State<A2AInboxPage> {
 
   void _showSnack(String msg, {bool isError = false}) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(
-        SnackBar(
-          content: Text(msg),
-          backgroundColor: isError ? MobileTheme.coral : null,
-          behavior: SnackBarBehavior.floating,
-        ),
-      );
+    TopToast.show(context, msg, isError: isError);
   }
 
   List<A2AThreadItem> _filteredThreads(A2AStateOverview st) {
@@ -1108,15 +1101,7 @@ class _A2AThreadDetailPageState extends State<_A2AThreadDetailPage> {
     } catch (e) {
       if (!mounted) return;
       setState(() => _sending = false);
-      ScaffoldMessenger.of(context)
-        ..hideCurrentSnackBar()
-        ..showSnackBar(
-          SnackBar(
-            content: Text('回复失败：$e'),
-            backgroundColor: MobileTheme.coral,
-            behavior: SnackBarBehavior.floating,
-          ),
-        );
+      TopToast.show(context, '回复失败：$e', isError: true);
     }
   }
 
@@ -1301,14 +1286,7 @@ class _A2AThreadDetailPageState extends State<_A2AThreadDetailPage> {
                                     Clipboard.setData(
                                       ClipboardData(text: fullCopy),
                                     );
-                                    ScaffoldMessenger.of(context)
-                                      ..hideCurrentSnackBar()
-                                      ..showSnackBar(
-                                        const SnackBar(
-                                          content: Text('已复制站内信内容'),
-                                          behavior: SnackBarBehavior.floating,
-                                        ),
-                                      );
+                                    TopToast.show(context, '已复制站内信内容');
                                   },
                                   child: Icon(
                                     Icons.copy_rounded,

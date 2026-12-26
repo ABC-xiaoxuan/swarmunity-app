@@ -5,6 +5,7 @@ import '../core/mobile_theme.dart';
 import '../core/node_storage.dart';
 import '../core/swarm_api_client.dart';
 import '../models/swarm_models.dart';
+import '../widgets/top_toast.dart';
 
 /// 双分区插件开关中心（Apple iOS 分组设置风格）：
 /// 1. 手机端本地功能开关（仅控制手机显示与内存/轮询，互不影响电脑端）
@@ -110,15 +111,7 @@ class _PluginManagerPageState extends State<PluginManagerPage> {
 
   void _showSnack(String msg, {bool isError = false}) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(
-        SnackBar(
-          content: Text(msg),
-          backgroundColor: isError ? MobileTheme.coral : null,
-          behavior: SnackBarBehavior.floating,
-        ),
-      );
+    TopToast.show(context, msg, isError: isError);
   }
 
   (IconData, Color) _iconForPlugin(String id) => switch (id) {

@@ -7,6 +7,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../core/download_service.dart';
 import '../core/mobile_theme.dart';
 import '../core/swarm_api_client.dart';
+import '../widgets/top_toast.dart';
 
 class FileLineRange {
   const FileLineRange({this.startLine, this.endLine});
@@ -312,6 +313,13 @@ class _FileViewerPageState extends State<FileViewerPage> {
   String? _error;
 
   final ScrollController _codeScrollCtrl = ScrollController();
+  final TextEditingController _codeSearchCtrl = TextEditingController();
+  final TextEditingController _dirSearchCtrl = TextEditingController();
+  bool _codeSearchOpen = false;
+  String _codeQuery = '';
+  List<int> _matchLineIndices = const <int>[];
+  int _activeMatchIdx = 0;
+  String _dirQuery = '';
 
   @override
   void initState() {
@@ -324,14 +332,69 @@ class _FileViewerPageState extends State<FileViewerPage> {
   @override
   void dispose() {
     _codeScrollCtrl.dispose();
+    _codeSearchCtrl.dispose();
+    _dirSearchCtrl.dispose();
     super.dispose();
   }
 
+  void _updateCodeSearch(String query) {
+    final q = query.trim().toLowerCase();
+    final raw = _textContent ?? '';
+    final lines = raw.split('\n');
+    final matches = <int>[];
+    if (q.isNotEmpty) {
+      for (var i = 0; i < lines.length; i++) {
+        if (lines[i].toLowerCase().contains(q)) {
+          matches.add(i);
+        }
+      }
+    }
+    setState(() {
+      _codeQuery = query;
+      _matchLineIndices = matches;
+      _activeMatchIdx = 0;
+    });
+    if (matches.isNotEmpty) {
+      _jumpToCodeLine(matches.first);
+    }
+  }
+
+  void _stepCodeMatch(int delta) {
+    if (_matchLineIndices.isEmpty) return;
+    HapticFeedback.selectionClick();
+    final next =
+        (_activeMatchIdx + delta) % _matchLineIndices.length;
+    setState(() => _activeMatchIdx = next < 0 ? next + _matchLineIndices.length : next);
+    _jumpToCodeLine(_matchLineIndices[_activeMatchIdx]);
+  }
+
+  void _jumpToCodeLine(int zeroBasedLine) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!_codeScrollCtrl.hasClients) return;
+      final targetOffset = (zeroBasedLine * 22.0).clamp(
+        0.0,
+        _codeScrollCtrl.position.maxScrollExtent,
+      );
+      _codeScrollCtrl.animateTo(
+        targetOffset,
+        duration: const Duration(milliseconds: 220),
+        curve: Curves.easeOutCubic,
+      );
+    });
+  }
+
   Future<void> _navigateToPath(String nextRawTarget) async {
+    _codeSearchCtrl.clear();
+    _dirSearchCtrl.clear();
     setState(() {
       _currentRawTarget = nextRawTarget;
       _lineRange = FileViewerPage.parseLineRange(nextRawTarget);
       _mdRawMode = false;
+      _codeSearchOpen = false;
+      _codeQuery = '';
+      _matchLineIndices = const <int>[];
+      _activeMatchIdx = 0;
+      _dirQuery = '';
     });
     await _loadCurrent();
   }
@@ -456,15 +519,7 @@ class _FileViewerPageState extends State<FileViewerPage> {
 
   void _toast(String msg, {bool isError = false}) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(
-        SnackBar(
-          content: Text(msg),
-          backgroundColor: isError ? MobileTheme.coral : null,
-          duration: const Duration(seconds: 2),
-        ),
-      );
+    TopToast.show(context, msg, isError: isError);
   }
 
   String _fmtSize(int bytes) {
@@ -522,6 +577,32 @@ class _FileViewerPageState extends State<FileViewerPage> {
           ],
         ),
         actions: [
+          if (info?.kind == 'text' && (_textContent?.isNotEmpty == true))
+            IconButton(
+              tooltip: _codeSearchOpen ? '关闭页内搜索' : '页内搜索',
+              icon: Icon(
+                _codeSearchOpen ? Icons.search_off_rounded : Icons.search_rounded,
+                size: 20,
+                color: _codeSearchOpen
+                    ? MobileTheme.accent
+                    : MobileTheme.textSoft,
+              ),
+              onPressed: () {
+                HapticFeedback.selectionClick();
+                setState(() {
+                  _codeSearchOpen = !_codeSearchOpen;
+                  if (_codeSearchOpen && info?.isMarkdown == true) {
+                    _mdRawMode = true;
+                  }
+                  if (!_codeSearchOpen) {
+                    _codeSearchCtrl.clear();
+                    _codeQuery = '';
+                    _matchLineIndices = const <int>[];
+                    _activeMatchIdx = 0;
+                  }
+                });
+              },
+            ),
           if (info?.isMarkdown == true)
             IconButton(
               tooltip: _mdRawMode ? '切回阅读视图' : '查看源码',
@@ -819,52 +900,148 @@ class _FileViewerPageState extends State<FileViewerPage> {
     final lines = raw.split('\n');
     final gutterWidth = (lines.length.toString().length * 9.0 + 18.0)
         .clamp(38.0, 68.0);
+    final matchSet = _matchLineIndices.toSet();
+    final activeLineIdx = _matchLineIndices.isNotEmpty
+        ? _matchLineIndices[_activeMatchIdx % _matchLineIndices.length]
+        : -1;
 
-    return ListView.builder(
-      controller: _codeScrollCtrl,
-      padding: const EdgeInsets.symmetric(vertical: 10),
-      itemCount: lines.length,
-      itemBuilder: (ctx, idx) {
-        final lineNo = idx + 1;
-        final highlighted = _lineRange.contains(lineNo);
-        return Container(
-          color: highlighted ? MobileTheme.amberBg : null,
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              SizedBox(
-                width: gutterWidth,
-                child: Text(
-                  '$lineNo',
-                  textAlign: TextAlign.right,
+    return Column(
+      children: [
+        if (_codeSearchOpen)
+          Container(
+            padding: const EdgeInsets.fromLTRB(12, 6, 8, 8),
+            decoration: BoxDecoration(
+              color: MobileTheme.bgElev,
+              border: Border(bottom: BorderSide(color: MobileTheme.border)),
+            ),
+            child: Row(
+              children: [
+                Expanded(
+                  child: SizedBox(
+                    height: 36,
+                    child: TextField(
+                      controller: _codeSearchCtrl,
+                      autofocus: true,
+                      style: TextStyle(fontSize: 13, color: MobileTheme.text),
+                      decoration: InputDecoration(
+                        hintText: '页内搜索关键字…',
+                        hintStyle: TextStyle(
+                          fontSize: 12.5,
+                          color: MobileTheme.textMuted,
+                        ),
+                        prefixIcon: Icon(
+                          Icons.search_rounded,
+                          size: 16,
+                          color: MobileTheme.textMuted,
+                        ),
+                        filled: true,
+                        fillColor: MobileTheme.bgCard,
+                        isDense: true,
+                        contentPadding: const EdgeInsets.symmetric(vertical: 7),
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(10),
+                          borderSide: BorderSide.none,
+                        ),
+                      ),
+                      onChanged: _updateCodeSearch,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                Text(
+                  _codeQuery.trim().isEmpty
+                      ? ''
+                      : _matchLineIndices.isEmpty
+                          ? '0/0'
+                          : '${_activeMatchIdx + 1}/${_matchLineIndices.length}',
                   style: TextStyle(
-                    fontFamily: 'monospace',
                     fontSize: 11.5,
-                    color: highlighted
-                        ? MobileTheme.amber
-                        : MobileTheme.textMuted,
-                    fontWeight:
-                        highlighted ? FontWeight.w700 : FontWeight.w400,
-                  ),
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: SelectableText(
-                  lines[idx].isEmpty ? ' ' : lines[idx],
-                  style: TextStyle(
                     fontFamily: 'monospace',
-                    fontSize: 12.2,
-                    color: MobileTheme.text,
-                    height: 1.45,
+                    fontWeight: FontWeight.w700,
+                    color: _matchLineIndices.isEmpty && _codeQuery.trim().isNotEmpty
+                        ? MobileTheme.coral
+                        : MobileTheme.accent,
                   ),
                 ),
-              ),
-            ],
+                IconButton(
+                  tooltip: '上一处',
+                  visualDensity: VisualDensity.compact,
+                  onPressed: _matchLineIndices.isEmpty
+                      ? null
+                      : () => _stepCodeMatch(-1),
+                  icon: const Icon(Icons.keyboard_arrow_up_rounded, size: 20),
+                ),
+                IconButton(
+                  tooltip: '下一处',
+                  visualDensity: VisualDensity.compact,
+                  onPressed: _matchLineIndices.isEmpty
+                      ? null
+                      : () => _stepCodeMatch(1),
+                  icon: const Icon(Icons.keyboard_arrow_down_rounded, size: 20),
+                ),
+              ],
+            ),
           ),
-        );
-      },
+        Expanded(
+          child: ListView.builder(
+            controller: _codeScrollCtrl,
+            padding: const EdgeInsets.symmetric(vertical: 10),
+            itemCount: lines.length,
+            itemBuilder: (ctx, idx) {
+              final lineNo = idx + 1;
+              final isActiveMatch = idx == activeLineIdx;
+              final isMatch = matchSet.contains(idx);
+              final highlighted = _lineRange.contains(lineNo);
+              final rowBg = isActiveMatch
+                  ? MobileTheme.accentBg
+                  : (isMatch || highlighted)
+                      ? MobileTheme.amberBg
+                      : null;
+              return Container(
+                color: rowBg,
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    SizedBox(
+                      width: gutterWidth,
+                      child: Text(
+                        '$lineNo',
+                        textAlign: TextAlign.right,
+                        style: TextStyle(
+                          fontFamily: 'monospace',
+                          fontSize: 11.5,
+                          color: isActiveMatch
+                              ? MobileTheme.accent
+                              : (isMatch || highlighted)
+                                  ? MobileTheme.amber
+                                  : MobileTheme.textMuted,
+                          fontWeight: (isActiveMatch || isMatch || highlighted)
+                              ? FontWeight.w700
+                              : FontWeight.w400,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: SelectableText(
+                        lines[idx].isEmpty ? ' ' : lines[idx],
+                        style: TextStyle(
+                          fontFamily: 'monospace',
+                          fontSize: 12.2,
+                          color: MobileTheme.text,
+                          height: 1.45,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              );
+            },
+          ),
+        ),
+      ],
     );
   }
 
@@ -974,10 +1151,57 @@ class _FileViewerPageState extends State<FileViewerPage> {
   }
 
   Widget _buildDirBrowser(MediaInspectInfo info) {
-    final entries = <MediaDirEntry>[...info.dirs, ...info.files];
+    final allEntries = <MediaDirEntry>[...info.dirs, ...info.files];
+    final q = _dirQuery.trim().toLowerCase();
+    final entries = q.isEmpty
+        ? allEntries
+        : allEntries
+            .where((e) => e.name.toLowerCase().contains(q))
+            .toList();
     return ListView(
-      padding: const EdgeInsets.fromLTRB(14, 12, 14, 28),
+      padding: const EdgeInsets.fromLTRB(14, 10, 14, 28),
       children: [
+        if (allEntries.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 10),
+            child: SizedBox(
+              height: 38,
+              child: TextField(
+                controller: _dirSearchCtrl,
+                style: TextStyle(fontSize: 13.5, color: MobileTheme.text),
+                decoration: InputDecoration(
+                  hintText: '筛选当前目录文件（共 ${allEntries.length} 项）…',
+                  hintStyle: TextStyle(
+                    fontSize: 12.5,
+                    color: MobileTheme.textMuted,
+                  ),
+                  prefixIcon: Icon(
+                    Icons.search_rounded,
+                    size: 17,
+                    color: MobileTheme.textMuted,
+                  ),
+                  suffixIcon: _dirQuery.isNotEmpty
+                      ? IconButton(
+                          icon: const Icon(Icons.close_rounded, size: 15),
+                          onPressed: () {
+                            _dirSearchCtrl.clear();
+                            setState(() => _dirQuery = '');
+                          },
+                        )
+                      : null,
+                  filled: true,
+                  fillColor: MobileTheme.bgCard,
+                  isDense: true,
+                  contentPadding: const EdgeInsets.symmetric(vertical: 8),
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(12),
+                    borderSide: BorderSide.none,
+                  ),
+                ),
+                onChanged: (v) => setState(() => _dirQuery = v),
+              ),
+            ),
+          ),
         if (info.parent.isNotEmpty)
           Padding(
             padding: const EdgeInsets.only(bottom: 10),
