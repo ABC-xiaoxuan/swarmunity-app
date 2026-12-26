@@ -458,6 +458,8 @@ class TokenReceiptData {
     required this.toolCallsCount,
     required this.filesReadCount,
     required this.peakContextTokens,
+    this.durationMinutes = 0,
+    this.avgTokensPerTurn = 0,
     required this.funComparison,
     required this.asciiReceipt,
     required this.models,
@@ -485,6 +487,8 @@ class TokenReceiptData {
   final int toolCallsCount;
   final int filesReadCount;
   final int peakContextTokens;
+  final int durationMinutes;
+  final int avgTokensPerTurn;
   final String funComparison;
   final String asciiReceipt;
   final List<TokenReceiptModelRow> models;
@@ -522,6 +526,8 @@ class TokenReceiptData {
       toolCallsCount: _asInt(json['tool_calls_count']) ?? 0,
       filesReadCount: _asInt(json['files_read_count']) ?? 0,
       peakContextTokens: _asInt(json['peak_context_tokens']) ?? 0,
+      durationMinutes: _asInt(json['duration_minutes']) ?? 0,
+      avgTokensPerTurn: _asInt(json['avg_tokens_per_turn']) ?? 0,
       funComparison: _asString(json['fun_comparison']),
       asciiReceipt: _asString(json['ascii_receipt']),
       models: models,
@@ -541,6 +547,8 @@ class TokenReceiptModelRow {
     required this.turnsCount,
     required this.credits,
     required this.estimatedApiValueUsd,
+    this.cacheHitRate = 0.0,
+    this.cacheSavedUsd = 0.0,
   });
 
   final String engine;
@@ -553,6 +561,8 @@ class TokenReceiptModelRow {
   final int turnsCount;
   final double credits;
   final double estimatedApiValueUsd;
+  final double cacheHitRate;
+  final double cacheSavedUsd;
 
   String get displayName => label.isNotEmpty ? label : model;
 
@@ -568,6 +578,8 @@ class TokenReceiptModelRow {
       turnsCount: _asInt(json['turns_count']) ?? 0,
       credits: _asDouble(json['credits']) ?? 0.0,
       estimatedApiValueUsd: _asDouble(json['estimated_api_value_usd']) ?? 0.0,
+      cacheHitRate: _asDouble(json['cache_hit_rate']) ?? 0.0,
+      cacheSavedUsd: _asDouble(json['cache_saved_usd']) ?? 0.0,
     );
   }
 }

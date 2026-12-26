@@ -512,6 +512,7 @@ class _NativeShellPageState extends State<NativeShellPage>
       snapshot: _snapshot,
       initialTab: initialTab,
       onQuotaRefreshed: () => _loadUsage(forceRefresh: false),
+      onOpenWorkId: _openSessionById,
     );
   }
 

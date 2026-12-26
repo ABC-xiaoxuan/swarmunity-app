@@ -11,8 +11,9 @@ import '../core/node_storage.dart';
 import '../core/swarm_api_client.dart';
 import '../models/swarm_models.dart';
 import '../models/token_receipt_models.dart';
+import '../widgets/top_toast.dart';
 
-/// 打开「详细额度监控 & Token 小票」原生双页签面板。
+/// 打开「详细额度监控 & Token 小票」Apple 风格原生双页签面板。
 /// [initialTab]: `0` = 额度监控，`1` = Token 小票。
 Future<void> showUsageReceiptSheet(
   BuildContext context, {
@@ -21,6 +22,7 @@ Future<void> showUsageReceiptSheet(
   required DashboardSnapshot? snapshot,
   int initialTab = 0,
   VoidCallback? onQuotaRefreshed,
+  ValueChanged<String>? onOpenWorkId,
 }) {
   return showModalBottomSheet<void>(
     context: context,
@@ -33,6 +35,7 @@ Future<void> showUsageReceiptSheet(
       snapshot: snapshot,
       initialTab: initialTab,
       onQuotaRefreshed: onQuotaRefreshed,
+      onOpenWorkId: onOpenWorkId,
     ),
   );
 }
@@ -44,6 +47,7 @@ class _UsageReceiptSheetBody extends StatefulWidget {
     required this.snapshot,
     required this.initialTab,
     this.onQuotaRefreshed,
+    this.onOpenWorkId,
   });
 
   final SwarmApiClient api;
@@ -51,6 +55,7 @@ class _UsageReceiptSheetBody extends StatefulWidget {
   final DashboardSnapshot? snapshot;
   final int initialTab;
   final VoidCallback? onQuotaRefreshed;
+  final ValueChanged<String>? onOpenWorkId;
 
   @override
   State<_UsageReceiptSheetBody> createState() => _UsageReceiptSheetBodyState();
@@ -61,7 +66,7 @@ class _UsageReceiptSheetBodyState extends State<_UsageReceiptSheetBody> {
 
   // 额度状态
   DetailedQuotaOverview? _quota;
-  bool _loadingQuota = true;
+  bool _loadingQuota = false;
   String? _quotaError;
 
   // 小票状态
@@ -90,11 +95,20 @@ class _UsageReceiptSheetBodyState extends State<_UsageReceiptSheetBody> {
     if (mounted) {
       setState(() => _receiptDark = savedDark);
     }
-    unawaited(_loadQuota(forceRefresh: false));
-    unawaited(_loadReceipt(force: false));
+    // 按当前页签懒加载：打开「额度监控」时不再白白扫盘生成小票，打开「Token 小票」时顺带静默拉额度摘要
+    if (_tabIndex == 0) {
+      unawaited(_loadQuota(forceRefresh: false));
+    } else {
+      unawaited(_loadReceipt(force: false));
+      unawaited(_loadQuota(forceRefresh: false));
+    }
   }
 
-  Future<void> _loadQuota({required bool forceRefresh}) async {
+  Future<void> _loadQuota({
+    required bool forceRefresh,
+    bool showToast = false,
+  }) async {
+    if (_loadingQuota && !forceRefresh) return;
     if (mounted) {
       setState(() {
         _loadingQuota = true;
@@ -110,6 +124,7 @@ class _UsageReceiptSheetBodyState extends State<_UsageReceiptSheetBody> {
       });
       if (forceRefresh) {
         widget.onQuotaRefreshed?.call();
+        if (showToast) _toast('已刷新实时多引擎额度');
       }
     } catch (e) {
       if (!mounted) return;
@@ -117,10 +132,14 @@ class _UsageReceiptSheetBodyState extends State<_UsageReceiptSheetBody> {
         _loadingQuota = false;
         _quotaError = e.toString();
       });
+      if (showToast) _toast('刷新失败：$e', isError: true);
     }
   }
 
-  Future<void> _loadReceipt({required bool force}) async {
+  Future<void> _loadReceipt({
+    required bool force,
+    bool showToast = false,
+  }) async {
     final key = '$_range:$_engine';
     final seq = ++_receiptReqSeq;
     final cached = _receiptCache[key];
@@ -153,12 +172,15 @@ class _UsageReceiptSheetBodyState extends State<_UsageReceiptSheetBody> {
         _receipt = data;
         _loadingReceipt = false;
       });
+      if (force && showToast) {
+        _toast('已更新 Token 小票');
+      }
     } on SwarmApiException catch (e) {
       if (!mounted || seq != _receiptReqSeq) return;
       setState(() {
         _loadingReceipt = false;
         _receiptError = e.statusCode == 404
-            ? '当前节点未启用「Token 小票与额度监控」插件，请在网页端插件中心开启后查看。'
+            ? '当前节点未启用「Token 小票与额度监控」插件，请在插件管理开启后查看。'
             : e.message;
       });
     } catch (e) {
@@ -171,15 +193,17 @@ class _UsageReceiptSheetBodyState extends State<_UsageReceiptSheetBody> {
   }
 
   Future<void> _toggleReceiptDark() async {
+    HapticFeedback.selectionClick();
     final next = !_receiptDark;
     setState(() => _receiptDark = next);
     await widget.storage.setReceiptDarkMode(next);
   }
 
   Future<void> _copyAsciiReceipt() async {
+    HapticFeedback.lightImpact();
     final txt = _receipt?.asciiReceipt ?? '';
     if (txt.isEmpty) {
-      _toast('暂无可复制的文字小票');
+      _toast('暂无可复制的文字小票', isError: true);
       return;
     }
     await Clipboard.setData(ClipboardData(text: txt));
@@ -188,6 +212,7 @@ class _UsageReceiptSheetBodyState extends State<_UsageReceiptSheetBody> {
 
   Future<void> _exportReceiptPng() async {
     if (_exportingPng || _receipt == null) return;
+    HapticFeedback.lightImpact();
     setState(() => _exportingPng = true);
     try {
       await WidgetsBinding.instance.endOfFrame;
@@ -219,26 +244,20 @@ class _UsageReceiptSheetBodyState extends State<_UsageReceiptSheetBody> {
       );
       _toast(
         res.success
-            ? '已保存高清小票到下载目录：${res.fileName ?? fileName}'
+            ? '已保存高清小票：${res.fileName ?? fileName}'
             : res.message,
+        isError: !res.success,
       );
     } catch (e) {
-      _toast('保存图片失败：$e');
+      _toast('保存图片失败：$e', isError: true);
     } finally {
       if (mounted) setState(() => _exportingPng = false);
     }
   }
 
-  void _toast(String msg) {
+  void _toast(String msg, {bool isError = false}) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(
-        SnackBar(
-          content: Text(msg),
-          duration: const Duration(seconds: 2),
-        ),
-      );
+    TopToast.show(context, msg, isError: isError);
   }
 
   List<_ActiveCtxRow> _buildActiveContexts() {
@@ -246,7 +265,10 @@ class _UsageReceiptSheetBodyState extends State<_UsageReceiptSheetBody> {
     final rows = <_ActiveCtxRow>[];
     for (final it in items) {
       final eng = it.sourceType.toLowerCase();
-      if (eng != 'agy' && eng != 'codex' && eng != 'opencode' && eng != 'kiro') {
+      if (eng != 'agy' &&
+          eng != 'codex' &&
+          eng != 'opencode' &&
+          eng != 'kiro') {
         continue;
       }
       if (it.userStage != 'active') continue;
@@ -281,23 +303,22 @@ class _UsageReceiptSheetBodyState extends State<_UsageReceiptSheetBody> {
       decoration: BoxDecoration(
         color: MobileTheme.bg,
         borderRadius: const BorderRadius.vertical(top: Radius.circular(22)),
-        border: Border(top: BorderSide(color: MobileTheme.borderStrong)),
       ),
       child: Column(
         children: [
           // 顶部拖拽指示条
           Padding(
-            padding: const EdgeInsets.only(top: 10, bottom: 4),
+            padding: const EdgeInsets.only(top: 9, bottom: 4),
             child: Container(
-              width: 38,
+              width: 36,
               height: 4,
               decoration: BoxDecoration(
-                color: MobileTheme.borderStrong,
+                color: MobileTheme.textMuted.withValues(alpha: 0.35),
                 borderRadius: BorderRadius.circular(99),
               ),
             ),
           ),
-          // 标题栏 + 双页签切换
+          // 顶部 Apple 分段控制器 + 刷新/关闭
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 4, 10, 10),
             child: Row(
@@ -312,14 +333,23 @@ class _UsageReceiptSheetBodyState extends State<_UsageReceiptSheetBody> {
                     child: Row(
                       children: [
                         _SegmentButton(
-                          label: '📊 额度监控',
+                          label: '额度监控',
                           selected: _tabIndex == 0,
-                          onTap: () => setState(() => _tabIndex = 0),
+                          onTap: () {
+                            if (_tabIndex == 0) return;
+                            HapticFeedback.selectionClick();
+                            setState(() => _tabIndex = 0);
+                            if (_quota == null && !_loadingQuota) {
+                              _loadQuota(forceRefresh: false);
+                            }
+                          },
                         ),
                         _SegmentButton(
-                          label: '🧾 Token 小票',
+                          label: 'Token 小票',
                           selected: _tabIndex == 1,
                           onTap: () {
+                            if (_tabIndex == 1) return;
+                            HapticFeedback.selectionClick();
                             setState(() => _tabIndex = 1);
                             if (_receipt == null && !_loadingReceipt) {
                               _loadReceipt(force: false);
@@ -330,15 +360,16 @@ class _UsageReceiptSheetBodyState extends State<_UsageReceiptSheetBody> {
                     ),
                   ),
                 ),
-                const SizedBox(width: 8),
+                const SizedBox(width: 6),
                 IconButton(
                   tooltip: '刷新数据',
                   visualDensity: VisualDensity.compact,
                   onPressed: () {
+                    HapticFeedback.selectionClick();
                     if (_tabIndex == 0) {
-                      _loadQuota(forceRefresh: true);
+                      _loadQuota(forceRefresh: true, showToast: true);
                     } else {
-                      _loadReceipt(force: true);
+                      _loadReceipt(force: true, showToast: true);
                     }
                   },
                   icon: (_tabIndex == 0 ? _loadingQuota : _loadingReceipt)
@@ -353,7 +384,7 @@ class _UsageReceiptSheetBodyState extends State<_UsageReceiptSheetBody> {
                       : Icon(
                           Icons.refresh_rounded,
                           size: 20,
-                          color: MobileTheme.textSoft,
+                          color: MobileTheme.accent,
                         ),
                 ),
                 IconButton(
@@ -369,18 +400,15 @@ class _UsageReceiptSheetBodyState extends State<_UsageReceiptSheetBody> {
               ],
             ),
           ),
-          Divider(height: 1, color: MobileTheme.border),
           Expanded(
-            child: _tabIndex == 0
-                ? _buildQuotaTab()
-                : _buildReceiptTab(),
+            child: _tabIndex == 0 ? _buildQuotaTab() : _buildReceiptTab(),
           ),
         ],
       ),
     );
   }
 
-  // ==================== TAB 1: 详细四引擎额度监控 ====================
+  // ==================== TAB 1: Apple 风格四引擎额度监控 ====================
 
   Widget _buildQuotaTab() {
     if (_quota == null && _loadingQuota) {
@@ -404,47 +432,29 @@ class _UsageReceiptSheetBodyState extends State<_UsageReceiptSheetBody> {
 
     return RefreshIndicator(
       color: MobileTheme.accent,
-      onRefresh: () => _loadQuota(forceRefresh: true),
+      onRefresh: () => _loadQuota(forceRefresh: true, showToast: true),
       child: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
+        padding: const EdgeInsets.fromLTRB(16, 4, 16, 28),
         children: [
-          if (_quotaError != null)
+          if (_quotaError != null) ...[
             _NoticeBanner(
               text: _quotaError!,
               color: MobileTheme.coral,
               bg: MobileTheme.coralBg,
               border: MobileTheme.coralBorder,
             ),
+            const SizedBox(height: 12),
+          ],
           if (q != null) ...[
-            // 顶部更新时间戳
-            Padding(
-              padding: const EdgeInsets.only(bottom: 12),
-              child: Row(
-                children: [
-                  Icon(
-                    Icons.schedule_rounded,
-                    size: 14,
-                    color: MobileTheme.textMuted,
-                  ),
-                  const SizedBox(width: 5),
-                  Expanded(
-                    child: Text(
-                      q.fetchedLocal.isNotEmpty
-                          ? '最近更新：${q.fetchedLocal}（后台 10 分钟缓存，零 Token 消耗）'
-                          : '按需查询，零 Token 消耗',
-                      style: TextStyle(
-                        fontSize: 11.5,
-                        color: MobileTheme.textMuted,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
+            // 0. 首屏核心配额速览看板（1 秒看清各引擎剩余）
+            _buildQuotaHeroCard(q),
+            const SizedBox(height: 18),
 
             // 1. agy 账号配额
-            _SectionHeader(
-              title: '🐝 agy 账号配额',
+            const _SectionHeader(
+              icon: Icons.bolt_rounded,
+              iconBg: Color(0xFF007AFF),
+              title: 'agy 账号配额',
               subtitle: '5 小时 + 周窗口',
             ),
             if (q.agy.ok && q.agy.groups.isNotEmpty)
@@ -458,9 +468,11 @@ class _UsageReceiptSheetBodyState extends State<_UsageReceiptSheetBody> {
 
             // 2. Codex 账单余额 / 本地会话统计
             _SectionHeader(
+              icon: Icons.terminal_rounded,
+              iconBg: const Color(0xFF34C759),
               title: q.codex.isLocalFallback
-                  ? '⚡ Codex 本地会话统计'
-                  : '⚡ Codex 账单余额',
+                  ? 'Codex 本地会话统计'
+                  : 'Codex 账单余额',
               subtitle: [
                 if (q.codex.provider.isNotEmpty) q.codex.provider,
                 if (q.codex.groupName.isNotEmpty) q.codex.groupName,
@@ -473,7 +485,9 @@ class _UsageReceiptSheetBodyState extends State<_UsageReceiptSheetBody> {
             if (q.kiro.available) ...[
               const SizedBox(height: 16),
               _SectionHeader(
-                title: '👻 Kiro 账号配额与用量',
+                icon: Icons.auto_awesome_rounded,
+                iconBg: const Color(0xFFAF52DE),
+                title: 'Kiro 账号配额',
                 subtitle: [
                   if (q.kiro.planName.isNotEmpty) q.kiro.planName,
                   if (q.kiro.accountDisplay.isNotEmpty) q.kiro.accountDisplay,
@@ -483,18 +497,27 @@ class _UsageReceiptSheetBodyState extends State<_UsageReceiptSheetBody> {
             ],
           ],
 
-          // 4. 活跃会话上下文水位
+          // 4. 活跃会话上下文水位（可点击直达会话）
           if (activeContexts.isNotEmpty) ...[
             const SizedBox(height: 16),
-            const _SectionHeader(
-              title: '🧠 活跃会话上下文水位',
-              subtitle: '来自实时快照，零额外请求',
+            _SectionHeader(
+              icon: Icons.memory_rounded,
+              iconBg: const Color(0xFFFF9500),
+              title: '活跃会话上下文水位',
+              subtitle:
+                  widget.onOpenWorkId != null ? '点击可直达会话' : '来自实时快照',
             ),
             _SurfaceCard(
+              padding: EdgeInsets.zero,
               child: Column(
                 children: [
                   for (var i = 0; i < activeContexts.length; i++) ...[
-                    if (i > 0) Divider(height: 14, color: MobileTheme.border),
+                    if (i > 0)
+                      Divider(
+                        height: 0.6,
+                        indent: 14,
+                        color: MobileTheme.border,
+                      ),
                     _buildActiveContextRow(activeContexts[i]),
                   ],
                 ],
@@ -504,6 +527,199 @@ class _UsageReceiptSheetBodyState extends State<_UsageReceiptSheetBody> {
         ],
       ),
     );
+  }
+
+  /// 首屏 1 秒速览：汇总 Gemini / Claude / Codex / Kiro 关键配额与最近更新时间。
+  Widget _buildQuotaHeroCard(DetailedQuotaOverview q) {
+    final tiles = <_HeroMetric>[];
+    final s = q.summary;
+
+    if (s.gemini5hPct != null || s.geminiWeeklyPct != null) {
+      final p5 = s.gemini5hPct ?? 100;
+      final pw = s.geminiWeeklyPct;
+      tiles.add(
+        _HeroMetric(
+          label: 'Gemini',
+          value: '$p5%',
+          sub: pw != null ? '5h · 周 $pw%' : '5 小时窗口',
+          pct: p5.toDouble(),
+          color: _pctColor(p5.toDouble()),
+        ),
+      );
+    }
+    if (s.claude5hPct != null || s.claudeWeeklyPct != null) {
+      final p5 = s.claude5hPct ?? 100;
+      final pw = s.claudeWeeklyPct;
+      tiles.add(
+        _HeroMetric(
+          label: 'Claude / GPT',
+          value: '$p5%',
+          sub: pw != null ? '5h · 周 $pw%' : '5 小时窗口',
+          pct: p5.toDouble(),
+          color: _pctColor(p5.toDouble()),
+        ),
+      );
+    }
+    if (q.codex.ok) {
+      if (q.codex.isLocalFallback) {
+        tiles.add(
+          _HeroMetric(
+            label: 'Codex 今日',
+            value: MobileTheme.formatTokens(q.codex.today.totalTokens),
+            sub: '近7天 ${MobileTheme.formatTokens(q.codex.last7d.totalTokens)}',
+            pct: null,
+            color: MobileTheme.jade,
+          ),
+        );
+      } else {
+        final bal = q.codex.balance;
+        tiles.add(
+          _HeroMetric(
+            label: 'Codex 余额',
+            value: MobileTheme.formatUsd(bal),
+            sub: '今日 ${MobileTheme.formatUsd(q.codex.today.actualCost)}',
+            pct: null,
+            color: (bal ?? 99) < 5.0 ? MobileTheme.coral : MobileTheme.indigo,
+          ),
+        );
+      }
+    }
+    if (q.kiro.available && q.kiro.creditsRemaining != null) {
+      final pct = q.kiro.creditsRemainingPct ?? 100.0;
+      tiles.add(
+        _HeroMetric(
+          label: 'Kiro 剩余',
+          value: MobileTheme.formatCredits(q.kiro.creditsRemaining),
+          sub: '${pct.toStringAsFixed(0)}% Credits',
+          pct: pct,
+          color: _pctColor(pct),
+        ),
+      );
+    }
+
+    return _SurfaceCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Text(
+                '核心配额总览',
+                style: TextStyle(
+                  fontSize: 15,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: -0.2,
+                  color: MobileTheme.text,
+                ),
+              ),
+              const Spacer(),
+              Icon(
+                Icons.schedule_rounded,
+                size: 13,
+                color: MobileTheme.textMuted,
+              ),
+              const SizedBox(width: 4),
+              Text(
+                q.fetchedLocal.isNotEmpty ? q.fetchedLocal : '刚刚更新',
+                style: TextStyle(
+                  fontSize: 11.5,
+                  fontFamily: 'monospace',
+                  color: MobileTheme.textMuted,
+                ),
+              ),
+            ],
+          ),
+          if (tiles.isNotEmpty) ...[
+            const SizedBox(height: 12),
+            _FlexibleTwoColGrid(
+              children: tiles
+                  .map(
+                    (t) => Container(
+                      padding: const EdgeInsets.fromLTRB(11, 9, 11, 9),
+                      decoration: BoxDecoration(
+                        color: MobileTheme.bgSubtle,
+                        borderRadius: BorderRadius.circular(11),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Container(
+                                width: 6.5,
+                                height: 6.5,
+                                decoration: BoxDecoration(
+                                  color: t.color,
+                                  shape: BoxShape.circle,
+                                ),
+                              ),
+                              const SizedBox(width: 5),
+                              Expanded(
+                                child: Text(
+                                  t.label,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w600,
+                                    color: MobileTheme.textMuted,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            t.value,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 19,
+                              fontFamily: 'monospace',
+                              fontWeight: FontWeight.w800,
+                              letterSpacing: -0.5,
+                              color: MobileTheme.text,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            t.sub,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 11,
+                              color: MobileTheme.textSoft,
+                            ),
+                          ),
+                          if (t.pct != null) ...[
+                            const SizedBox(height: 6),
+                            _SimpleBar(
+                              fraction: (t.pct!.clamp(2.0, 100.0)) / 100.0,
+                              color: t.color,
+                              height: 4.5,
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  )
+                  .toList(),
+            ),
+          ],
+          const SizedBox(height: 9),
+          Text(
+            '后台 10 分钟缓存 · 按需查询零 Token 消耗 · 下拉可强制刷新',
+            style: TextStyle(fontSize: 11, color: MobileTheme.textMuted),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Color _pctColor(double pct) {
+    if (pct < 20) return MobileTheme.coral;
+    if (pct < 45) return MobileTheme.amber;
+    return MobileTheme.jade;
   }
 
   Widget _buildAgyGroupCard(AgyQuotaGroup group) {
@@ -516,7 +732,7 @@ class _UsageReceiptSheetBodyState extends State<_UsageReceiptSheetBody> {
             Text(
               group.displayName,
               style: TextStyle(
-                fontSize: 14,
+                fontSize: 14.5,
                 fontWeight: FontWeight.w700,
                 color: MobileTheme.text,
               ),
@@ -528,18 +744,19 @@ class _UsageReceiptSheetBodyState extends State<_UsageReceiptSheetBody> {
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
-                  fontSize: 11,
+                  fontSize: 11.5,
                   color: MobileTheme.textMuted,
                 ),
               ),
             ],
-            const SizedBox(height: 10),
+            const SizedBox(height: 11),
             for (var i = 0; i < group.buckets.length; i++) ...[
-              if (i > 0) const SizedBox(height: 10),
+              if (i > 0) const SizedBox(height: 11),
               _QuotaProgressRow(
                 label: group.buckets[i].label,
                 pct: group.buckets[i].remainingPct,
-                rightPrimary: '${group.buckets[i].remainingPct.toStringAsFixed(0)}%',
+                rightPrimary:
+                    '${group.buckets[i].remainingPct.toStringAsFixed(0)}%',
                 rightSecondary: group.buckets[i].resetIn.isNotEmpty
                     ? '${group.buckets[i].resetIn}重置'
                     : '',
@@ -569,12 +786,13 @@ class _UsageReceiptSheetBodyState extends State<_UsageReceiptSheetBody> {
         children: [
           if (codex.note.isNotEmpty)
             Padding(
-              padding: const EdgeInsets.only(bottom: 8),
+              padding: const EdgeInsets.only(bottom: 10),
               child: _NoticeBanner(
-                text: '${codex.note}${codex.pricingNote.isNotEmpty ? '\n${codex.pricingNote}' : ''}',
-                color: MobileTheme.indigo,
-                bg: MobileTheme.indigoBg,
-                border: MobileTheme.indigoBorder,
+                text:
+                    '${codex.note}${codex.pricingNote.isNotEmpty ? '\n${codex.pricingNote}' : ''}',
+                color: MobileTheme.accent,
+                bg: MobileTheme.accentBg,
+                border: MobileTheme.accentBorder,
               ),
             ),
           _KpiGrid(
@@ -582,17 +800,20 @@ class _UsageReceiptSheetBodyState extends State<_UsageReceiptSheetBody> {
               _KpiItem(
                 label: '今日用量',
                 value: MobileTheme.formatTokens(codex.today.totalTokens),
-                sub: '${codex.today.requests} 轮 · 估 ${MobileTheme.formatUsd(codex.today.estimatedCost)}',
+                sub:
+                    '${codex.today.requests} 轮 · 估 ${MobileTheme.formatUsd(codex.today.estimatedCost)}',
               ),
               _KpiItem(
                 label: '近 7 天',
                 value: MobileTheme.formatTokens(codex.last7d.totalTokens),
-                sub: '${codex.last7d.requests} 轮 · 估 ${MobileTheme.formatUsd(codex.last7d.estimatedCost)}',
+                sub:
+                    '${codex.last7d.requests} 轮 · 估 ${MobileTheme.formatUsd(codex.last7d.estimatedCost)}',
               ),
               _KpiItem(
                 label: '近 ${codex.windowDays} 天累计',
                 value: MobileTheme.formatTokens(codex.total.totalTokens),
-                sub: '${codex.sessionsCount} 会话 · 估 ${MobileTheme.formatUsd(codex.total.estimatedCost)}',
+                sub:
+                    '${codex.sessionsCount} 会话 · 估 ${MobileTheme.formatUsd(codex.total.estimatedCost)}',
               ),
               _KpiItem(
                 label: '缓存命中率',
@@ -624,7 +845,9 @@ class _UsageReceiptSheetBodyState extends State<_UsageReceiptSheetBody> {
                           SizedBox(
                             width: 44,
                             child: Text(
-                              d.date.length >= 10 ? d.date.substring(5) : d.date,
+                              d.date.length >= 10
+                                  ? d.date.substring(5)
+                                  : d.date,
                               style: TextStyle(
                                 fontSize: 11.5,
                                 fontFamily: 'monospace',
@@ -787,7 +1010,7 @@ class _UsageReceiptSheetBodyState extends State<_UsageReceiptSheetBody> {
                         Expanded(
                           child: _SimpleBar(
                             fraction: d.actualCost / maxCost,
-                            color: MobileTheme.indigo,
+                            color: MobileTheme.accent,
                           ),
                         ),
                         const SizedBox(width: 8),
@@ -849,7 +1072,8 @@ class _UsageReceiptSheetBodyState extends State<_UsageReceiptSheetBody> {
                       label:
                           '已用 ${MobileTheme.formatCredits(b.used)} / ${MobileTheme.formatCredits(b.limit)}',
                       pct: b.remainingPct,
-                      rightPrimary: '剩 ${MobileTheme.formatCredits(b.remaining)}',
+                      rightPrimary:
+                          '剩 ${MobileTheme.formatCredits(b.remaining)}',
                       rightSecondary: '${b.remainingPct.toStringAsFixed(1)}%',
                     ),
                   ],
@@ -943,55 +1167,102 @@ class _UsageReceiptSheetBodyState extends State<_UsageReceiptSheetBody> {
         : c.pct >= 55
             ? MobileTheme.amber
             : MobileTheme.jade;
-    return Row(
-      children: [
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
-          decoration: BoxDecoration(
-            color: MobileTheme.engineTagBg(c.engine),
-            borderRadius: BorderRadius.circular(5),
-          ),
-          child: Text(
-            _engineLabel(c.engine),
-            style: TextStyle(
-              fontSize: 10,
-              fontWeight: FontWeight.w700,
-              color: MobileTheme.engineTagColor(c.engine),
+    final clickable = widget.onOpenWorkId != null;
+
+    return InkWell(
+      onTap: clickable
+          ? () {
+              HapticFeedback.selectionClick();
+              Navigator.of(context).pop();
+              widget.onOpenWorkId!(c.workId);
+            }
+          : null,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 5.5,
+                    vertical: 1.5,
+                  ),
+                  decoration: BoxDecoration(
+                    color: MobileTheme.engineTagBg(c.engine),
+                    borderRadius: BorderRadius.circular(5),
+                  ),
+                  child: Text(
+                    _engineLabel(c.engine),
+                    style: TextStyle(
+                      fontSize: 10,
+                      fontWeight: FontWeight.w700,
+                      color: MobileTheme.engineTagColor(c.engine),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 7),
+                Expanded(
+                  child: Text(
+                    c.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                      color: MobileTheme.text,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Text(
+                  '${c.pct}%',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontFamily: 'monospace',
+                    fontWeight: FontWeight.w700,
+                    color: barColor,
+                  ),
+                ),
+                if (clickable) ...[
+                  const SizedBox(width: 2),
+                  Icon(
+                    Icons.chevron_right_rounded,
+                    size: 16,
+                    color: MobileTheme.textMuted,
+                  ),
+                ],
+              ],
             ),
-          ),
+            const SizedBox(height: 6),
+            Row(
+              children: [
+                Expanded(
+                  child: _SimpleBar(
+                    fraction: (c.pct > 0 ? c.pct : 6) / 100.0,
+                    color: barColor,
+                    height: 5,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Text(
+                  '${MobileTheme.formatTokens(c.used)}${c.ctx > 0 ? ' / ${MobileTheme.formatTokens(c.ctx)}' : ''}',
+                  style: TextStyle(
+                    fontSize: 10.5,
+                    fontFamily: 'monospace',
+                    color: MobileTheme.textMuted,
+                  ),
+                ),
+              ],
+            ),
+          ],
         ),
-        const SizedBox(width: 7),
-        Expanded(
-          flex: 3,
-          child: Text(
-            c.title,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(fontSize: 12.5, color: MobileTheme.text),
-          ),
-        ),
-        const SizedBox(width: 8),
-        Expanded(
-          flex: 2,
-          child: _SimpleBar(
-            fraction: (c.pct > 0 ? c.pct : 8) / 100.0,
-            color: barColor,
-          ),
-        ),
-        const SizedBox(width: 8),
-        Text(
-          '${MobileTheme.formatTokens(c.used)}${c.ctx > 0 ? '/${MobileTheme.formatTokens(c.ctx)}' : ''}',
-          style: TextStyle(
-            fontSize: 11,
-            fontFamily: 'monospace',
-            color: MobileTheme.textMuted,
-          ),
-        ),
-      ],
+      ),
     );
   }
 
-  // ==================== TAB 2: 原生 Token 小票 ====================
+  // ==================== TAB 2: 精致热敏 / 暗夜 Token 小票 ====================
 
   Widget _buildReceiptTab() {
     const ranges = <(String, String)>[
@@ -1007,14 +1278,14 @@ class _UsageReceiptSheetBodyState extends State<_UsageReceiptSheetBody> {
       ('kiro', 'Kiro'),
     ];
 
-    return ListView(
-      padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
+    return Column(
       children: [
-        // 周期选择 + 票面风格切换
-        Row(
-          children: [
-            Expanded(
-              child: Container(
+        // 顶部紧凑筛选区（周期分段 + 引擎胶囊）
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+          child: Column(
+            children: [
+              Container(
                 padding: const EdgeInsets.all(3),
                 decoration: BoxDecoration(
                   color: MobileTheme.bgSubtle,
@@ -1028,6 +1299,7 @@ class _UsageReceiptSheetBodyState extends State<_UsageReceiptSheetBody> {
                         selected: _range == key,
                         onTap: () {
                           if (_range == key) return;
+                          HapticFeedback.selectionClick();
                           setState(() {
                             _range = key;
                             _showAllModels = false;
@@ -1038,180 +1310,244 @@ class _UsageReceiptSheetBodyState extends State<_UsageReceiptSheetBody> {
                   ],
                 ),
               ),
-            ),
-            const SizedBox(width: 8),
-            InkWell(
-              onTap: _toggleReceiptDark,
-              borderRadius: BorderRadius.circular(10),
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                decoration: BoxDecoration(
-                  color: MobileTheme.bgCard,
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(color: MobileTheme.borderStrong),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
+              const SizedBox(height: 8),
+              SizedBox(
+                height: 30,
+                child: ListView(
+                  scrollDirection: Axis.horizontal,
                   children: [
-                    Icon(
-                      _receiptDark
-                          ? Icons.wb_sunny_outlined
-                          : Icons.dark_mode_outlined,
-                      size: 15,
-                      color: MobileTheme.textSoft,
-                    ),
-                    const SizedBox(width: 4),
-                    Text(
-                      _receiptDark ? '暗夜票' : '热敏纸',
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600,
-                        color: MobileTheme.text,
+                    for (final (key, label) in engines)
+                      Padding(
+                        padding: const EdgeInsets.only(right: 6),
+                        child: Material(
+                          color: _engine == key
+                              ? MobileTheme.accent
+                              : MobileTheme.bgCard,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(999),
+                            side: _engine == key
+                                ? BorderSide.none
+                                : BorderSide(
+                                    color: MobileTheme.border
+                                        .withValues(alpha: 0.8),
+                                    width: 0.8,
+                                  ),
+                          ),
+                          clipBehavior: Clip.antiAlias,
+                          child: InkWell(
+                            onTap: () {
+                              if (_engine == key) return;
+                              HapticFeedback.selectionClick();
+                              setState(() {
+                                _engine = key;
+                                _showAllModels = false;
+                              });
+                              _loadReceipt(force: false);
+                            },
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 11,
+                                vertical: 5,
+                              ),
+                              child: Text(
+                                label,
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: _engine == key
+                                      ? FontWeight.w700
+                                      : FontWeight.w500,
+                                  color: _engine == key
+                                      ? MobileTheme.onAccent
+                                      : MobileTheme.textSoft,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
                       ),
-                    ),
                   ],
                 ),
               ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 8),
-
-        // 引擎筛选胶囊
-        SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
-          child: Row(
-            children: [
-              for (final (key, label) in engines)
-                Padding(
-                  padding: const EdgeInsets.only(right: 6),
-                  child: ChoiceChip(
-                    label: Text(label),
-                    selected: _engine == key,
-                    onSelected: (_) {
-                      if (_engine == key) return;
-                      setState(() {
-                        _engine = key;
-                        _showAllModels = false;
-                      });
-                      _loadReceipt(force: false);
-                    },
-                    labelStyle: TextStyle(
-                      fontSize: 12,
-                      fontWeight:
-                          _engine == key ? FontWeight.w700 : FontWeight.w500,
-                      color: _engine == key
-                          ? MobileTheme.onAccent
-                          : MobileTheme.textSoft,
-                    ),
-                    selectedColor: MobileTheme.accent,
-                    backgroundColor: MobileTheme.bgCard,
-                    side: BorderSide(
-                      color: _engine == key
-                          ? MobileTheme.accent
-                          : MobileTheme.borderStrong,
-                    ),
-                    showCheckmark: false,
-                    visualDensity: VisualDensity.compact,
-                  ),
-                ),
             ],
           ),
         ),
-        const SizedBox(height: 12),
+        if (_loadingReceipt && _receipt != null)
+          LinearProgressIndicator(
+            minHeight: 2,
+            color: MobileTheme.accent,
+            backgroundColor: Colors.transparent,
+          ),
 
-        // 操作按钮栏：复制文字 / 存 PNG 图片
-        if (_receipt != null) ...[
-          Row(
-            children: [
-              Expanded(
-                child: OutlinedButton.icon(
-                  onPressed: _copyAsciiReceipt,
-                  icon: const Icon(Icons.copy_rounded, size: 16),
-                  label: const Text(
-                    '复制文字',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                  style: OutlinedButton.styleFrom(
-                    foregroundColor: MobileTheme.text,
-                    backgroundColor: MobileTheme.bgCard,
-                    side: BorderSide(color: MobileTheme.borderStrong),
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 10,
-                    ),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(11),
-                    ),
-                  ),
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: FilledButton.icon(
-                  onPressed: _exportingPng ? null : _exportReceiptPng,
-                  icon: _exportingPng
-                      ? SizedBox(
-                          width: 15,
-                          height: 15,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 2,
-                            color: MobileTheme.onAccent,
+        // 票面主体（支持下拉刷新）
+        Expanded(
+          child: RefreshIndicator(
+            color: MobileTheme.accent,
+            onRefresh: () => _loadReceipt(force: true, showToast: true),
+            child: ListView(
+              padding: const EdgeInsets.fromLTRB(16, 4, 16, 20),
+              children: [
+                if (_receiptError != null)
+                  _ErrorBox(_receiptError!)
+                else if (_loadingReceipt && _receipt == null)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 56),
+                    child: Center(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          CircularProgressIndicator(color: MobileTheme.accent),
+                          const SizedBox(height: 12),
+                          Text(
+                            '正在统计本地用量小票…',
+                            style: TextStyle(
+                              fontSize: 13,
+                              color: MobileTheme.textMuted,
+                            ),
                           ),
-                        )
-                      : const Icon(Icons.download_rounded, size: 17),
-                  label: Text(
-                    _exportingPng ? '导出中…' : '保存图片',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                  style: FilledButton.styleFrom(
-                    backgroundColor: MobileTheme.accent,
-                    foregroundColor: MobileTheme.onAccent,
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 10,
+                        ],
+                      ),
                     ),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(11),
+                  )
+                else if (_receipt != null)
+                  RepaintBoundary(
+                    key: _receiptRepaintKey,
+                    child: Container(
+                      decoration: BoxDecoration(
+                        color: _receiptDark
+                            ? const Color(0xFF0A0D14)
+                            : const Color(0xFFE7E2D8),
+                        borderRadius: BorderRadius.circular(18),
+                      ),
+                      padding: const EdgeInsets.all(14),
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          boxShadow: [
+                            BoxShadow(
+                              color: Colors.black
+                                  .withValues(alpha: _receiptDark ? 0.45 : 0.14),
+                              blurRadius: 14,
+                              offset: const Offset(0, 6),
+                            ),
+                          ],
+                        ),
+                        child: _buildReceiptTicket(_receipt!),
+                      ),
                     ),
                   ),
+              ],
+            ),
+          ),
+        ),
+
+        // 固定吸底操作栏（随时一键切纸色 / 复制文字 / 保存 3× 高清图）
+        if (_receipt != null)
+          Container(
+            padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
+            decoration: BoxDecoration(
+              color: MobileTheme.bgElev,
+              border: Border(
+                top: BorderSide(
+                  color: MobileTheme.border.withValues(alpha: 0.7),
+                  width: 0.7,
                 ),
               ),
-            ],
-          ),
-          const SizedBox(height: 14),
-        ],
-
-        if (_receiptError != null)
-          _ErrorBox(_receiptError!)
-        else if (_loadingReceipt && _receipt == null)
-          Padding(
-            padding: const EdgeInsets.symmetric(vertical: 48),
-            child: Center(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
+            ),
+            child: SafeArea(
+              top: false,
+              child: Row(
                 children: [
-                  CircularProgressIndicator(color: MobileTheme.accent),
-                  const SizedBox(height: 12),
-                  Text(
-                    '正在统计本地用量小票…',
-                    style: TextStyle(fontSize: 13, color: MobileTheme.textMuted),
+                  OutlinedButton(
+                    onPressed: _toggleReceiptDark,
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: MobileTheme.text,
+                      backgroundColor: MobileTheme.bgCard,
+                      side: BorderSide(color: MobileTheme.borderStrong),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 11,
+                        vertical: 10,
+                      ),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(11),
+                      ),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          _receiptDark
+                              ? Icons.wb_sunny_outlined
+                              : Icons.dark_mode_outlined,
+                          size: 16,
+                        ),
+                        const SizedBox(width: 4),
+                        Text(
+                          _receiptDark ? '暗夜' : '热敏',
+                          style: const TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: _copyAsciiReceipt,
+                      icon: const Icon(Icons.copy_rounded, size: 15),
+                      label: const Text(
+                        '复制文字',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: MobileTheme.text,
+                        backgroundColor: MobileTheme.bgCard,
+                        side: BorderSide(color: MobileTheme.borderStrong),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 10,
+                        ),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(11),
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: FilledButton.icon(
+                      onPressed: _exportingPng ? null : _exportReceiptPng,
+                      icon: _exportingPng
+                          ? SizedBox(
+                              width: 15,
+                              height: 15,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: MobileTheme.onAccent,
+                              ),
+                            )
+                          : const Icon(Icons.download_rounded, size: 16),
+                      label: Text(
+                        _exportingPng ? '导出中…' : '保存图片',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      style: FilledButton.styleFrom(
+                        backgroundColor: MobileTheme.accent,
+                        foregroundColor: MobileTheme.onAccent,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 10,
+                        ),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(11),
+                        ),
+                      ),
+                    ),
                   ),
                 ],
               ),
-            ),
-          )
-        else if (_receipt != null)
-          RepaintBoundary(
-            key: _receiptRepaintKey,
-            child: Container(
-              color: _receiptDark
-                  ? const Color(0xFF0A0C12)
-                  : const Color(0xFFE7E2D8),
-              padding: const EdgeInsets.all(12),
-              child: _buildReceiptTicket(_receipt!),
             ),
           ),
       ],
@@ -1220,11 +1556,12 @@ class _UsageReceiptSheetBodyState extends State<_UsageReceiptSheetBody> {
 
   Widget _buildReceiptTicket(TokenReceiptData r) {
     final dark = _receiptDark;
-    final paperBg = dark ? const Color(0xFF161822) : const Color(0xFFFBF8F1);
+    final paperBg = dark ? const Color(0xFF161925) : const Color(0xFFFBF8F1);
     final ink = dark ? const Color(0xFFE4E4E7) : const Color(0xFF18181B);
     final muted = dark ? const Color(0xFF9CA3AF) : const Color(0xFF52525B);
     final dashColor = dark ? const Color(0xFF33394D) : const Color(0xFFD4CFC2);
-    final accent = dark ? const Color(0xFFF2A93B) : const Color(0xFFB45309);
+    final accent = dark ? const Color(0xFF38BDF8) : const Color(0xFF007AFF);
+    final saveGreen = dark ? const Color(0xFF34D399) : const Color(0xFF16A34A);
 
     final visibleModels =
         _showAllModels ? r.models.take(12).toList() : r.models.take(5).toList();
@@ -1290,7 +1627,9 @@ class _UsageReceiptSheetBodyState extends State<_UsageReceiptSheetBody> {
               const SizedBox(height: 3),
               _TicketMetaRow(
                 left: '单号：${r.receiptNo}',
-                right: '会话：${r.sessionsCount} 个',
+                right: r.durationMinutes > 0
+                    ? '会话 ${r.sessionsCount} · ${_formatDuration(r.durationMinutes)}'
+                    : '会话：${r.sessionsCount} 个',
                 color: muted,
               ),
               const SizedBox(height: 10),
@@ -1333,7 +1672,7 @@ class _UsageReceiptSheetBodyState extends State<_UsageReceiptSheetBody> {
               else ...[
                 for (final m in visibleModels)
                   Padding(
-                    padding: const EdgeInsets.only(bottom: 9),
+                    padding: const EdgeInsets.only(bottom: 10),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
@@ -1382,7 +1721,7 @@ class _UsageReceiptSheetBodyState extends State<_UsageReceiptSheetBody> {
                             ),
                           ],
                         ),
-                        const SizedBox(height: 2),
+                        const SizedBox(height: 2.5),
                         Row(
                           children: [
                             Expanded(
@@ -1395,6 +1734,27 @@ class _UsageReceiptSheetBodyState extends State<_UsageReceiptSheetBody> {
                                 ),
                               ),
                             ),
+                            if (m.cacheHitRate > 0) ...[
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 4.5,
+                                  vertical: 0.5,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: saveGreen.withValues(alpha: 0.14),
+                                  borderRadius: BorderRadius.circular(4),
+                                ),
+                                child: Text(
+                                  '缓${m.cacheHitRate.toStringAsFixed(0)}%',
+                                  style: TextStyle(
+                                    fontSize: 9.5,
+                                    fontWeight: FontWeight.w700,
+                                    color: saveGreen,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 5),
+                            ],
                             Text(
                               '${m.turnsCount} 轮',
                               style: TextStyle(
@@ -1412,8 +1772,10 @@ class _UsageReceiptSheetBodyState extends State<_UsageReceiptSheetBody> {
                   Align(
                     alignment: Alignment.center,
                     child: TextButton(
-                      onPressed: () =>
-                          setState(() => _showAllModels = !_showAllModels),
+                      onPressed: () {
+                        HapticFeedback.selectionClick();
+                        setState(() => _showAllModels = !_showAllModels);
+                      },
                       style: TextButton.styleFrom(
                         foregroundColor: accent,
                         visualDensity: VisualDensity.compact,
@@ -1449,14 +1811,26 @@ class _UsageReceiptSheetBodyState extends State<_UsageReceiptSheetBody> {
                     totalDisplay,
                     style: TextStyle(
                       fontFamily: 'monospace',
-                      fontSize: 18,
+                      fontSize: 19,
                       fontWeight: FontWeight.w900,
                       color: ink,
                     ),
                   ),
                 ],
               ),
-              const SizedBox(height: 6),
+
+              // 三色 Token 构成比例条（缓存 / 输入 / 输出）
+              if (r.totalTokens > 0) ...[
+                const SizedBox(height: 8),
+                _TokenCompositionBar(
+                  inputTokens: r.inputTokens,
+                  cacheReadTokens: r.cacheReadTokens,
+                  outputTokens: r.outputTokens,
+                  muted: muted,
+                ),
+              ],
+
+              const SizedBox(height: 8),
               _TicketStatRow(
                 label: '等价列表价估算（非实际扣费）',
                 value: MobileTheme.formatUsd(r.estimatedApiValueUsd),
@@ -1468,8 +1842,9 @@ class _UsageReceiptSheetBodyState extends State<_UsageReceiptSheetBody> {
                 label: '缓存命中率 / 省下列表价',
                 value:
                     '${r.cacheHitRate.toStringAsFixed(1)}% · 省 ${MobileTheme.formatUsd(r.cacheSavedUsd)}',
-                ink: ink,
+                ink: saveGreen,
                 muted: muted,
+                boldValue: r.cacheSavedUsd > 0,
               ),
               if (r.kiroCredits > 0)
                 _TicketStatRow(
@@ -1485,10 +1860,11 @@ class _UsageReceiptSheetBodyState extends State<_UsageReceiptSheetBody> {
                 ink: ink,
                 muted: muted,
               ),
-              if (r.peakContextTokens > 0)
+              if (r.peakContextTokens > 0 || r.avgTokensPerTurn > 0)
                 _TicketStatRow(
-                  label: '单会话峰值上下文',
-                  value: MobileTheme.formatTokens(r.peakContextTokens),
+                  label: '单会话峰值 / 场均 Token',
+                  value:
+                      '${MobileTheme.formatTokens(r.peakContextTokens)} · ${MobileTheme.formatTokens(r.avgTokensPerTurn)}',
                   ink: ink,
                   muted: muted,
                 ),
@@ -1543,7 +1919,7 @@ class _UsageReceiptSheetBodyState extends State<_UsageReceiptSheetBody> {
                       const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
                   decoration: BoxDecoration(
                     color: accent.withValues(alpha: 0.10),
-                    borderRadius: BorderRadius.circular(7),
+                    borderRadius: BorderRadius.circular(8),
                   ),
                   child: Text(
                     '☕ ${r.funComparison}',
@@ -1597,6 +1973,13 @@ class _UsageReceiptSheetBodyState extends State<_UsageReceiptSheetBody> {
     );
   }
 
+  String _formatDuration(int minutes) {
+    if (minutes < 60) return '$minutes分';
+    final h = minutes ~/ 60;
+    final m = minutes % 60;
+    return m == 0 ? '$h小时' : '$h时$m分';
+  }
+
   String _formatModelDetail(TokenReceiptModelRow m) {
     if (m.engine == 'kiro' && m.totalTokens == 0 && m.credits > 0) {
       return '消耗 ${MobileTheme.formatCredits(m.credits)} Credits';
@@ -1618,6 +2001,22 @@ class _UsageReceiptSheetBodyState extends State<_UsageReceiptSheetBody> {
   }
 }
 
+class _HeroMetric {
+  const _HeroMetric({
+    required this.label,
+    required this.value,
+    required this.sub,
+    required this.pct,
+    required this.color,
+  });
+
+  final String label;
+  final String value;
+  final String sub;
+  final double? pct;
+  final Color color;
+}
+
 class _ActiveCtxRow {
   const _ActiveCtxRow({
     required this.workId,
@@ -1636,6 +2035,117 @@ class _ActiveCtxRow {
   final int pct;
 }
 
+class _TokenCompositionBar extends StatelessWidget {
+  const _TokenCompositionBar({
+    required this.inputTokens,
+    required this.cacheReadTokens,
+    required this.outputTokens,
+    required this.muted,
+  });
+
+  final int inputTokens;
+  final int cacheReadTokens;
+  final int outputTokens;
+  final Color muted;
+
+  @override
+  Widget build(BuildContext context) {
+    final sum = inputTokens + cacheReadTokens + outputTokens;
+    if (sum <= 0) return const SizedBox.shrink();
+    final cacheFlex = ((cacheReadTokens / sum) * 1000).round().clamp(0, 1000);
+    final inputFlex = ((inputTokens / sum) * 1000).round().clamp(0, 1000);
+    final outFlex = ((outputTokens / sum) * 1000).round().clamp(0, 1000);
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        ClipRRect(
+          borderRadius: BorderRadius.circular(99),
+          child: SizedBox(
+            height: 6,
+            child: Row(
+              children: [
+                if (cacheFlex > 0)
+                  Expanded(
+                    flex: cacheFlex < 15 ? 15 : cacheFlex,
+                    child: Container(color: const Color(0xFF34C759)),
+                  ),
+                if (inputFlex > 0)
+                  Expanded(
+                    flex: inputFlex < 15 ? 15 : inputFlex,
+                    child: Container(color: const Color(0xFF007AFF)),
+                  ),
+                if (outFlex > 0)
+                  Expanded(
+                    flex: outFlex < 15 ? 15 : outFlex,
+                    child: Container(color: const Color(0xFFAF52DE)),
+                  ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 5),
+        Wrap(
+          spacing: 10,
+          runSpacing: 3,
+          children: [
+            _LegendDot(
+              color: const Color(0xFF34C759),
+              label: '缓存 ${MobileTheme.formatTokens(cacheReadTokens)}',
+              textColor: muted,
+            ),
+            _LegendDot(
+              color: const Color(0xFF007AFF),
+              label: '输入 ${MobileTheme.formatTokens(inputTokens)}',
+              textColor: muted,
+            ),
+            _LegendDot(
+              color: const Color(0xFFAF52DE),
+              label: '输出 ${MobileTheme.formatTokens(outputTokens)}',
+              textColor: muted,
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+}
+
+class _LegendDot extends StatelessWidget {
+  const _LegendDot({
+    required this.color,
+    required this.label,
+    required this.textColor,
+  });
+
+  final Color color;
+  final String label;
+  final Color textColor;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Container(
+          width: 6.5,
+          height: 6.5,
+          decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+        ),
+        const SizedBox(width: 4),
+        Text(
+          label,
+          style: TextStyle(
+            fontSize: 10,
+            fontFamily: 'monospace',
+            color: textColor,
+          ),
+        ),
+      ],
+    );
+  }
+}
+
 class _SegmentButton extends StatelessWidget {
   const _SegmentButton({
     required this.label,
@@ -1651,13 +2161,14 @@ class _SegmentButton extends StatelessWidget {
   Widget build(BuildContext context) {
     return Expanded(
       child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
         onTap: onTap,
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 160),
-          padding: const EdgeInsets.symmetric(vertical: 7),
+          padding: const EdgeInsets.symmetric(vertical: 7.5),
           decoration: BoxDecoration(
             color: selected ? MobileTheme.bgCard : Colors.transparent,
-            borderRadius: BorderRadius.circular(8),
+            borderRadius: BorderRadius.circular(8.5),
             boxShadow: selected
                 ? [
                     BoxShadow(
@@ -1684,17 +2195,34 @@ class _SegmentButton extends StatelessWidget {
 }
 
 class _SectionHeader extends StatelessWidget {
-  const _SectionHeader({required this.title, required this.subtitle});
+  const _SectionHeader({
+    required this.icon,
+    required this.iconBg,
+    required this.title,
+    required this.subtitle,
+  });
 
+  final IconData icon;
+  final Color iconBg;
   final String title;
   final String subtitle;
 
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.fromLTRB(2, 0, 2, 8),
       child: Row(
         children: [
+          Container(
+            width: 22,
+            height: 22,
+            decoration: BoxDecoration(
+              color: iconBg,
+              borderRadius: BorderRadius.circular(6),
+            ),
+            child: Icon(icon, size: 13.5, color: Colors.white),
+          ),
+          const SizedBox(width: 7),
           Text(
             title,
             style: TextStyle(
@@ -1703,12 +2231,13 @@ class _SectionHeader extends StatelessWidget {
               color: MobileTheme.text,
             ),
           ),
-          const Spacer(),
+          const SizedBox(width: 8),
           if (subtitle.isNotEmpty)
-            Flexible(
+            Expanded(
               child: Text(
                 subtitle,
                 maxLines: 1,
+                textAlign: TextAlign.right,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(fontSize: 11.5, color: MobileTheme.textMuted),
               ),
@@ -1720,20 +2249,31 @@ class _SectionHeader extends StatelessWidget {
 }
 
 class _SurfaceCard extends StatelessWidget {
-  const _SurfaceCard({required this.child});
+  const _SurfaceCard({
+    required this.child,
+    this.padding = const EdgeInsets.all(14),
+  });
 
   final Widget child;
+  final EdgeInsetsGeometry padding;
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: MobileTheme.bgCard,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: MobileTheme.border),
+    return Material(
+      color: MobileTheme.bgCard,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(15),
+        side: BorderSide(
+          color: MobileTheme.isDark
+              ? MobileTheme.border
+              : MobileTheme.border.withValues(alpha: 0.65),
+          width: 0.8,
+        ),
       ),
-      child: child,
+      clipBehavior: Clip.antiAlias,
+      child: padding == EdgeInsets.zero
+          ? child
+          : Padding(padding: padding, child: child),
     );
   }
 }
@@ -1757,7 +2297,7 @@ class _NoticeBanner extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
       decoration: BoxDecoration(
         color: bg,
-        borderRadius: BorderRadius.circular(10),
+        borderRadius: BorderRadius.circular(11),
         border: Border.all(color: border),
       ),
       child: Text(
@@ -1821,8 +2361,9 @@ class _QuotaProgressRow extends StatelessWidget {
             Text(
               rightPrimary,
               style: TextStyle(
-                fontSize: 13,
-                fontWeight: FontWeight.w700,
+                fontSize: 13.5,
+                fontFamily: 'monospace',
+                fontWeight: FontWeight.w800,
                 color: MobileTheme.text,
               ),
             ),
@@ -1879,6 +2420,36 @@ class _SimpleBar extends StatelessWidget {
   }
 }
 
+/// 自适应双列布局（替代硬编码纵横比的 GridView，杜绝大字体手机竖向溢出）。
+class _FlexibleTwoColGrid extends StatelessWidget {
+  const _FlexibleTwoColGrid({required this.children});
+
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) {
+    final rows = <Widget>[];
+    for (var i = 0; i < children.length; i += 2) {
+      if (i > 0) rows.add(const SizedBox(height: 8));
+      final left = children[i];
+      final right = i + 1 < children.length ? children[i + 1] : null;
+      rows.add(
+        IntrinsicHeight(
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Expanded(child: left),
+              const SizedBox(width: 8),
+              Expanded(child: right ?? const SizedBox.shrink()),
+            ],
+          ),
+        ),
+      );
+    }
+    return Column(children: rows);
+  }
+}
+
 class _KpiItem {
   const _KpiItem({
     required this.label,
@@ -1900,58 +2471,63 @@ class _KpiGrid extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return GridView.builder(
-      shrinkWrap: true,
-      physics: const NeverScrollableScrollPhysics(),
-      itemCount: items.length,
-      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-        crossAxisCount: 2,
-        mainAxisSpacing: 8,
-        crossAxisSpacing: 8,
-        childAspectRatio: 2.05,
-      ),
-      itemBuilder: (ctx, idx) {
-        final it = items[idx];
-        return Container(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-          decoration: BoxDecoration(
-            color: it.warn ? MobileTheme.coralBg : MobileTheme.bgCard,
-            borderRadius: BorderRadius.circular(12),
-            border: Border.all(
-              color: it.warn ? MobileTheme.coralBorder : MobileTheme.border,
-            ),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Text(
-                it.label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(fontSize: 11, color: MobileTheme.textMuted),
-              ),
-              const SizedBox(height: 2),
-              Text(
-                it.value,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 16,
-                  fontWeight: FontWeight.w800,
-                  color: it.warn ? MobileTheme.coral : MobileTheme.text,
+    return _FlexibleTwoColGrid(
+      children: items
+          .map(
+            (it) => Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              decoration: BoxDecoration(
+                color: it.warn ? MobileTheme.coralBg : MobileTheme.bgCard,
+                borderRadius: BorderRadius.circular(13),
+                border: Border.all(
+                  color: it.warn
+                      ? MobileTheme.coralBorder
+                      : (MobileTheme.isDark
+                          ? MobileTheme.border
+                          : MobileTheme.border.withValues(alpha: 0.65)),
+                  width: 0.8,
                 ),
               ),
-              Text(
-                it.sub,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(fontSize: 10.5, color: MobileTheme.textSoft),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Text(
+                    it.label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 11,
+                      color: MobileTheme.textMuted,
+                    ),
+                  ),
+                  const SizedBox(height: 3),
+                  Text(
+                    it.value,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 16.5,
+                      fontFamily: 'monospace',
+                      fontWeight: FontWeight.w800,
+                      color: it.warn ? MobileTheme.coral : MobileTheme.text,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    it.sub,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 10.5,
+                      color: MobileTheme.textSoft,
+                    ),
+                  ),
+                ],
               ),
-            ],
-          ),
-        );
-      },
+            ),
+          )
+          .toList(),
     );
   }
 }
@@ -2028,7 +2604,7 @@ class _TicketStatRow extends StatelessWidget {
             value,
             style: TextStyle(
               fontFamily: 'monospace',
-              fontSize: boldValue ? 13 : 11.5,
+              fontSize: boldValue ? 12.5 : 11.5,
               fontWeight: boldValue ? FontWeight.w800 : FontWeight.w600,
               color: ink,
             ),
