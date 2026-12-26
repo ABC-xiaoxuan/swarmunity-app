@@ -10,11 +10,13 @@ import '../core/mobile_theme.dart';
 import '../core/node_storage.dart';
 import '../core/swarm_api_client.dart';
 import '../core/system_bridge_service.dart';
+import '../models/collab_models.dart';
 import '../models/swarm_models.dart';
 import '../widgets/markdown_bubble.dart';
 import '../widgets/model_picker_sheet.dart';
 import '../widgets/prediction_bar.dart';
 import '../widgets/top_toast.dart';
+import 'collab_room_page.dart';
 import 'file_viewer_page.dart';
 
 class _PendingUploadImage {
@@ -46,6 +48,8 @@ class SessionDetailPage extends StatefulWidget {
     this.initialPrediction,
     this.enablePredictions = true,
     this.onPredictionsUpdated,
+    this.initialCollabInfo,
+    this.onCollabUpdated,
   });
 
   final String workId;
@@ -60,6 +64,8 @@ class SessionDetailPage extends StatefulWidget {
   final bool enablePredictions;
   final void Function(Map<String, SessionPrediction> predictions)?
       onPredictionsUpdated;
+  final CollabSessionInfo? initialCollabInfo;
+  final ValueChanged<CollabSessionInfo?>? onCollabUpdated;
 
   @override
   State<SessionDetailPage> createState() => _SessionDetailPageState();
@@ -73,6 +79,7 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
 
   StreamSubscription<DashboardSnapshot>? _snapSub;
   ManagedWorkItem? _item;
+  CollabSessionInfo? _collabInfo;
   List<ChatMessage> _messages = <ChatMessage>[];
   SessionPrediction? _prediction;
   bool _loading = true;
@@ -107,6 +114,7 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
     super.initState();
     _item = widget.initialItem ??
         widget.getLatestSnapshot()?.findItem(widget.workId);
+    _collabInfo = widget.initialCollabInfo;
     _streamingNotifier.value = _item?.worker?.streamingMessage;
     _prediction = widget.enablePredictions ? widget.initialPrediction : null;
     _lastKnownMsgCount = _item?.messageCount ?? -1;
@@ -763,7 +771,22 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
       builder: (_) => _SessionMoreSheet(
         api: widget.api,
         item: it,
+        collabInfo: _collabInfo,
         initialTab: initialTab,
+        onOpenCollabSettings: () async {
+          final updated = await showSessionCollabSheet(
+            context,
+            item: it,
+            collabInfo: _collabInfo,
+            api: widget.api,
+          );
+          if (!mounted) return;
+          if (updated != null) {
+            setState(() => _collabInfo = updated.isCollab ? updated : null);
+            widget.onCollabUpdated?.call(updated);
+            await _fetchMessages(limit: _hasMore ? 80 : 0);
+          }
+        },
         onPatchMemory: ({
           String? title,
           String? project,
@@ -2258,7 +2281,9 @@ class _SessionMoreSheet extends StatefulWidget {
   const _SessionMoreSheet({
     required this.api,
     required this.item,
+    this.collabInfo,
     required this.initialTab,
+    this.onOpenCollabSettings,
     required this.onPatchMemory,
     required this.onToggleWake,
     required this.onRemoveManaged,
@@ -2269,7 +2294,9 @@ class _SessionMoreSheet extends StatefulWidget {
 
   final SwarmApiClient api;
   final ManagedWorkItem item;
+  final CollabSessionInfo? collabInfo;
   final int initialTab;
+  final Future<void> Function()? onOpenCollabSettings;
   final Future<void> Function({
     String? title,
     String? project,
@@ -2467,6 +2494,80 @@ class _SessionMoreSheetState extends State<_SessionMoreSheet> {
                                   ),
                                   Text(
                                     widget.item.cwd,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      color: MobileTheme.textMuted,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            Icon(
+                              Icons.chevron_right_rounded,
+                              size: 18,
+                              color: MobileTheme.textMuted,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                ],
+                if (widget.onOpenCollabSettings != null) ...[
+                  Material(
+                    color: widget.collabInfo?.isCollab == true
+                        ? MobileTheme.amberBg
+                        : MobileTheme.bgCard,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(11),
+                      side: BorderSide(
+                        color: widget.collabInfo?.isCollab == true
+                            ? MobileTheme.amberBorder
+                            : MobileTheme.border,
+                      ),
+                    ),
+                    clipBehavior: Clip.antiAlias,
+                    child: InkWell(
+                      onTap: () {
+                        Navigator.of(context).pop();
+                        widget.onOpenCollabSettings!();
+                      },
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 10,
+                        ),
+                        child: Row(
+                          children: [
+                            Icon(
+                              Icons.groups_rounded,
+                              size: 19,
+                              color: widget.collabInfo?.isCollab == true
+                                  ? MobileTheme.amber
+                                  : MobileTheme.accent,
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    widget.collabInfo?.isCollab == true
+                                        ? '👥 协作设置（当前：协作 Session）'
+                                        : '👥 转换为协作 Session',
+                                    style: TextStyle(
+                                      fontSize: 13.5,
+                                      fontWeight: FontWeight.w600,
+                                      color: MobileTheme.text,
+                                    ),
+                                  ),
+                                  Text(
+                                    widget.collabInfo?.isCollab == true
+                                        ? '查看/复制邀请链接、管理署名与允许节点'
+                                        : '生成共享房间链接，邀请中继好友一起对话',
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
                                     style: TextStyle(

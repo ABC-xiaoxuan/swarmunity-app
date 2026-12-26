@@ -30,6 +30,7 @@ class NodeStorage {
   static const String _pluginPetKey = 'swarmunity_plugin_pet_enabled_v1';
   static const String _pluginReceiptKey = 'swarmunity_plugin_receipt_enabled_v1';
   static const String _pluginStyleKey = 'swarmunity_plugin_style_enabled_v1';
+  static const String _collabNickKey = 'swarmunity_collab_nick_v1';
   static const String _draftsPrefix = 'swarmunity_input_drafts_v1_';
   static const int _maxDraftEntriesPerNode = 60;
 
@@ -193,6 +194,21 @@ class NodeStorage {
     await prefs.setBool(_pluginPetKey, value.petEnabled);
     await prefs.setBool(_pluginReceiptKey, value.tokenReceiptEnabled);
     await prefs.setBool(_pluginStyleKey, value.styleMirrorEnabled);
+  }
+
+  Future<String> getCollabNickname() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getString(_collabNickKey)?.trim() ?? '';
+  }
+
+  Future<void> setCollabNickname(String nick) async {
+    final prefs = await SharedPreferences.getInstance();
+    final trimmed = nick.trim();
+    if (trimmed.isEmpty) {
+      await prefs.remove(_collabNickKey);
+    } else {
+      await prefs.setString(_collabNickKey, trimmed);
+    }
   }
 
   /// 读取某节点下全部未发送本地草稿（key 通常为 `work_<workId>` 或 `assistant_main`）。

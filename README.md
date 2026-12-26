@@ -16,9 +16,11 @@ Swarmunity 原生自带优秀的 Web 移动端界面，但在手机浏览器里�
 
 ---
 
-## 核心特性（v1.10.1）
+## 核心特性（v1.11.0）
 
 | 模块 | 能力说明 |
+| --- | --- |
+| **原生多人协作会话（Collab）** | 1:1 复刻 Web 端多人协作体验：会话列表顶部新增 **`👥 多人`** 筛选分组，集中展示你加入的**外部房主协作房间**、**本机多人协作 Session** 与**多 Agent 群聊室**；点进外部协作房间走全原生聊天页（按运行/空闲自动轮询、多协作者署名气泡、单人↔协作模式切换横幅、本地草稿记忆、引用回复、房主关闭自动提示与署名/移除管理），本机任意会话均可在右上角 `⋯` 菜单一键开启/关闭协作并复制分享链接 |
 | --- | --- |
 | **Swarmunity Plus 官方云端免登** | 原生支持 **Swarmunity Plus（`smucloud.com`）官网统一账号 SSO 免登**：输入官网用户名/邮箱与密码自动完成多跳跨域认证、解析云端工作台域名并校验会话，遇到 401 自动静默续期并同步回内置网页；与「公网中继」「局域网直连」三模式并列，旧中继填 `smucloud.com` 时提供一键切换提示 |
 | **Apple 风格视觉与多主题** | 全新「磨砂星群」Apple 浅色自适应图标；默认 Apple 系统浅色（`#F2F2F7` 分组列表 + 纯白卡片 + 系统蓝主色），零重启切换 **Apple 浅色 / 宣纸暖浅 / 墨曜深色 / 跟随系统**；全站统一顶部灵动胶囊提示（不挡底部输入框），状态栏与导航栏图标同步联动，关键操作带轻震动反馈 |
@@ -43,7 +45,7 @@ Swarmunity 原生自带优秀的 Web 移动端界面，但在手机浏览器里�
 - 上游服务端仓库：**[https://github.com/swfly/Swarmunity](https://github.com/swfly/Swarmunity)**
 
 ### 2. 下载并安装 Android 客户端
-前往本仓库 **[Releases](https://github.com/ABC-xiaoxuan/swarmunity-app/releases)** 下载最新正式签名的 `swarmunity-v1.10.1-arm64.apk`（arm64 瘦身包，约 9.8 MB）安装到 Android 7.0+ 手机：
+前往本仓库 **[Releases](https://github.com/ABC-xiaoxuan/swarmunity-app/releases)** 下载最新正式签名的 `swarmunity-v1.11.0-arm64.apk`（arm64 瘦身包，约 9.8 MB）安装到 Android 7.0+ 手机：
 1. 首次安装按系统提示允许「安装未知来源应用」；
 2. 打开 App → 点击右上角 **「添加节点」**：
    - **☁️ Swarmunity Plus 模式**：填写 `smucloud.com` 官网用户名/邮箱与密码即可自动免登进入云端工作台；
@@ -58,7 +60,7 @@ Swarmunity 原生自带优秀的 Web 移动端界面，但在手机浏览器里�
 本客户端完全复用了 [swfly/Swarmunity](https://github.com/swfly/Swarmunity) 既有 HTTP / SSE 接口，无需服务端做任何额外改造：
 
 - **认证与实时流**：`POST /api/auth/login`、`GET /api/snapshot`、`GET /api/events` (SSE)、`GET /api/brand`
-- **托管会话管理**：`GET /api/managed/{work_id}/messages`、`POST /send` `/wake` `/hibernate` `/cancel` `/permission`、`PATCH /memory`、`POST/PATCH/DELETE /ideas`、`POST /api/managed/new`、`GET /api/discover/sessions`、`POST /api/managed/adopt`、`DELETE /api/managed/{work_id}`、`POST /api/uploads/file`
+- **托管会话与多人协作**：`GET /api/managed/{work_id}/messages`、`POST /send` `/wake` `/hibernate` `/cancel` `/permission`、`PATCH /memory`、`POST/PATCH/DELETE /ideas`、`POST /api/managed/new`、`GET /api/discover/sessions`、`POST /api/managed/adopt`、`DELETE /api/managed/{work_id}`、`POST /api/uploads/file`；协作接口 `GET /api/collab/sessions`、`POST /api/managed/{work_id}/mode`、`DELETE /api/collab/joined/{token}`、`GET /api/room/{token}/state`、`POST /api/room/{token}/send`、`POST /api/chatgroup`
 - **文件浏览与风格镜像**：`GET /api/files/read`、`GET /api/files/list`、`/api/style/predictions`、`/api/style/mirror` (`/rules` `/extract`)
 - **提示板与常驻助理**：`/api/radar` (`/scan` `/cancel` `/items/{id}`)、`/api/chat` (`/cancel` `/upload` `/config`)、`/api/briefing`、`/api/voice/stt`
 - **A2A 站内信、插件与用量**：`/api/a2a/state` `/sync` `/send` `/threads/{id}/read`、`/api/plugins` (`/toggle` `/reload`)、`/api/usage` (`/refresh`)；启用对应插件时自动接入 `/api/plugin-api/token-receipt/*` 与 `/api/plugin-api/dafeiyu-pet/*`
@@ -88,6 +90,7 @@ lib/
 ├── models/
 │   ├── node_config.dart             # 节点配置模型
 │   ├── swarm_models.dart            # 会话 / 助理 / 提示板 / A2A / 额度 / 镜像模型
+│   ├── collab_models.dart           # 本机协作 / 外部加入房间 / 群聊室与实时房间状态模型
 │   ├── token_receipt_models.dart    # 四引擎精细额度与 Token 小票模型
 │   ├── pet_models.dart              # 大肥鱼灵宠、天气与节日换装模型
 │   └── plugin_models.dart           # 手机端与节点远端插件模型
@@ -95,7 +98,8 @@ lib/
 │   ├── node_list_page.dart          # Apple 风格多节点管理与登录入口
 │   ├── native_shell_page.dart       # 5 栏底部 Dock 原生主壳 + 灵宠浮层宿主
 │   ├── workbench_tab.dart           # 会话列表与新建/接管面板
-│   ├── session_detail_page.dart     # 全屏会话详情（防白屏 / 审批 / 调参 / 浏览目录）
+│   ├── session_detail_page.dart     # 全屏会话详情（防白屏 / 审批 / 调参 / 浏览目录 / 协作开关）
+│   ├── collab_room_page.dart        # 原生外部协作房间聊天页与单人↔协作设置面板
 │   ├── file_viewer_page.dart        # 应用内代码/Markdown/图片查看器与目录浏览器
 │   ├── style_mirror_page.dart       # 4 标签原生风格镜像页
 │   ├── radar_tab.dart               # 聊天提示板

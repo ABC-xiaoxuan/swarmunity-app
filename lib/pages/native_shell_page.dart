@@ -16,6 +16,7 @@ import '../core/relay_auth_service.dart';
 import '../core/sse_client.dart';
 import '../core/swarm_api_client.dart';
 import '../core/system_bridge_service.dart';
+import '../models/collab_models.dart';
 import '../models/node_config.dart';
 import '../models/pet_models.dart';
 import '../models/style_mirror_models.dart';
@@ -26,6 +27,7 @@ import '../widgets/ota_update_sheet.dart';
 import '../widgets/top_toast.dart';
 import 'a2a_inbox_page.dart';
 import 'assistant_tab.dart';
+import 'collab_room_page.dart';
 import 'more_tab.dart';
 import 'pet_weather_sheet.dart';
 import 'plugin_manager_page.dart';
@@ -86,6 +88,10 @@ class _NativeShellPageState extends State<NativeShellPage>
   RadarOverview? _radar;
   Map<String, SessionPrediction> _predictions =
       const <String, SessionPrediction>{};
+  Map<String, CollabSessionInfo> _collabMap =
+      const <String, CollabSessionInfo>{};
+  List<JoinedCollabRoom> _joinedCollabRooms = const <JoinedCollabRoom>[];
+  List<ChatgroupRoom> _chatgroupRooms = const <ChatgroupRoom>[];
   StyleMirrorState? _styleMirror;
   bool _loadingUsage = false;
   int _a2aUnreadCount = 0;
@@ -197,6 +203,7 @@ class _NativeShellPageState extends State<NativeShellPage>
         _sse.reconnectNow();
         _refreshSnapshot();
         _loadBrand();
+        _loadCollab();
         _loadA2AUnread();
         if (_pluginPrefs.petEnabled) _loadPet();
       }
@@ -276,6 +283,7 @@ class _NativeShellPageState extends State<NativeShellPage>
     await Future.wait<void>([
       _refreshSnapshot(),
       _loadBrand(retryOnceOnNull: true),
+      _loadCollab(),
     ]);
 
     // 3. 处理系统「分享到 Swarmunity」或通知栏冷启动直达会话
@@ -327,6 +335,72 @@ class _NativeShellPageState extends State<NativeShellPage>
       await widget.storage.saveCachedBrand(widget.node.id, brand);
       if (mounted) setState(() => _brand = brand!);
     }
+  }
+
+  Future<void> _loadCollab() async {
+    final results = await Future.wait<dynamic>([
+      _api.fetchCollabOverview(),
+      _api.fetchChatgroupRooms(),
+    ]);
+    if (!mounted) return;
+    final overview = results[0] as CollabOverview;
+    final groups = results[1] as List<ChatgroupRoom>;
+    setState(() {
+      _collabMap = overview.sessions;
+      _joinedCollabRooms = overview.joined;
+      _chatgroupRooms = groups;
+    });
+  }
+
+  Future<void> _openJoinedCollabRoom(JoinedCollabRoom room) async {
+    await _pushSubRoute<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => CollabRoomPage(
+          room: room,
+          api: _api,
+          storage: widget.storage,
+          onRemoveRoom: _removeJoinedCollabRoom,
+        ),
+      ),
+    );
+    unawaited(_loadCollab());
+  }
+
+  Future<void> _removeJoinedCollabRoom(String token) async {
+    try {
+      await _api.removeJoinedCollabRoom(token);
+      if (!mounted) return;
+      setState(() {
+        _joinedCollabRooms =
+            _joinedCollabRooms.where((r) => r.token != token).toList();
+      });
+      _showSnack('已移出该协作房间卡片');
+    } catch (e) {
+      _showSnack('移出失败：$e', isError: true);
+    }
+  }
+
+  Future<void> _openChatgroupRoom(ChatgroupRoom room) async {
+    if (_activeNode.requiresAuth) {
+      await _api.syncCookiesToWebView();
+      if (_api.cookieHeader.isEmpty) {
+        await _api.reloginRelay();
+      }
+    }
+    if (!mounted) return;
+    final url =
+        '${_api.baseUrl}/?chatgroup=#room=${Uri.encodeComponent(room.token)}';
+    await _pushSubRoute<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => WorkbenchWebViewPage(
+          node: _activeNode,
+          authService: widget.authService,
+          storage: widget.storage,
+          initialUrl: url,
+        ),
+      ),
+    );
+    unawaited(_loadCollab());
   }
 
   Future<void> _loadRadar() async {
@@ -1392,6 +1466,19 @@ class _NativeShellPageState extends State<NativeShellPage>
           onPredictionsUpdated: (map) {
             if (mounted) setState(() => _predictions = map);
           },
+          initialCollabInfo: _collabMap[workId],
+          onCollabUpdated: (info) {
+            if (!mounted) return;
+            setState(() {
+              final next = Map<String, CollabSessionInfo>.from(_collabMap);
+              if (info != null && info.isCollab) {
+                next[workId] = info;
+              } else {
+                next.remove(workId);
+              }
+              _collabMap = next;
+            });
+          },
         ),
       ),
     );
@@ -1483,10 +1570,14 @@ class _NativeShellPageState extends State<NativeShellPage>
                         ? _predictions
                         : const <String, SessionPrediction>{},
                     localDrafts: _localDrafts,
+                    collabMap: _collabMap,
+                    joinedCollabRooms: _joinedCollabRooms,
+                    chatgroupRooms: _chatgroupRooms,
                     onRefresh: () async {
                       await Future.wait<void>([
                         _refreshSnapshot(),
                         _loadBrand(),
+                        _loadCollab(),
                         _loadUsage(forceRefresh: false),
                         _loadA2AUnread(),
                         if (_pluginPrefs.styleMirrorEnabled) _loadPredictions(),
@@ -1495,6 +1586,9 @@ class _NativeShellPageState extends State<NativeShellPage>
                       ]);
                     },
                     onOpenSession: _openSession,
+                    onOpenJoinedCollab: _openJoinedCollabRoom,
+                    onRemoveJoinedCollab: _removeJoinedCollabRoom,
+                    onOpenChatgroupRoom: _openChatgroupRoom,
                     onOpenA2A: _openA2AInbox,
                     onOpenUsage: () => _openUsageOrReceiptModal(initialTab: 0),
                     onOpenStyleMirror: _pluginPrefs.styleMirrorEnabled
@@ -1582,6 +1676,7 @@ class _NativeShellPageState extends State<NativeShellPage>
                             _sse.reconnectNow();
                             _refreshSnapshot();
                             _loadBrand();
+                            _loadCollab();
                             _loadA2AUnread();
                             _loadRadar();
                             _loadPet();

@@ -33,6 +33,53 @@ class ChatMessageBubble extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     MobileTheme.watch(context);
+    if (message.isModeSwitch) {
+      final isToCollab = message.toMode == 'collab';
+      final pillColor = isToCollab ? MobileTheme.amber : MobileTheme.textMuted;
+      final pillBg = isToCollab ? MobileTheme.amberBg : MobileTheme.bgSubtle;
+      final pillBorder = isToCollab ? MobileTheme.amberBorder : MobileTheme.border;
+      final heading = message.title.isNotEmpty
+          ? message.title
+          : (isToCollab ? '🔀 已转换为协作 Session' : '👤 已转换为普通 Session');
+      return Center(
+        child: Container(
+          margin: const EdgeInsets.symmetric(vertical: 8, horizontal: 10),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          decoration: BoxDecoration(
+            color: pillBg,
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: pillBorder, width: 0.8),
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                heading,
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                  color: pillColor,
+                ),
+              ),
+              if (message.detail.isNotEmpty) ...[
+                const SizedBox(height: 3),
+                Text(
+                  message.detail,
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    fontSize: 11,
+                    color: MobileTheme.textSoft,
+                    height: 1.38,
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      );
+    }
+
     final isUser = message.isUser;
     final isError = message.isError;
 
@@ -90,7 +137,7 @@ class ChatMessageBubble extends StatelessWidget {
                   children: [
                     Text(
                       isUser
-                          ? '你'
+                          ? (message.speaker.isNotEmpty ? message.speaker : '你')
                           : isError
                               ? '错误'
                               : assistantLabel,

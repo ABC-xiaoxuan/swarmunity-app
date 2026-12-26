@@ -4,11 +4,12 @@ import 'package:material_ui/material_ui.dart';
 import '../core/mobile_theme.dart';
 import '../core/sse_client.dart';
 import '../core/swarm_api_client.dart';
+import '../models/collab_models.dart';
 import '../models/swarm_models.dart';
 import '../widgets/brand_avatar.dart';
 import '../widgets/top_toast.dart';
 
-enum _InboxFilter { attention, active, running, ideas, hibernated }
+enum _InboxFilter { attention, active, running, collab, ideas, hibernated }
 
 /// 1:1 复刻 `MobileApp.jsx` 的「💬 会话」主列表页（顶部品牌/站内信/额度胶囊 + 单行筛选 + 搜索 + 紧凑行）。
 class WorkbenchTab extends StatefulWidget {
@@ -23,8 +24,14 @@ class WorkbenchTab extends StatefulWidget {
     required this.a2aUnreadCount,
     this.predictions = const <String, SessionPrediction>{},
     this.localDrafts = const <String, String>{},
+    this.collabMap = const <String, CollabSessionInfo>{},
+    this.joinedCollabRooms = const <JoinedCollabRoom>[],
+    this.chatgroupRooms = const <ChatgroupRoom>[],
     required this.onRefresh,
     required this.onOpenSession,
+    this.onOpenJoinedCollab,
+    this.onRemoveJoinedCollab,
+    this.onOpenChatgroupRoom,
     required this.onOpenA2A,
     required this.onOpenUsage,
     this.onOpenStyleMirror,
@@ -42,8 +49,14 @@ class WorkbenchTab extends StatefulWidget {
   final int a2aUnreadCount;
   final Map<String, SessionPrediction> predictions;
   final Map<String, String> localDrafts;
+  final Map<String, CollabSessionInfo> collabMap;
+  final List<JoinedCollabRoom> joinedCollabRooms;
+  final List<ChatgroupRoom> chatgroupRooms;
   final Future<void> Function() onRefresh;
   final void Function(ManagedWorkItem item) onOpenSession;
+  final void Function(JoinedCollabRoom room)? onOpenJoinedCollab;
+  final Future<void> Function(String token)? onRemoveJoinedCollab;
+  final void Function(ChatgroupRoom room)? onOpenChatgroupRoom;
   final VoidCallback onOpenA2A;
   final VoidCallback onOpenUsage;
   final VoidCallback? onOpenStyleMirror;
@@ -65,6 +78,7 @@ class _WorkbenchTabState extends State<WorkbenchTab> {
 
   // 缓存筛选与排序结果：仅在 snapshot 引用、筛选条件或关键词变化时重算，避免每次滚动/局部刷帧重复排序与拼串
   DashboardSnapshot? _cachedSnapRef;
+  Map<String, CollabSessionInfo>? _cachedCollabRef;
   _InboxFilter? _cachedFilter;
   bool? _cachedShowManual;
   String? _cachedQuery;
@@ -72,17 +86,20 @@ class _WorkbenchTabState extends State<WorkbenchTab> {
   int _cachedActiveCount = 0;
   int _cachedAttnCount = 0;
   int _cachedRunningCount = 0;
+  int _cachedLocalCollabCount = 0;
   int _cachedHibernatedCount = 0;
   int _cachedManualCount = 0;
 
   void _ensureFilteredCache() {
     if (identical(_cachedSnapRef, widget.snapshot) &&
+        identical(_cachedCollabRef, widget.collabMap) &&
         _cachedFilter == _filter &&
         _cachedShowManual == _showManual &&
         _cachedQuery == _query) {
       return;
     }
     _cachedSnapRef = widget.snapshot;
+    _cachedCollabRef = widget.collabMap;
     _cachedFilter = _filter;
     _cachedShowManual = _showManual;
     _cachedQuery = _query;
@@ -92,12 +109,16 @@ class _WorkbenchTabState extends State<WorkbenchTab> {
     var active = 0;
     var attn = 0;
     var running = 0;
+    var localCollab = 0;
     var hibernated = 0;
     for (final it in pool) {
       if (it.isHibernated) {
         hibernated++;
       } else {
         active++;
+        if (widget.collabMap[it.workId]?.isCollab == true) {
+          localCollab++;
+        }
       }
       if (it.isAttentionRequired) attn++;
       if (it.isRunning) running++;
@@ -109,6 +130,7 @@ class _WorkbenchTabState extends State<WorkbenchTab> {
     _cachedActiveCount = active;
     _cachedAttnCount = attn;
     _cachedRunningCount = running;
+    _cachedLocalCollabCount = localCollab;
     _cachedHibernatedCount = hibernated;
     _cachedManualCount = manual;
     _cachedFiltered = _filteredItems(pool);
@@ -130,6 +152,10 @@ class _WorkbenchTabState extends State<WorkbenchTab> {
         return false;
       }
       if (_filter == _InboxFilter.running && !item.isRunning) {
+        return false;
+      }
+      if (_filter == _InboxFilter.collab &&
+          widget.collabMap[item.workId]?.isCollab != true) {
         return false;
       }
       if (_filter == _InboxFilter.ideas && !item.hasPendingIdeas) {
@@ -213,10 +239,32 @@ class _WorkbenchTabState extends State<WorkbenchTab> {
     final activeCount = _cachedActiveCount;
     final attnCount = _cachedAttnCount;
     final runningCount = _cachedRunningCount;
+    final collabCount = _cachedLocalCollabCount +
+        widget.joinedCollabRooms.length +
+        widget.chatgroupRooms.length;
     final hibernatedCount = _cachedHibernatedCount;
     final manualCount = _cachedManualCount;
 
     final filtered = _cachedFiltered;
+    final qLower = _query.trim().toLowerCase();
+    final showExternalCards =
+        _filter == _InboxFilter.active || _filter == _InboxFilter.collab;
+    final visibleChatgroups = showExternalCards
+        ? widget.chatgroupRooms.where((rm) {
+            if (qLower.isEmpty) return true;
+            return '${rm.title} ${rm.hostNodeId} ${rm.token}'
+                .toLowerCase()
+                .contains(qLower);
+          }).toList()
+        : const <ChatgroupRoom>[];
+    final visibleJoinedCollab = showExternalCards
+        ? widget.joinedCollabRooms.where((rm) {
+            if (qLower.isEmpty) return true;
+            return '${rm.title} ${rm.hostNodeId} ${rm.token}'
+                .toLowerCase()
+                .contains(qLower);
+          }).toList()
+        : const <JoinedCollabRoom>[];
     final isOnline = widget.sseState == SseConnectionState.connected;
 
     return Scaffold(
@@ -429,6 +477,15 @@ class _WorkbenchTabState extends State<WorkbenchTab> {
                     },
                   ),
                   _FilterChip(
+                    label:
+                        '👥 多人${collabCount > 0 ? ' ($collabCount)' : ''}',
+                    selected: _filter == _InboxFilter.collab,
+                    onTap: () {
+                      HapticFeedback.selectionClick();
+                      setState(() => _filter = _InboxFilter.collab);
+                    },
+                  ),
+                  _FilterChip(
                     label: '💡 有草稿',
                     selected: _filter == _InboxFilter.ideas,
                     onTap: () {
@@ -482,7 +539,9 @@ class _WorkbenchTabState extends State<WorkbenchTab> {
                           ),
                         ],
                       )
-                    : all.isEmpty
+                    : (all.isEmpty &&
+                            visibleJoinedCollab.isEmpty &&
+                            visibleChatgroups.isEmpty)
                         ? ListView(
                             children: [
                               const SizedBox(height: 100),
@@ -527,7 +586,9 @@ class _WorkbenchTabState extends State<WorkbenchTab> {
                               ),
                             ],
                           )
-                        : filtered.isEmpty
+                        : (filtered.isEmpty &&
+                                visibleJoinedCollab.isEmpty &&
+                                visibleChatgroups.isEmpty)
                             ? ListView(
                                 children: [
                                   const SizedBox(height: 110),
@@ -549,14 +610,47 @@ class _WorkbenchTabState extends State<WorkbenchTab> {
                                 addAutomaticKeepAlives: false,
                                 padding:
                                     const EdgeInsets.fromLTRB(14, 4, 14, 24),
-                                itemCount: filtered.length,
+                                itemCount: visibleChatgroups.length +
+                                    visibleJoinedCollab.length +
+                                    filtered.length,
                                 itemBuilder: (_, idx) {
-                                  final it = filtered[idx];
+                                  if (idx < visibleChatgroups.length) {
+                                    final rm = visibleChatgroups[idx];
+                                    return RepaintBoundary(
+                                      child: _ChatgroupRow(
+                                        room: rm,
+                                        onTap: () =>
+                                            widget.onOpenChatgroupRoom?.call(rm),
+                                      ),
+                                    );
+                                  }
+                                  final extIdx = idx - visibleChatgroups.length;
+                                  if (extIdx < visibleJoinedCollab.length) {
+                                    final rm = visibleJoinedCollab[extIdx];
+                                    return RepaintBoundary(
+                                      child: _ExternalCollabRow(
+                                        room: rm,
+                                        onTap: () =>
+                                            widget.onOpenJoinedCollab?.call(rm),
+                                        onRemove: widget.onRemoveJoinedCollab ==
+                                                null
+                                            ? null
+                                            : () => widget
+                                                .onRemoveJoinedCollab!(rm.token),
+                                      ),
+                                    );
+                                  }
+                                  final itemIdx =
+                                      extIdx - visibleJoinedCollab.length;
+                                  final it = filtered[itemIdx];
                                   final row = RepaintBoundary(
                                     child: _InboxRow(
                                       item: it,
                                       prediction: widget.predictions[it.workId],
                                       localDraft: widget.localDrafts[it.workId],
+                                      isCollab: widget
+                                              .collabMap[it.workId]?.isCollab ==
+                                          true,
                                       busy: _busyIds.contains(it.workId),
                                       onTap: () => widget.onOpenSession(it),
                                       onWake: () => _wakeItem(it),
@@ -741,12 +835,300 @@ class _FilterChip extends StatelessWidget {
   }
 }
 
+class _ExternalCollabRow extends StatelessWidget {
+  const _ExternalCollabRow({
+    required this.room,
+    required this.onTap,
+    this.onRemove,
+  });
+
+  final JoinedCollabRoom room;
+  final VoidCallback onTap;
+  final VoidCallback? onRemove;
+
+  @override
+  Widget build(BuildContext context) {
+    MobileTheme.watch(context);
+    final isOnline = room.active && room.hostOnline;
+    final dotColor = isOnline
+        ? MobileTheme.jade
+        : (room.active ? MobileTheme.amber : MobileTheme.textMuted);
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 9),
+      decoration: BoxDecoration(
+        color: MobileTheme.bgCard,
+        borderRadius: BorderRadius.circular(15),
+        border: Border.all(
+          color: room.active
+              ? MobileTheme.amberBorder
+              : (MobileTheme.isDark
+                  ? MobileTheme.border
+                  : MobileTheme.border.withValues(alpha: 0.6)),
+          width: room.active ? 1.0 : 0.75,
+        ),
+      ),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(15),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(13, 12, 10, 12),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Padding(
+                padding: const EdgeInsets.only(top: 6, right: 9),
+                child: Container(
+                  width: 8,
+                  height: 8,
+                  decoration: BoxDecoration(
+                    color: dotColor,
+                    shape: BoxShape.circle,
+                  ),
+                ),
+              ),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            room.displayTitle,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 14.5,
+                              fontWeight: FontWeight.w600,
+                              color: MobileTheme.text,
+                            ),
+                          ),
+                        ),
+                        if (onRemove != null)
+                          InkWell(
+                            borderRadius: BorderRadius.circular(6),
+                            onTap: onRemove,
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 5,
+                                vertical: 2,
+                              ),
+                              child: Icon(
+                                Icons.close_rounded,
+                                size: 15,
+                                color: MobileTheme.textMuted,
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 4),
+                    Row(
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 1.5,
+                          ),
+                          decoration: BoxDecoration(
+                            color: MobileTheme.amberBg,
+                            borderRadius: BorderRadius.circular(5),
+                          ),
+                          child: Text(
+                            '👥 外部协作',
+                            style: TextStyle(
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w700,
+                              color: MobileTheme.amber,
+                            ),
+                          ),
+                        ),
+                        if (room.hostNodeId.isNotEmpty) ...[
+                          const SizedBox(width: 6),
+                          Flexible(
+                            child: Text(
+                              '房主：${room.hostNodeId}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                color: MobileTheme.textMuted,
+                              ),
+                            ),
+                          ),
+                        ],
+                        Text(
+                          ' · ${!room.active ? '已结束' : (room.hostOnline ? '在线' : '房主离线')}',
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            color: isOnline
+                                ? MobileTheme.jade
+                                : MobileTheme.textMuted,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      room.active
+                          ? '点击直接进入该协作 Session 继续对话'
+                          : '房主已结束协作，点右上角 ✕ 可移出',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        color: MobileTheme.textSoft,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.only(top: 16, left: 4),
+                child: Icon(
+                  Icons.chevron_right_rounded,
+                  size: 18,
+                  color: MobileTheme.textMuted,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ChatgroupRow extends StatelessWidget {
+  const _ChatgroupRow({
+    required this.room,
+    required this.onTap,
+  });
+
+  final ChatgroupRoom room;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    MobileTheme.watch(context);
+    return Container(
+      margin: const EdgeInsets.only(bottom: 9),
+      decoration: BoxDecoration(
+        color: MobileTheme.bgCard,
+        borderRadius: BorderRadius.circular(15),
+        border: Border.all(
+          color: const Color(0xFF5856D6).withValues(alpha: 0.35),
+          width: 0.9,
+        ),
+      ),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(15),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(13, 12, 10, 12),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Padding(
+                padding: const EdgeInsets.only(top: 6, right: 9),
+                child: Container(
+                  width: 8,
+                  height: 8,
+                  decoration: const BoxDecoration(
+                    color: Color(0xFF5856D6),
+                    shape: BoxShape.circle,
+                  ),
+                ),
+              ),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      room.displayTitle,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 14.5,
+                        fontWeight: FontWeight.w600,
+                        color: MobileTheme.text,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Row(
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 1.5,
+                          ),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFF5856D6)
+                                .withValues(alpha: 0.12),
+                            borderRadius: BorderRadius.circular(5),
+                          ),
+                          child: const Text(
+                            '🏛️ 多人群聊',
+                            style: TextStyle(
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w700,
+                              color: Color(0xFF5856D6),
+                            ),
+                          ),
+                        ),
+                        if (room.hostNodeId.isNotEmpty) ...[
+                          const SizedBox(width: 6),
+                          Flexible(
+                            child: Text(
+                              '房主：${room.hostNodeId}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                color: MobileTheme.textMuted,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      '多 Agent × 多人群聊室 · 点击直接进入房间',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        color: MobileTheme.textSoft,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.only(top: 16, left: 4),
+                child: Icon(
+                  Icons.chevron_right_rounded,
+                  size: 18,
+                  color: MobileTheme.textMuted,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 /// 1:1 复刻 Web `m-inbox-row` 紧凑行结构。
 class _InboxRow extends StatelessWidget {
   const _InboxRow({
     required this.item,
     this.prediction,
     this.localDraft,
+    this.isCollab = false,
     required this.busy,
     required this.onTap,
     required this.onWake,
@@ -755,6 +1137,7 @@ class _InboxRow extends StatelessWidget {
   final ManagedWorkItem item;
   final SessionPrediction? prediction;
   final String? localDraft;
+  final bool isCollab;
   final bool busy;
   final VoidCallback onTap;
   final VoidCallback onWake;
@@ -860,6 +1243,27 @@ class _InboxRow extends StatelessWidget {
                             ),
                           ),
                         ),
+                        if (isCollab) ...[
+                          const SizedBox(width: 5),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 5.5,
+                              vertical: 1.5,
+                            ),
+                            decoration: BoxDecoration(
+                              color: MobileTheme.amberBg,
+                              borderRadius: BorderRadius.circular(5),
+                            ),
+                            child: Text(
+                              '👥 协作',
+                              style: TextStyle(
+                                fontSize: 10,
+                                fontWeight: FontWeight.w700,
+                                color: MobileTheme.amber,
+                              ),
+                            ),
+                          ),
+                        ],
                         if (item.project.isNotEmpty) ...[
                           const SizedBox(width: 6),
                           Flexible(

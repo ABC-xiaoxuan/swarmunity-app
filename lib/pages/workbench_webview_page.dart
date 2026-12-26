@@ -19,11 +19,13 @@ class WorkbenchWebViewPage extends StatefulWidget {
     required this.node,
     required this.authService,
     required this.storage,
+    this.initialUrl,
   });
 
   final NodeConfig node;
   final RelayAuthService authService;
   final NodeStorage storage;
+  final String? initialUrl;
 
   @override
   State<WorkbenchWebViewPage> createState() => _WorkbenchWebViewPageState();
@@ -443,7 +445,9 @@ class _WorkbenchWebViewPageState extends State<WorkbenchWebViewPage> {
     final currentUrl = await controller.getUrl();
     if (currentUrl == null || currentUrl.toString() == 'about:blank') {
       await controller.loadUrl(
-        urlRequest: URLRequest(url: WebUri(widget.node.entryUrl)),
+        urlRequest: URLRequest(
+          url: WebUri(widget.initialUrl ?? widget.node.entryUrl),
+        ),
       );
     } else {
       await controller.reload();
@@ -770,7 +774,7 @@ class _WorkbenchWebViewPageState extends State<WorkbenchWebViewPage> {
                   children: [
                     InAppWebView(
                       initialUrlRequest: URLRequest(
-                        url: WebUri(widget.node.entryUrl),
+                        url: WebUri(widget.initialUrl ?? widget.node.entryUrl),
                       ),
                       initialUserScripts: UnmodifiableListView<UserScript>([
                         UserScript(

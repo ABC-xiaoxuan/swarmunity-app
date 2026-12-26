@@ -619,6 +619,10 @@ class ChatMessage {
     this.tools = const <ToolCallInfo>[],
     this.createdAt = '',
     this.streaming = false,
+    this.speaker = '',
+    this.toMode = '',
+    this.title = '',
+    this.detail = '',
   });
 
   final String id;
@@ -631,9 +635,14 @@ class ChatMessage {
   final List<ToolCallInfo> tools;
   final String createdAt;
   final bool streaming;
+  final String speaker;
+  final String toMode;
+  final String title;
+  final String detail;
 
   bool get isUser => role == 'user';
   bool get isError => role == 'error';
+  bool get isModeSwitch => role == 'mode_switch';
 
   factory ChatMessage.fromJson(Map<String, dynamic> json) {
     final rawLogs = json['progress_logs'];
@@ -690,6 +699,10 @@ class ChatMessage {
       tools: tools,
       createdAt: (json['created_at'] as String?) ?? '',
       streaming: json['streaming'] == true,
+      speaker: (json['speaker'] as String?)?.trim() ?? '',
+      toMode: (json['to_mode'] as String?)?.trim() ?? '',
+      title: (json['title'] as String?)?.trim() ?? '',
+      detail: (json['detail'] as String?)?.trim() ?? '',
     );
   }
 }

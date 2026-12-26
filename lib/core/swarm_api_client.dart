@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import '../models/collab_models.dart';
 import '../models/node_config.dart';
 import '../models/pet_models.dart';
 import '../models/style_mirror_models.dart';
@@ -180,6 +181,106 @@ class SwarmApiClient {
   Future<DashboardSnapshot> fetchSnapshot() async {
     final data = await _requestJson('GET', '/api/snapshot');
     return DashboardSnapshot.fromJson(data);
+  }
+
+  // ── 多人协作 Session & 群聊室（/api/collab/* & /api/room/* & /api/chatgroup） ──
+
+  /// 获取本机开启协作的会话映射与已加入的外部协作房间列表。
+  Future<CollabOverview> fetchCollabOverview() async {
+    try {
+      final data = await _requestJson('GET', '/api/collab/sessions');
+      return CollabOverview.fromJson(data);
+    } catch (_) {
+      return const CollabOverview();
+    }
+  }
+
+  /// 获取多 Agent × 多人群聊室列表（未启用或不支持时返回空列表）。
+  Future<List<ChatgroupRoom>> fetchChatgroupRooms() async {
+    try {
+      final data = await _requestJson(
+        'POST',
+        '/api/chatgroup',
+        body: const <String, dynamic>{'op': 'list'},
+      );
+      final raw = data['rooms'];
+      if (raw is! List) return const <ChatgroupRoom>[];
+      final out = <ChatgroupRoom>[];
+      for (final item in raw) {
+        if (item is Map) {
+          final room = ChatgroupRoom.fromJson(
+            item.map((k, v) => MapEntry(k.toString(), v)),
+          );
+          if (room.token.isNotEmpty) out.add(room);
+        }
+      }
+      return out;
+    } catch (_) {
+      return const <ChatgroupRoom>[];
+    }
+  }
+
+  /// 移出外部协作房间卡片。
+  Future<void> removeJoinedCollabRoom(String token) async {
+    await _requestJson(
+      'DELETE',
+      '/api/collab/joined/${Uri.encodeComponent(token)}',
+    );
+  }
+
+  /// 切换本机会话的普通/协作模式（`mode`: `'collab'` 或 `'solo'`）。
+  Future<CollabSessionInfo?> setSessionCollabMode(
+    String workId, {
+    required String mode,
+    String hostName = '',
+    List<String> allowedNodes = const <String>[],
+  }) async {
+    final data = await _requestJson(
+      'POST',
+      '/api/managed/${Uri.encodeComponent(workId)}/collab',
+      body: <String, dynamic>{
+        'mode': mode,
+        'host_name': hostName.trim(),
+        'allowed_nodes': allowedNodes,
+      },
+    );
+    final raw = data['collab'];
+    if (raw is Map) {
+      return CollabSessionInfo.fromJson(
+        raw.map((k, v) => MapEntry(k.toString(), v)),
+      );
+    }
+    return null;
+  }
+
+  /// 拉取外部协作房间实时状态与消息记录（房主切回普通模式时抛出 statusCode 404/410）。
+  Future<CollabRoomState> fetchCollabRoomState(
+    String token, {
+    int limit = 120,
+  }) async {
+    final data = await _requestJson(
+      'GET',
+      '/api/room/${Uri.encodeComponent(token)}/state?limit=$limit',
+      customTimeout: const Duration(seconds: 22),
+    );
+    return CollabRoomState.fromJson(data);
+  }
+
+  /// 在外部协作房间内以指定署名发送消息。
+  Future<void> sendCollabRoomMessage(
+    String token, {
+    required String prompt,
+    required String sender,
+  }) async {
+    await _requestJson(
+      'POST',
+      '/api/room/${Uri.encodeComponent(token)}/send',
+      body: <String, dynamic>{
+        'prompt': prompt,
+        'sender': sender,
+      },
+      customTimeout: const Duration(seconds: 30),
+    );
   }
 
   /// 拉取节点 `/api/brand` 品牌与助理名称配置；失败时返回 `null`（不覆盖已有缓存）。
