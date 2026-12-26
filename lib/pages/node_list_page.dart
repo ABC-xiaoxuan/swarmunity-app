@@ -8,10 +8,12 @@ import '../core/cookie_parser.dart';
 import '../core/mobile_theme.dart';
 import '../core/node_storage.dart';
 import '../core/notification_service.dart';
+import '../core/ota_update_service.dart';
 import '../core/relay_auth_service.dart';
 import '../core/system_bridge_service.dart';
 import '../core/url_utils.dart';
 import '../models/node_config.dart';
+import '../widgets/ota_update_sheet.dart';
 import '../widgets/top_toast.dart';
 import 'native_shell_page.dart';
 
@@ -57,6 +59,11 @@ class _NodeListPageState extends State<NodeListPage> {
   bool _inWorkbench = false;
   final Map<String, _NodeProbeStatus> _probeMap = <String, _NodeProbeStatus>{};
   bool _probingAll = false;
+  AppVersionInfo _appVersion = OtaUpdateService.fallbackVersion;
+  String _otaManifestUrl = '';
+  bool _otaAutoCheck = true;
+  bool _checkingOta = false;
+  OtaCheckResult? _availableUpdate;
 
   @override
   void initState() {
@@ -109,6 +116,8 @@ class _NodeListPageState extends State<NodeListPage> {
     final lastId = await widget.storage.getLastNodeId();
     final autoEnter = await widget.storage.getAutoEnterLastNode();
     final bgNotify = await widget.storage.getBackgroundNotificationsEnabled();
+    final otaUrl = await widget.storage.getOtaManifestUrl();
+    final otaAuto = await widget.storage.getOtaAutoCheck();
 
     if (!mounted) return;
     setState(() {
@@ -116,8 +125,20 @@ class _NodeListPageState extends State<NodeListPage> {
       _lastNodeId = lastId;
       _autoEnterLastNode = autoEnter;
       _bgNotificationsEnabled = bgNotify;
+      _otaManifestUrl = otaUrl;
+      _otaAutoCheck = otaAuto;
       _loading = false;
     });
+
+    unawaited(
+      OtaUpdateService.getAppVersion().then((appVer) {
+        if (mounted) setState(() => _appVersion = appVer);
+      }),
+    );
+
+    if (otaUrl.isNotEmpty && otaAuto && (!autoEnter || lastId == null)) {
+      unawaited(_checkOtaUpdate(silent: true));
+    }
 
     final pendingShare = await SystemBridgeService.consumePendingShare();
     if (!mounted) return;
@@ -210,6 +231,58 @@ class _NodeListPageState extends State<NodeListPage> {
     _showSnack(
       value ? '已开启后台系统通知，进入节点后锁屏也可收提醒' : '已关闭后台保活通知（前台仍可弹出系统通知）',
     );
+  }
+
+  Future<void> _configureOtaUrl() async {
+    final saved = await showOtaConfigDialog(
+      context,
+      storage: widget.storage,
+      currentUrl: _otaManifestUrl,
+    );
+    if (saved == null || !mounted) return;
+    setState(() {
+      _otaManifestUrl = saved;
+      if (saved.isEmpty) _availableUpdate = null;
+    });
+    if (saved.isNotEmpty) {
+      _showSnack('已保存 OTA 更新地址，正在检查新版本…');
+      unawaited(_checkOtaUpdate(silent: false));
+    } else {
+      _showSnack('已清空 OTA 更新地址');
+    }
+  }
+
+  Future<void> _checkOtaUpdate({required bool silent}) async {
+    if (_checkingOta) return;
+    if (_otaManifestUrl.trim().isEmpty) {
+      if (!silent) {
+        await _configureOtaUrl();
+      }
+      return;
+    }
+
+    if (mounted) setState(() => _checkingOta = true);
+    try {
+      final result = await OtaUpdateService.checkForUpdate(_otaManifestUrl);
+      if (!mounted) return;
+      setState(() {
+        _checkingOta = false;
+        _availableUpdate = result.hasUpdate ? result : null;
+      });
+      if (result.hasUpdate) {
+        if (!_inWorkbench && mounted) {
+          await showOtaUpdateSheet(context, checkResult: result);
+        }
+      } else if (!silent) {
+        _showSnack('当前已是最新版本（${result.current.displayLabel}）');
+      }
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _checkingOta = false);
+      if (!silent) {
+        _showSnack('检查更新失败：$e', isError: true);
+      }
+    }
   }
 
   Future<void> _openBackupImportSheet() async {
@@ -414,10 +487,14 @@ class _NodeListPageState extends State<NodeListPage> {
     _inWorkbench = false;
     final latestNodes = await widget.storage.loadNodes();
     final latestBg = await widget.storage.getBackgroundNotificationsEnabled();
+    final latestOtaUrl = await widget.storage.getOtaManifestUrl();
+    final latestOtaAuto = await widget.storage.getOtaAutoCheck();
     if (mounted) {
       setState(() {
         if (latestNodes.isNotEmpty) _nodes = latestNodes;
         _bgNotificationsEnabled = latestBg;
+        _otaManifestUrl = latestOtaUrl;
+        _otaAutoCheck = latestOtaAuto;
       });
     }
   }
@@ -882,6 +959,128 @@ class _NodeListPageState extends State<NodeListPage> {
                 activeThumbColor: Colors.white,
                 activeTrackColor: MobileTheme.jade,
                 onChanged: _connecting ? null : _toggleBgNotifications,
+              ),
+            ],
+          ),
+          Divider(height: 10, indent: 38, color: MobileTheme.border),
+          Row(
+            children: [
+              Container(
+                width: 28,
+                height: 28,
+                decoration: BoxDecoration(
+                  color: const Color(0xFF5856D6),
+                  borderRadius: BorderRadius.circular(7.5),
+                ),
+                child: const Icon(
+                  Icons.system_update_alt_rounded,
+                  size: 16,
+                  color: Colors.white,
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: _connecting
+                      ? null
+                      : (_availableUpdate != null
+                          ? () => showOtaUpdateSheet(
+                                context,
+                                checkResult: _availableUpdate!,
+                              )
+                          : () => _checkOtaUpdate(silent: false)),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        _availableUpdate != null
+                            ? '发现新版本 v${_availableUpdate!.latest.version}'
+                            : '应用更新（v${_appVersion.versionName}）',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
+                          color: _availableUpdate != null
+                              ? MobileTheme.accent
+                              : MobileTheme.text,
+                        ),
+                      ),
+                      Text(
+                        _availableUpdate != null
+                            ? '点击立即下载并覆盖安装'
+                            : (_otaManifestUrl.isNotEmpty
+                                ? (_otaAutoCheck
+                                    ? '启动自动检测，未进节点也可一键升级'
+                                    : '已配置更新源，点右侧手动检查更新')
+                                : '点击配置自有服务器 OTA 地址'),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          color: MobileTheme.textMuted,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              IconButton(
+                tooltip: '配置 OTA 更新源地址',
+                visualDensity: VisualDensity.compact,
+                constraints: const BoxConstraints.tightFor(width: 32, height: 32),
+                padding: EdgeInsets.zero,
+                onPressed: _connecting ? null : _configureOtaUrl,
+                icon: Icon(
+                  Icons.tune_rounded,
+                  size: 17,
+                  color: MobileTheme.textMuted,
+                ),
+              ),
+              const SizedBox(width: 4),
+              FilledButton.tonal(
+                onPressed: (_connecting || _checkingOta)
+                    ? null
+                    : (_availableUpdate != null
+                        ? () => showOtaUpdateSheet(
+                              context,
+                              checkResult: _availableUpdate!,
+                            )
+                        : () => _checkOtaUpdate(silent: false)),
+                style: FilledButton.styleFrom(
+                  backgroundColor: _availableUpdate != null
+                      ? MobileTheme.accent
+                      : MobileTheme.accentBg,
+                  foregroundColor: _availableUpdate != null
+                      ? MobileTheme.onAccent
+                      : MobileTheme.accent,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 4,
+                  ),
+                  minimumSize: const Size(0, 30),
+                  visualDensity: VisualDensity.compact,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                ),
+                child: _checkingOta
+                    ? SizedBox(
+                        width: 13,
+                        height: 13,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 1.8,
+                          color: MobileTheme.accent,
+                        ),
+                      )
+                    : Text(
+                        _availableUpdate != null ? '立即升级' : '检查更新',
+                        style: const TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
               ),
             ],
           ),

@@ -1154,7 +1154,8 @@ class _AssistantTabState extends State<AssistantTab> {
                             color: MobileTheme.text,
                           ),
                           decoration: InputDecoration(
-                            hintText: '闲聊、传图或直接吩咐…',
+                            hintText: '发消息…',
+                            hintMaxLines: 1,
                             hintStyle: TextStyle(
                               fontSize: 13,
                               color: MobileTheme.textMuted,

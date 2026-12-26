@@ -2130,7 +2130,8 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
                   maxLines: 5,
                   style: TextStyle(fontSize: 14, color: MobileTheme.text),
                   decoration: InputDecoration(
-                    hintText: isRunning ? '运行中… 输入后可排队发' : '发消息或图片给 Agent…',
+                    hintText: isRunning ? '输入排队发…' : '发消息…',
+                    hintMaxLines: 1,
                     hintStyle: TextStyle(
                       fontSize: 13,
                       color: MobileTheme.textMuted,

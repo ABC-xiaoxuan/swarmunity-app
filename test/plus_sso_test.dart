@@ -382,6 +382,9 @@ void main() {
       );
       await tester.pumpAndSettle();
 
+      // NodeListPage home shows OTA update entry directly without entering any node
+      expect(find.text('检查更新'), findsOneWidget);
+
       await tester.tap(find.text('添加节点'));
       await tester.pumpAndSettle();
 
