@@ -462,7 +462,7 @@ class _WorkbenchWebViewPageState extends State<WorkbenchWebViewPage> {
       await InAppWebViewController.clearAllCache();
       await CookieManager.instance().deleteAllCookies();
 
-      if (widget.node.isRelay) {
+      if (widget.node.requiresAuth) {
         final auth = await widget.authService.login(widget.node);
         if (!mounted) return;
         if (!auth.ok) {
@@ -473,7 +473,22 @@ class _WorkbenchWebViewPageState extends State<WorkbenchWebViewPage> {
           });
           return;
         }
-        await widget.authService.injectCookies(widget.node, auth.cookies);
+        final targetUrl = (auth.resolvedUrl != null &&
+                auth.resolvedUrl!.trim().isNotEmpty)
+            ? '${auth.resolvedUrl!}/'
+            : widget.node.entryUrl;
+        await widget.authService.injectCookies(
+          widget.node,
+          auth.cookies,
+          targetUrl: targetUrl,
+        );
+        _attemptedAutoRelogin = false;
+        await _webController?.loadUrl(
+          urlRequest: URLRequest(url: WebUri(targetUrl)),
+        );
+        await _syncBackgroundMonitor();
+        _showSnack('已清除缓存并重新加载');
+        return;
       }
 
       _attemptedAutoRelogin = false;
@@ -507,7 +522,9 @@ class _WorkbenchWebViewPageState extends State<WorkbenchWebViewPage> {
   }
 
   Future<void> _maybeAutoReloginOnLoginRedirect(WebUri? url) async {
-    if (!widget.node.isRelay || _attemptedAutoRelogin || _reauthenticating) {
+    if (!widget.node.requiresAuth ||
+        _attemptedAutoRelogin ||
+        _reauthenticating) {
       return;
     }
     if (url == null) return;
@@ -517,9 +534,17 @@ class _WorkbenchWebViewPageState extends State<WorkbenchWebViewPage> {
       final auth = await widget.authService.login(widget.node);
       if (!mounted) return;
       if (auth.ok && auth.cookies.isNotEmpty) {
-        await widget.authService.injectCookies(widget.node, auth.cookies);
+        final targetUrl = (auth.resolvedUrl != null &&
+                auth.resolvedUrl!.trim().isNotEmpty)
+            ? '${auth.resolvedUrl!}/'
+            : widget.node.entryUrl;
+        await widget.authService.injectCookies(
+          widget.node,
+          auth.cookies,
+          targetUrl: targetUrl,
+        );
         await _webController?.loadUrl(
-          urlRequest: URLRequest(url: WebUri(widget.node.entryUrl)),
+          urlRequest: URLRequest(url: WebUri(targetUrl)),
         );
         await _syncBackgroundMonitor();
       }
@@ -660,9 +685,11 @@ class _WorkbenchWebViewPageState extends State<WorkbenchWebViewPage> {
                 _MenuActionTile(
                   icon: Icons.cleaning_services_outlined,
                   title: '清除缓存并重登',
-                  subtitle: widget.node.isRelay
-                      ? '清理缓存与 Cookie 后自动重新登录中继'
-                      : '清理 WebView 缓存后重新加载',
+                  subtitle: widget.node.isPlus
+                      ? '清理缓存与 Cookie 后重新执行 Plus 账号免登'
+                      : (widget.node.isRelay
+                          ? '清理缓存与 Cookie 后自动重新登录中继'
+                          : '清理 WebView 缓存后重新加载'),
                   onTap: () {
                     Navigator.of(ctx).pop();
                     _clearCacheAndRelogin();

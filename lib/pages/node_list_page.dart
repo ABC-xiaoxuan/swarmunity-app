@@ -306,7 +306,9 @@ class _NodeListPageState extends State<NodeListPage> {
     if (_connecting) return;
 
     try {
-      UrlUtils.normalizeBaseUrl(node.url);
+      UrlUtils.normalizeBaseUrl(
+        node.isPlus ? node.portalBaseUrl : node.url,
+      );
     } on FormatException catch (e) {
       _showSnack(e.message, isError: true);
       return;
@@ -314,14 +316,17 @@ class _NodeListPageState extends State<NodeListPage> {
 
     setState(() {
       _connecting = true;
-      _connectingLabel = node.isRelay
-          ? '正在登录中继节点「${node.name}」…'
-          : '正在打开直连节点「${node.name}」…';
+      _connectingLabel = node.isPlus
+          ? '正在通过 Swarmunity Plus 免登「${node.name}」…'
+          : (node.isRelay
+              ? '正在登录中继节点「${node.name}」…'
+              : '正在打开直连节点「${node.name}」…');
       _cancelAutoEnter = false;
     });
 
     var authCookies = const <ParsedCookie>[];
-    if (node.isRelay) {
+    String resolvedWorkbenchUrl = node.resolvedWorkbenchUrl;
+    if (node.requiresAuth) {
       final authResult = await widget.authService.login(node);
       if (!mounted || _cancelAutoEnter) {
         if (mounted) {
@@ -346,7 +351,18 @@ class _NodeListPageState extends State<NodeListPage> {
       }
 
       authCookies = authResult.cookies;
-      await widget.authService.injectCookies(node, authResult.cookies);
+      if (authResult.resolvedUrl != null &&
+          authResult.resolvedUrl!.trim().isNotEmpty) {
+        resolvedWorkbenchUrl = authResult.resolvedUrl!.trim();
+      }
+      final targetEntryUrl = resolvedWorkbenchUrl.isNotEmpty
+          ? UrlUtils.buildEntryUrl(resolvedWorkbenchUrl)
+          : node.entryUrl;
+      await widget.authService.injectCookies(
+        node,
+        authResult.cookies,
+        targetUrl: targetEntryUrl,
+      );
 
       if (!authResult.nodeOnline && mounted) {
         _showSnack('登录成功，但该主机当前离线，工作台会自动重连');
@@ -364,8 +380,12 @@ class _NodeListPageState extends State<NodeListPage> {
     }
 
     final now = DateTime.now();
+    final effectiveNode = node.copyWith(
+      resolvedWorkbenchUrl: resolvedWorkbenchUrl,
+      lastUsedAt: now,
+    );
     final updatedNodes = _nodes
-        .map((n) => n.id == node.id ? n.copyWith(lastUsedAt: now) : n)
+        .map((n) => n.id == node.id ? effectiveNode : n)
         .toList();
     await widget.storage.saveNodes(updatedNodes);
     await widget.storage.setLastNodeId(node.id);
@@ -382,7 +402,7 @@ class _NodeListPageState extends State<NodeListPage> {
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) => NativeShellPage(
-          node: node.copyWith(lastUsedAt: now),
+          node: effectiveNode,
           authService: widget.authService,
           storage: widget.storage,
           initialCookies: authCookies,
@@ -392,9 +412,11 @@ class _NodeListPageState extends State<NodeListPage> {
       ),
     );
     _inWorkbench = false;
+    final latestNodes = await widget.storage.loadNodes();
     final latestBg = await widget.storage.getBackgroundNotificationsEnabled();
     if (mounted) {
       setState(() {
+        if (latestNodes.isNotEmpty) _nodes = latestNodes;
         _bgNotificationsEnabled = latestBg;
       });
     }
@@ -492,14 +514,16 @@ class _NodeListPageState extends State<NodeListPage> {
 
   Future<_NodeProbeStatus> _probeSingleNode(NodeConfig node) async {
     final sw = Stopwatch()..start();
-    if (node.isRelay) {
+    if (node.requiresAuth) {
       final res = await widget.authService.login(node);
       sw.stop();
       if (res.ok) {
         return _NodeProbeStatus(
           online: true,
           latencyMs: sw.elapsedMilliseconds,
-          message: '连接成功，密码验证通过',
+          message: node.isPlus
+              ? 'Plus 免登通过${res.resolvedUrl != null ? '（${res.resolvedUrl}）' : ''}'
+              : '连接成功，密码验证通过',
         );
       }
       return _NodeProbeStatus(
@@ -641,14 +665,18 @@ class _NodeListPageState extends State<NodeListPage> {
                 ),
               ),
             ),
-            const SizedBox(width: 10),
-            Text(
-              'Swarmunity',
-              style: TextStyle(
-                fontSize: 19,
-                fontWeight: FontWeight.w800,
-                letterSpacing: -0.3,
-                color: MobileTheme.text,
+            const SizedBox(width: 8),
+            Flexible(
+              child: Text(
+                'Swarmunity',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 18,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: -0.3,
+                  color: MobileTheme.text,
+                ),
               ),
             ),
           ],
@@ -657,6 +685,9 @@ class _NodeListPageState extends State<NodeListPage> {
           if (_nodes.isNotEmpty)
             IconButton(
               tooltip: '检测所有节点在线与延迟',
+              visualDensity: VisualDensity.compact,
+              constraints: const BoxConstraints.tightFor(width: 36, height: 36),
+              padding: EdgeInsets.zero,
               onPressed: _probingAll ? null : _probeAllNodes,
               icon: _probingAll
                   ? SizedBox(
@@ -669,43 +700,49 @@ class _NodeListPageState extends State<NodeListPage> {
                     )
                   : Icon(
                       Icons.speed_rounded,
-                      size: 20,
+                      size: 19,
                       color: MobileTheme.textSoft,
                     ),
             ),
           IconButton(
             tooltip: '备份与导入节点配置',
+            visualDensity: VisualDensity.compact,
+            constraints: const BoxConstraints.tightFor(width: 36, height: 36),
+            padding: EdgeInsets.zero,
             onPressed: _connecting ? null : _openBackupImportSheet,
             icon: Icon(
               Icons.import_export_rounded,
-              size: 20,
+              size: 19,
               color: MobileTheme.textSoft,
             ),
           ),
           IconButton(
             tooltip: '切换主题',
+            visualDensity: VisualDensity.compact,
+            constraints: const BoxConstraints.tightFor(width: 36, height: 36),
+            padding: EdgeInsets.zero,
             onPressed: _openThemePicker,
             icon: Icon(
               MobileTheme.isDark
                   ? Icons.light_mode_outlined
                   : Icons.dark_mode_outlined,
-              size: 20,
+              size: 19,
               color: MobileTheme.textSoft,
             ),
           ),
           Padding(
-            padding: const EdgeInsets.only(right: 12),
+            padding: const EdgeInsets.only(left: 2, right: 12),
             child: FilledButton.icon(
               onPressed: _connecting ? null : () => _openNodeEditor(),
-              icon: const Icon(Icons.add_rounded, size: 17),
+              icon: const Icon(Icons.add_rounded, size: 16),
               label: const Text(
                 '添加节点',
-                style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+                style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
               ),
               style: FilledButton.styleFrom(
                 backgroundColor: MobileTheme.accent,
                 foregroundColor: MobileTheme.onAccent,
-                padding: const EdgeInsets.symmetric(horizontal: 12),
+                padding: const EdgeInsets.symmetric(horizontal: 10),
                 visualDensity: VisualDensity.compact,
                 shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(999),
@@ -1025,7 +1062,11 @@ class _NodeCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final badgeColor = node.isRelay ? MobileTheme.accent : MobileTheme.jade;
+    final badgeColor = switch (node.mode) {
+      NodeMode.plus => const Color(0xFF5856D6),
+      NodeMode.relay => MobileTheme.accent,
+      NodeMode.direct => MobileTheme.jade,
+    };
 
     return Container(
       margin: const EdgeInsets.only(bottom: 10),
@@ -1171,7 +1212,9 @@ class _NodeCard extends StatelessWidget {
                     ),
                     const SizedBox(height: 5),
                     Text(
-                      node.url,
+                      node.isPlus && node.resolvedWorkbenchUrl.isNotEmpty
+                          ? node.resolvedWorkbenchUrl
+                          : node.url,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
@@ -1179,10 +1222,12 @@ class _NodeCard extends StatelessWidget {
                         color: MobileTheme.textMuted,
                       ),
                     ),
-                    if (node.isRelay && node.nodeId.isNotEmpty) ...[
+                    if (node.requiresAuth && node.nodeId.isNotEmpty) ...[
                       const SizedBox(height: 3),
                       Text(
-                        '主机码：${node.nodeId}',
+                        node.isPlus
+                            ? 'Plus 账号：${node.nodeId}'
+                            : '主机码：${node.nodeId}',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
@@ -1243,19 +1288,33 @@ class _NodeEditorSheetState extends State<_NodeEditorSheet> {
   late final TextEditingController _nodeIdCtrl;
   late final TextEditingController _passwordCtrl;
   bool _obscurePassword = true;
+  bool _showPlusPortalField = false;
   bool _testing = false;
   bool? _testOk;
   String? _testMessage;
+
+  bool get _relayLooksLikeSmucloud =>
+      _mode == NodeMode.relay &&
+      _urlCtrl.text.trim().toLowerCase().contains('smucloud.com');
 
   @override
   void initState() {
     super.initState();
     final initial = widget.initial;
-    _mode = initial?.mode ?? NodeMode.relay;
+    _mode = initial?.mode ?? NodeMode.plus;
     _nameCtrl = TextEditingController(text: initial?.name ?? '');
-    _urlCtrl = TextEditingController(text: initial?.url ?? '');
+    _urlCtrl = TextEditingController(
+      text: initial?.url ??
+          (_mode == NodeMode.plus ? NodeConfig.defaultPlusPortalUrl : ''),
+    );
     _nodeIdCtrl = TextEditingController(text: initial?.nodeId ?? '');
     _passwordCtrl = TextEditingController(text: initial?.password ?? '');
+    if (initial != null &&
+        initial.isPlus &&
+        initial.url.trim().isNotEmpty &&
+        initial.url.trim() != NodeConfig.defaultPlusPortalUrl) {
+      _showPlusPortalField = true;
+    }
   }
 
   @override
@@ -1267,6 +1326,31 @@ class _NodeEditorSheetState extends State<_NodeEditorSheet> {
     super.dispose();
   }
 
+  void _switchMode(NodeMode nextMode) {
+    if (_mode == nextMode) return;
+    setState(() {
+      final prevMode = _mode;
+      _mode = nextMode;
+      _testOk = null;
+      _testMessage = null;
+      if (nextMode == NodeMode.plus) {
+        final curUrl = _urlCtrl.text.trim();
+        if (curUrl.isEmpty ||
+            prevMode != NodeMode.plus ||
+            curUrl.toLowerCase().contains('smucloud.com')) {
+          _urlCtrl.text = NodeConfig.defaultPlusPortalUrl;
+          _showPlusPortalField = false;
+        }
+        if (_nameCtrl.text.trim().isEmpty) {
+          _nameCtrl.text = 'Swarmunity Plus';
+        }
+      } else if (prevMode == NodeMode.plus &&
+          _urlCtrl.text.trim() == NodeConfig.defaultPlusPortalUrl) {
+        _urlCtrl.clear();
+      }
+    });
+  }
+
   Future<void> _testConnection() async {
     if (_testing) return;
     if (!_formKey.currentState!.validate()) return;
@@ -1274,31 +1358,40 @@ class _NodeEditorSheetState extends State<_NodeEditorSheet> {
     setState(() {
       _testing = true;
       _testOk = null;
-      _testMessage = '正在检测连通性与凭据…';
+      _testMessage = _mode == NodeMode.plus
+          ? '正在通过 Swarmunity Plus 校验账号并解析工作台…'
+          : '正在检测连通性与凭据…';
     });
 
-    final normalizedUrl = UrlUtils.normalizeBaseUrl(_urlCtrl.text);
+    final rawUrl = _mode == NodeMode.plus && _urlCtrl.text.trim().isEmpty
+        ? NodeConfig.defaultPlusPortalUrl
+        : _urlCtrl.text;
+    final normalizedUrl = UrlUtils.normalizeBaseUrl(rawUrl);
     final candidate = NodeConfig(
       id: 'probe',
       name: _nameCtrl.text.trim(),
       mode: _mode,
       url: normalizedUrl,
-      nodeId: _mode == NodeMode.relay ? _nodeIdCtrl.text.trim() : '',
-      password: _mode == NodeMode.relay ? _passwordCtrl.text : '',
+      nodeId: _mode != NodeMode.direct ? _nodeIdCtrl.text.trim() : '',
+      password: _mode != NodeMode.direct ? _passwordCtrl.text : '',
       createdAt: DateTime.now(),
     );
 
     final sw = Stopwatch()..start();
-    if (candidate.isRelay) {
+    if (candidate.requiresAuth) {
       final res = await widget.authService.login(candidate);
       sw.stop();
       if (!mounted) return;
       setState(() {
         _testing = false;
         _testOk = res.ok;
-        _testMessage = res.ok
-            ? '连接成功（${sw.elapsedMilliseconds}ms），中继登录验证通过'
-            : (res.errorMessage ?? '中继连接或登录失败');
+        if (res.ok) {
+          _testMessage = candidate.isPlus
+              ? 'Plus 免登成功（${sw.elapsedMilliseconds}ms）· 工作台：${res.resolvedUrl ?? normalizedUrl}'
+              : '连接成功（${sw.elapsedMilliseconds}ms），中继登录验证通过';
+        } else {
+          _testMessage = res.errorMessage ?? '连接或登录失败';
+        }
       });
       return;
     }
@@ -1336,17 +1429,26 @@ class _NodeEditorSheetState extends State<_NodeEditorSheet> {
   void _save() {
     if (!_formKey.currentState!.validate()) return;
 
-    final normalizedUrl = UrlUtils.normalizeBaseUrl(_urlCtrl.text);
+    final rawUrl = _mode == NodeMode.plus && _urlCtrl.text.trim().isEmpty
+        ? NodeConfig.defaultPlusPortalUrl
+        : _urlCtrl.text;
+    final normalizedUrl = UrlUtils.normalizeBaseUrl(rawUrl);
     final now = DateTime.now();
     final initial = widget.initial;
+    final keepResolved = initial != null &&
+        _mode == NodeMode.plus &&
+        initial.isPlus &&
+        initial.url.trim() == normalizedUrl &&
+        initial.nodeId.trim() == _nodeIdCtrl.text.trim();
 
     final config = NodeConfig(
       id: initial?.id ?? now.microsecondsSinceEpoch.toString(),
       name: _nameCtrl.text.trim(),
       mode: _mode,
       url: normalizedUrl,
-      nodeId: _mode == NodeMode.relay ? _nodeIdCtrl.text.trim() : '',
-      password: _mode == NodeMode.relay ? _passwordCtrl.text : '',
+      nodeId: _mode != NodeMode.direct ? _nodeIdCtrl.text.trim() : '',
+      password: _mode != NodeMode.direct ? _passwordCtrl.text : '',
+      resolvedWorkbenchUrl: keepResolved ? initial.resolvedWorkbenchUrl : '',
       order: initial?.order ?? widget.nextOrder,
       createdAt: initial?.createdAt ?? now,
       lastUsedAt: initial?.lastUsedAt,
@@ -1386,32 +1488,42 @@ class _NodeEditorSheetState extends State<_NodeEditorSheet> {
               ),
               const SizedBox(height: 10),
               SegmentedButton<NodeMode>(
+                showSelectedIcon: false,
+                style: ButtonStyle(
+                  visualDensity: VisualDensity.compact,
+                  padding: WidgetStateProperty.all(
+                    const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
+                  ),
+                  textStyle: WidgetStateProperty.all(
+                    const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+                  ),
+                ),
                 segments: const [
                   ButtonSegment<NodeMode>(
+                    value: NodeMode.plus,
+                    label: Text('☁️ Plus'),
+                  ),
+                  ButtonSegment<NodeMode>(
                     value: NodeMode.relay,
-                    label: Text('公网中继模式'),
-                    icon: Icon(Icons.cloud_outlined, size: 18),
+                    label: Text('公网中继'),
                   ),
                   ButtonSegment<NodeMode>(
                     value: NodeMode.direct,
                     label: Text('局域网直连'),
-                    icon: Icon(Icons.lan_outlined, size: 18),
                   ),
                 ],
                 selected: <NodeMode>{_mode},
-                onSelectionChanged: (selected) {
-                  setState(() {
-                    _mode = selected.first;
-                  });
-                },
+                onSelectionChanged: (selected) => _switchMode(selected.first),
               ),
               const SizedBox(height: 14),
               TextFormField(
                 controller: _nameCtrl,
-                decoration: const InputDecoration(
+                decoration: InputDecoration(
                   labelText: '节点别名',
-                  hintText: '例如：家里 Mac mini / 公司开发机',
-                  border: OutlineInputBorder(),
+                  hintText: _mode == NodeMode.plus
+                      ? '例如：Swarmunity Plus'
+                      : '例如：家里 Mac mini / 公司开发机',
+                  border: const OutlineInputBorder(),
                 ),
                 textInputAction: TextInputAction.next,
                 validator: (v) {
@@ -1421,51 +1533,22 @@ class _NodeEditorSheetState extends State<_NodeEditorSheet> {
                   return null;
                 },
               ),
-              const SizedBox(height: 12),
-              TextFormField(
-                controller: _urlCtrl,
-                keyboardType: TextInputType.url,
-                autocorrect: false,
-                decoration: InputDecoration(
-                  labelText: _mode == NodeMode.relay ? '中继地址 URL' : '直连地址 URL',
-                  hintText: _mode == NodeMode.relay
-                      ? 'https://example.com/zl'
-                      : 'http://192.168.1.10:3721',
-                  helperText: _mode == NodeMode.relay
-                      ? '支持根路径或子路径（如 /zl），自动去除末尾斜杠'
-                      : '支持 HTTP 明文局域网地址，无需登录密码',
-                  border: const OutlineInputBorder(),
-                ),
-                textInputAction: _mode == NodeMode.relay
-                    ? TextInputAction.next
-                    : TextInputAction.done,
-                validator: (v) {
-                  if (v == null || v.trim().isEmpty) {
-                    return '请输入节点地址';
-                  }
-                  try {
-                    UrlUtils.normalizeBaseUrl(v);
-                    return null;
-                  } on FormatException catch (e) {
-                    return e.message;
-                  }
-                },
-              ),
-              if (_mode == NodeMode.relay) ...[
+              if (_mode == NodeMode.plus) ...[
                 const SizedBox(height: 12),
                 TextFormField(
                   controller: _nodeIdCtrl,
+                  keyboardType: TextInputType.emailAddress,
                   autocorrect: false,
                   decoration: const InputDecoration(
-                    labelText: '主机识别码（node_id）',
-                    hintText: '例如：mac-mini-home',
+                    labelText: '官网用户名 / 邮箱',
+                    hintText: '填写 smucloud.com 注册账号',
                     border: OutlineInputBorder(),
                   ),
                   textInputAction: TextInputAction.next,
                   validator: (v) {
-                    if (_mode == NodeMode.relay &&
+                    if (_mode == NodeMode.plus &&
                         (v == null || v.trim().isEmpty)) {
-                      return '请输入主机识别码';
+                      return '请输入 Swarmunity Plus 官网用户名或邮箱';
                     }
                     return null;
                   },
@@ -1476,7 +1559,7 @@ class _NodeEditorSheetState extends State<_NodeEditorSheet> {
                   obscureText: _obscurePassword,
                   autocorrect: false,
                   decoration: InputDecoration(
-                    labelText: '访问密码（password）',
+                    labelText: '官网登录密码',
                     border: const OutlineInputBorder(),
                     suffixIcon: IconButton(
                       icon: Icon(
@@ -1494,12 +1577,204 @@ class _NodeEditorSheetState extends State<_NodeEditorSheet> {
                   textInputAction: TextInputAction.done,
                   onFieldSubmitted: (_) => _save(),
                   validator: (v) {
-                    if (_mode == NodeMode.relay && (v == null || v.isEmpty)) {
-                      return '请输入访问密码';
+                    if (_mode == NodeMode.plus && (v == null || v.isEmpty)) {
+                      return '请输入官网登录密码';
                     }
                     return null;
                   },
                 ),
+                const SizedBox(height: 10),
+                if (!_showPlusPortalField)
+                  Row(
+                    children: [
+                      Icon(
+                        Icons.language_rounded,
+                        size: 15,
+                        color: MobileTheme.textMuted,
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          '官网入口：${_urlCtrl.text.trim().isEmpty ? NodeConfig.defaultPlusPortalUrl : _urlCtrl.text.trim()}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: MobileTheme.textMuted,
+                          ),
+                        ),
+                      ),
+                      TextButton(
+                        style: TextButton.styleFrom(
+                          visualDensity: VisualDensity.compact,
+                          padding: const EdgeInsets.symmetric(horizontal: 8),
+                        ),
+                        onPressed: () =>
+                            setState(() => _showPlusPortalField = true),
+                        child: const Text(
+                          '自定义入口',
+                          style: TextStyle(fontSize: 12),
+                        ),
+                      ),
+                    ],
+                  )
+                else
+                  TextFormField(
+                    controller: _urlCtrl,
+                    keyboardType: TextInputType.url,
+                    autocorrect: false,
+                    decoration: const InputDecoration(
+                      labelText: 'Plus 官网地址',
+                      hintText: NodeConfig.defaultPlusPortalUrl,
+                      helperText: '默认 https://www.smucloud.com，登录时自动免登跳转工作台',
+                      border: OutlineInputBorder(),
+                    ),
+                    validator: (v) {
+                      if (_mode != NodeMode.plus) return null;
+                      final raw = (v == null || v.trim().isEmpty)
+                          ? NodeConfig.defaultPlusPortalUrl
+                          : v;
+                      try {
+                        UrlUtils.normalizeBaseUrl(raw);
+                        return null;
+                      } on FormatException catch (e) {
+                        return e.message;
+                      }
+                    },
+                  ),
+              ] else ...[
+                const SizedBox(height: 12),
+                TextFormField(
+                  controller: _urlCtrl,
+                  keyboardType: TextInputType.url,
+                  autocorrect: false,
+                  onChanged: (_) => setState(() {}),
+                  decoration: InputDecoration(
+                    labelText:
+                        _mode == NodeMode.relay ? '中继地址 URL' : '直连地址 URL',
+                    hintText: _mode == NodeMode.relay
+                        ? 'https://example.com/zl'
+                        : 'http://192.168.1.10:3721',
+                    helperText: _mode == NodeMode.relay
+                        ? '支持根路径或子路径（如 /zl），自动去除末尾斜杠'
+                        : '支持 HTTP 明文局域网地址，无需登录密码',
+                    border: const OutlineInputBorder(),
+                  ),
+                  textInputAction: _mode == NodeMode.relay
+                      ? TextInputAction.next
+                      : TextInputAction.done,
+                  validator: (v) {
+                    if (v == null || v.trim().isEmpty) {
+                      return '请输入节点地址';
+                    }
+                    try {
+                      UrlUtils.normalizeBaseUrl(v);
+                      return null;
+                    } on FormatException catch (e) {
+                      return e.message;
+                    }
+                  },
+                ),
+                if (_relayLooksLikeSmucloud) ...[
+                  const SizedBox(height: 8),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 7,
+                    ),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF5856D6).withValues(alpha: 0.10),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(
+                        color: const Color(0xFF5856D6).withValues(alpha: 0.32),
+                      ),
+                    ),
+                    child: Row(
+                      children: [
+                        const Icon(
+                          Icons.cloud_done_outlined,
+                          size: 16,
+                          color: Color(0xFF5856D6),
+                        ),
+                        const SizedBox(width: 7),
+                        Expanded(
+                          child: Text(
+                            '检测到 smucloud.com 地址，建议切换为「☁️ Plus」账号免登模式',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              color: MobileTheme.textSoft,
+                            ),
+                          ),
+                        ),
+                        TextButton(
+                          style: TextButton.styleFrom(
+                            visualDensity: VisualDensity.compact,
+                            padding: const EdgeInsets.symmetric(horizontal: 8),
+                            foregroundColor: const Color(0xFF5856D6),
+                          ),
+                          onPressed: () => _switchMode(NodeMode.plus),
+                          child: const Text(
+                            '一键切换',
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+                if (_mode == NodeMode.relay) ...[
+                  const SizedBox(height: 12),
+                  TextFormField(
+                    controller: _nodeIdCtrl,
+                    autocorrect: false,
+                    decoration: const InputDecoration(
+                      labelText: '主机识别码（node_id）',
+                      hintText: '例如：mac-mini-home',
+                      border: OutlineInputBorder(),
+                    ),
+                    textInputAction: TextInputAction.next,
+                    validator: (v) {
+                      if (_mode == NodeMode.relay &&
+                          (v == null || v.trim().isEmpty)) {
+                        return '请输入主机识别码';
+                      }
+                      return null;
+                    },
+                  ),
+                  const SizedBox(height: 12),
+                  TextFormField(
+                    controller: _passwordCtrl,
+                    obscureText: _obscurePassword,
+                    autocorrect: false,
+                    decoration: InputDecoration(
+                      labelText: '访问密码（password）',
+                      border: const OutlineInputBorder(),
+                      suffixIcon: IconButton(
+                        icon: Icon(
+                          _obscurePassword
+                              ? Icons.visibility_outlined
+                              : Icons.visibility_off_outlined,
+                        ),
+                        onPressed: () {
+                          setState(() {
+                            _obscurePassword = !_obscurePassword;
+                          });
+                        },
+                      ),
+                    ),
+                    textInputAction: TextInputAction.done,
+                    onFieldSubmitted: (_) => _save(),
+                    validator: (v) {
+                      if (_mode == NodeMode.relay && (v == null || v.isEmpty)) {
+                        return '请输入访问密码';
+                      }
+                      return null;
+                    },
+                  ),
+                ],
               ],
               if (_testMessage != null) ...[
                 const SizedBox(height: 12),

@@ -136,7 +136,7 @@ class SwarmSseClient {
         if (response.statusCode == 401 || response.statusCode == 403) {
           client.close(force: true);
           _activeClient = null;
-          if (api.node.isRelay) {
+          if (api.node.requiresAuth) {
             final ok = await api.reloginRelay();
             if (ok) {
               backoffSec = 2;

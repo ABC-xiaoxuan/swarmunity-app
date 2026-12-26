@@ -61,6 +61,7 @@ class NativeShellPage extends StatefulWidget {
 
 class _NativeShellPageState extends State<NativeShellPage>
     with WidgetsBindingObserver {
+  late NodeConfig _activeNode;
   late final SwarmApiClient _api;
   late final SwarmSseClient _sse;
   late final PetSpriteCache _petSpriteCache;
@@ -121,10 +122,12 @@ class _NativeShellPageState extends State<NativeShellPage>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _activeNode = widget.node;
     _api = SwarmApiClient(
       node: widget.node,
       authService: widget.authService,
       initialCookies: widget.initialCookies,
+      onResolvedUrlUpdated: _persistResolvedWorkbenchUrl,
     );
     _sse = SwarmSseClient(api: _api);
     _petSpriteCache = PetSpriteCache(api: _api);
@@ -710,12 +713,36 @@ class _NativeShellPageState extends State<NativeShellPage>
     }
   }
 
+  Future<void> _persistResolvedWorkbenchUrl(String resolvedUrl) async {
+    if (!_activeNode.isPlus ||
+        _activeNode.resolvedWorkbenchUrl == resolvedUrl) {
+      return;
+    }
+    final nextNode = _activeNode.copyWith(resolvedWorkbenchUrl: resolvedUrl);
+    if (mounted) {
+      setState(() => _activeNode = nextNode);
+    } else {
+      _activeNode = nextNode;
+    }
+    try {
+      final all = await widget.storage.loadNodes();
+      final updated = all
+          .map(
+            (n) => n.id == nextNode.id
+                ? n.copyWith(resolvedWorkbenchUrl: resolvedUrl)
+                : n,
+          )
+          .toList();
+      await widget.storage.saveNodes(updated);
+    } catch (_) {}
+  }
+
   Future<void> _syncBackgroundNotificationMonitor(bool enabled) async {
     final granted = await NotificationService.ensurePermission();
     if (!mounted) return;
     if (enabled && granted) {
       await NotificationService.startBackgroundMonitor(
-        node: widget.node,
+        node: _activeNode,
         cookieHeader: _api.cookieHeader,
       );
     } else if (!enabled) {
@@ -1374,14 +1401,17 @@ class _NativeShellPageState extends State<NativeShellPage>
   }
 
   Future<void> _openWebFallback() async {
-    if (widget.node.isRelay) {
-      await _api.reloginRelay();
+    if (_activeNode.requiresAuth) {
+      await _api.syncCookiesToWebView();
+      if (_api.cookieHeader.isEmpty) {
+        await _api.reloginRelay();
+      }
     }
     if (!mounted) return;
     await _pushSubRoute<void>(
       MaterialPageRoute<void>(
         builder: (_) => WorkbenchWebViewPage(
-          node: widget.node,
+          node: _activeNode,
           authService: widget.authService,
           storage: widget.storage,
         ),
@@ -1500,7 +1530,7 @@ class _NativeShellPageState extends State<NativeShellPage>
                       : const SizedBox.shrink(),
                   _mountedTabs.contains(3)
                       ? MoreTab(
-                          node: widget.node,
+                          node: _activeNode,
                           storage: widget.storage,
                           snapshot: _snapshot,
                           sseState: _sseState,

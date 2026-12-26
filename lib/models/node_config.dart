@@ -3,16 +3,22 @@ import 'dart:convert';
 import '../core/url_utils.dart';
 
 enum NodeMode {
+  plus,
   relay,
   direct;
 
   String get label => switch (this) {
+        NodeMode.plus => 'Swarmunity Plus',
         NodeMode.relay => '公网中继',
         NodeMode.direct => '局域网直连',
       };
 
   static NodeMode fromString(String? raw) {
-    return raw == 'direct' ? NodeMode.direct : NodeMode.relay;
+    return switch (raw) {
+      'direct' => NodeMode.direct,
+      'plus' => NodeMode.plus,
+      _ => NodeMode.relay,
+    };
   }
 }
 
@@ -24,28 +30,55 @@ class NodeConfig {
     required this.url,
     this.nodeId = '',
     this.password = '',
+    this.resolvedWorkbenchUrl = '',
     this.order = 0,
     required this.createdAt,
     this.lastUsedAt,
   });
 
+  static const String defaultPlusPortalUrl = 'https://www.smucloud.com';
+
   final String id;
   final String name;
   final NodeMode mode;
   final String url;
+  /// 中继模式存放 `node_id`；Swarmunity Plus 模式存放官网用户名/邮箱。
   final String nodeId;
   final String password;
+  /// Swarmunity Plus 经 `/go-workbench` SSO 解析出的最终工作台 origin（如 `https://r1.smucloud.com`）。
+  final String resolvedWorkbenchUrl;
   final int order;
   final DateTime createdAt;
   final DateTime? lastUsedAt;
 
+  bool get isPlus => mode == NodeMode.plus;
   bool get isRelay => mode == NodeMode.relay;
   bool get isDirect => mode == NodeMode.direct;
+  bool get requiresAuth => isRelay || isPlus;
 
-  String get normalizedBaseUrl => UrlUtils.normalizeBaseUrl(url);
-  String get entryUrl => UrlUtils.buildEntryUrl(url);
-  String get loginUrl => UrlUtils.buildLoginUrl(url);
-  String get cookiePathPrefix => UrlUtils.extractCookiePathPrefix(url);
+  /// Plus 模式下的官网登录入口地址（默认 `https://www.smucloud.com`）。
+  String get portalBaseUrl {
+    final raw = url.trim().isNotEmpty ? url : defaultPlusPortalUrl;
+    return UrlUtils.normalizeBaseUrl(raw);
+  }
+
+  /// 实际用于 `/api/*`、`/api/events` 与 WebView 入口的基址：
+  /// Plus 模式优先使用已解析的 `resolvedWorkbenchUrl`，否则回退 `url`。
+  String get normalizedBaseUrl {
+    if (isPlus && resolvedWorkbenchUrl.trim().isNotEmpty) {
+      return UrlUtils.normalizeBaseUrl(resolvedWorkbenchUrl);
+    }
+    return UrlUtils.normalizeBaseUrl(
+      isPlus && url.trim().isEmpty ? defaultPlusPortalUrl : url,
+    );
+  }
+
+  String get entryUrl => UrlUtils.buildEntryUrl(normalizedBaseUrl);
+
+  String get loginUrl => UrlUtils.buildLoginUrl(isPlus ? portalBaseUrl : url);
+
+  String get cookiePathPrefix =>
+      UrlUtils.extractCookiePathPrefix(normalizedBaseUrl);
 
   NodeConfig copyWith({
     String? id,
@@ -54,6 +87,7 @@ class NodeConfig {
     String? url,
     String? nodeId,
     String? password,
+    String? resolvedWorkbenchUrl,
     int? order,
     DateTime? createdAt,
     DateTime? lastUsedAt,
@@ -66,6 +100,7 @@ class NodeConfig {
       url: url ?? this.url,
       nodeId: nodeId ?? this.nodeId,
       password: password ?? this.password,
+      resolvedWorkbenchUrl: resolvedWorkbenchUrl ?? this.resolvedWorkbenchUrl,
       order: order ?? this.order,
       createdAt: createdAt ?? this.createdAt,
       lastUsedAt: clearLastUsedAt ? null : (lastUsedAt ?? this.lastUsedAt),
@@ -80,6 +115,8 @@ class NodeConfig {
       'url': url,
       'nodeId': nodeId,
       'password': password,
+      if (resolvedWorkbenchUrl.trim().isNotEmpty)
+        'resolvedWorkbenchUrl': resolvedWorkbenchUrl.trim(),
       'order': order,
       'createdAt': createdAt.toIso8601String(),
       'lastUsedAt': lastUsedAt?.toIso8601String(),
@@ -89,15 +126,21 @@ class NodeConfig {
   factory NodeConfig.fromJson(Map<String, dynamic> json) {
     final createdRaw = json['createdAt'] as String?;
     final lastUsedRaw = json['lastUsedAt'] as String?;
+    final mode = NodeMode.fromString(json['mode'] as String?);
+    final rawUrl = (json['url'] as String?)?.trim() ?? '';
     return NodeConfig(
       id: (json['id'] as String?)?.trim().isNotEmpty == true
           ? json['id'] as String
           : DateTime.now().microsecondsSinceEpoch.toString(),
       name: (json['name'] as String?)?.trim() ?? '未命名节点',
-      mode: NodeMode.fromString(json['mode'] as String?),
-      url: (json['url'] as String?)?.trim() ?? '',
+      mode: mode,
+      url: rawUrl.isEmpty && mode == NodeMode.plus
+          ? defaultPlusPortalUrl
+          : rawUrl,
       nodeId: (json['nodeId'] as String?)?.trim() ?? '',
       password: (json['password'] as String?) ?? '',
+      resolvedWorkbenchUrl:
+          (json['resolvedWorkbenchUrl'] as String?)?.trim() ?? '',
       order: (json['order'] as num?)?.toInt() ?? 0,
       createdAt: (createdRaw != null ? DateTime.tryParse(createdRaw) : null) ??
           DateTime.fromMillisecondsSinceEpoch(0),
@@ -129,7 +172,7 @@ class NodeConfig {
     return items;
   }
 
-  /// 将节点列表导出为可移植的 JSON 备份文本（默认剔除中继密码，避免误分享泄密）。
+  /// 将节点列表导出为可移植的 JSON 备份文本（默认剔除登录密码，避免误分享泄密）。
   static String exportBackupJson(
     List<NodeConfig> nodes, {
     bool includePasswords = false,
@@ -181,7 +224,11 @@ class NodeConfig {
       final entry = rawList[i];
       if (entry is! Map) continue;
       final map = entry.map((k, v) => MapEntry(k.toString(), v));
-      final url = (map['url'] as String?)?.trim() ?? '';
+      final mode = NodeMode.fromString(map['mode'] as String?);
+      final rawUrl = (map['url'] as String?)?.trim() ?? '';
+      final url = rawUrl.isEmpty && mode == NodeMode.plus
+          ? defaultPlusPortalUrl
+          : rawUrl;
       if (url.isEmpty) continue;
       UrlUtils.normalizeBaseUrl(url);
       final cfg = NodeConfig.fromJson(map);
@@ -200,7 +247,7 @@ class NodeConfig {
     return parsed;
   }
 
-  /// 按「模式 + 规范化地址 + 主机识别码」去重合并导入节点；若导入项未含密码，保留本地已有密码。
+  /// 按「模式 + 规范化入口地址 + 账号/主机识别码」去重合并导入节点；若导入项未含密码，保留本地已有密码。
   static ({List<NodeConfig> merged, int added, int updated}) mergeImportedNodes(
     List<NodeConfig> existing,
     List<NodeConfig> imported,
@@ -208,7 +255,8 @@ class NodeConfig {
     String fingerprint(NodeConfig n) {
       String normUrl;
       try {
-        normUrl = n.normalizedBaseUrl.toLowerCase();
+        normUrl = (n.isPlus ? n.portalBaseUrl : n.normalizedBaseUrl)
+            .toLowerCase();
       } catch (_) {
         normUrl = n.url.trim().toLowerCase();
       }
@@ -233,6 +281,9 @@ class NodeConfig {
           url: inc.url.trim(),
           nodeId: inc.nodeId.trim(),
           password: inc.password.isNotEmpty ? inc.password : prev.password,
+          resolvedWorkbenchUrl: inc.resolvedWorkbenchUrl.trim().isNotEmpty
+              ? inc.resolvedWorkbenchUrl.trim()
+              : prev.resolvedWorkbenchUrl,
         );
         updated++;
       } else {

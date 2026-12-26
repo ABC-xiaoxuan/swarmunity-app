@@ -12,6 +12,7 @@ import 'cookie_parser.dart';
 import 'json_decode_helper.dart';
 import 'notification_service.dart';
 import 'relay_auth_service.dart';
+import 'url_utils.dart';
 
 class SwarmApiException implements Exception {
   const SwarmApiException(this.message, {this.statusCode});
@@ -30,15 +31,22 @@ class SwarmApiClient {
     required this.authService,
     List<ParsedCookie> initialCookies = const <ParsedCookie>[],
     this.timeout = const Duration(seconds: 20),
+    this.onResolvedUrlUpdated,
   }) {
     _storeCookies(initialCookies);
+    if (node.isPlus && node.resolvedWorkbenchUrl.trim().isNotEmpty) {
+      _resolvedBaseUrlOverride =
+          UrlUtils.normalizeBaseUrl(node.resolvedWorkbenchUrl);
+    }
   }
 
   final NodeConfig node;
   final RelayAuthService authService;
   final Duration timeout;
+  final void Function(String resolvedUrl)? onResolvedUrlUpdated;
 
   final Map<String, String> _cookies = <String, String>{};
+  String? _resolvedBaseUrlOverride;
   Completer<bool>? _reloginInFlight;
   HttpClient? _httpClient;
   bool _disposed = false;
@@ -69,24 +77,29 @@ class SwarmApiClient {
     _httpClient = null;
   }
 
-  /// 将当前内存中的中继 Cookie 同步到内置 WebView CookieManager，保证内嵌 HTML/PDF/视频子资源不 401。
+  /// 将当前内存中的中继 / Plus Cookie 同步到内置 WebView CookieManager，保证内嵌 HTML/PDF/视频子资源不 401。
   Future<void> syncCookiesToWebView() async {
     if (_cookies.isEmpty) return;
+    final currentPrefix = UrlUtils.extractCookiePathPrefix(baseUrl);
     final list = _cookies.entries
         .map(
           (e) => ParsedCookie(
             name: e.key,
             value: e.value,
-            path: node.cookiePathPrefix,
+            path: currentPrefix,
           ),
         )
         .toList();
     try {
-      await authService.injectCookies(node, list);
+      await authService.injectCookies(
+        node,
+        list,
+        targetUrl: '$baseUrl/',
+      );
     } catch (_) {}
   }
 
-  String get baseUrl => node.normalizedBaseUrl;
+  String get baseUrl => _resolvedBaseUrlOverride ?? node.normalizedBaseUrl;
 
   String get cookieHeader => NotificationService.buildCookieHeader(_cookies);
 
@@ -121,9 +134,9 @@ class SwarmApiClient {
     return '$baseUrl$cleanPath';
   }
 
-  /// 在中继模式下主动刷新登录 Cookie 并同步回 WebView CookieManager。
+  /// 在公网中继或 Swarmunity Plus 模式下主动刷新登录 Cookie 并同步回 WebView CookieManager。
   Future<bool> reloginRelay() async {
-    if (!node.isRelay) return false;
+    if (!node.requiresAuth) return false;
     if (_reloginInFlight != null) {
       return _reloginInFlight!.future;
     }
@@ -132,9 +145,24 @@ class SwarmApiClient {
     try {
       final res = await authService.login(node);
       if (res.ok) {
+        if (res.resolvedUrl != null && res.resolvedUrl!.trim().isNotEmpty) {
+          final normalized = UrlUtils.normalizeBaseUrl(res.resolvedUrl!);
+          if (_resolvedBaseUrlOverride != normalized) {
+            _resolvedBaseUrlOverride = normalized;
+            resetConnections();
+            onResolvedUrlUpdated?.call(normalized);
+          }
+        }
+        if (node.isPlus) {
+          _cookies.clear();
+        }
         _storeCookies(res.cookies);
         try {
-          await authService.injectCookies(node, res.cookies);
+          await authService.injectCookies(
+            node,
+            res.cookies,
+            targetUrl: '$baseUrl/',
+          );
         } catch (_) {}
         completer.complete(true);
         return true;
@@ -301,7 +329,7 @@ class SwarmApiClient {
         req.headers.set(HttpHeaders.cookieHeader, cookieHeader);
       }
       final resp = await req.close().timeout(const Duration(seconds: 20));
-      if (resp.statusCode == 401 && allowRetryAuth && node.isRelay) {
+      if (resp.statusCode == 401 && allowRetryAuth && node.requiresAuth) {
         await resp.drain<void>();
         final refreshed = await reloginRelay();
         if (refreshed) {
@@ -458,7 +486,7 @@ class SwarmApiClient {
         req.headers.set(HttpHeaders.cookieHeader, cookieHeader);
       }
       final res = await req.close().timeout(const Duration(seconds: 25));
-      if (res.statusCode == 401 && allowRetryAuth && node.isRelay) {
+      if (res.statusCode == 401 && allowRetryAuth && node.requiresAuth) {
         await res.drain<void>().catchError((_) {});
         final ok = await reloginRelay();
         if (ok) {
@@ -1223,12 +1251,12 @@ class SwarmApiClient {
         _storeCookies(
           CookieParser.parseHeaders(
             setCookies,
-            defaultPath: node.cookiePathPrefix,
+            defaultPath: UrlUtils.extractCookiePathPrefix(baseUrl),
           ),
         );
       }
 
-      if (response.statusCode == 401 && allowRetryAuth && node.isRelay) {
+      if (response.statusCode == 401 && allowRetryAuth && node.requiresAuth) {
         final refreshed = await reloginRelay();
         if (refreshed) {
           return await _requestJson(
@@ -1291,7 +1319,7 @@ class SwarmApiClient {
       final rawText =
           await response.transform(utf8.decoder).join().timeout(uploadTimeout);
 
-      if (response.statusCode == 401 && allowRetryAuth && node.isRelay) {
+      if (response.statusCode == 401 && allowRetryAuth && node.requiresAuth) {
         final refreshed = await reloginRelay();
         if (refreshed) {
           return await _requestRawUpload(
