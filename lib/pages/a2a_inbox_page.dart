@@ -190,6 +190,8 @@ class _A2AInboxPageState extends State<A2AInboxPage> {
                       color: MobileTheme.accent,
                       onRefresh: _syncNow,
                       child: ListView(
+                        keyboardDismissBehavior:
+                            ScrollViewKeyboardDismissBehavior.onDrag,
                         padding: const EdgeInsets.fromLTRB(16, 2, 16, 28),
                         children: [
                           // 本机节点标识 + 全部/未读筛选行
@@ -1193,9 +1195,14 @@ class _A2AThreadDetailPageState extends State<_A2AThreadDetailPage> {
       body: Column(
         children: [
           Expanded(
-            child: ListView.builder(
-              reverse: true,
-              padding: const EdgeInsets.fromLTRB(14, 14, 14, 14),
+            child: GestureDetector(
+              behavior: HitTestBehavior.translucent,
+              onTap: () => FocusManager.instance.primaryFocus?.unfocus(),
+              child: ListView.builder(
+                reverse: true,
+                keyboardDismissBehavior:
+                    ScrollViewKeyboardDismissBehavior.onDrag,
+                padding: const EdgeInsets.fromLTRB(14, 14, 14, 14),
               itemCount: _messages.length,
               itemBuilder: (_, idx) {
                 final m = _messages[_messages.length - 1 - idx];
@@ -1335,6 +1342,7 @@ class _A2AThreadDetailPageState extends State<_A2AThreadDetailPage> {
                   ),
                 );
               },
+            ),
             ),
           ),
 

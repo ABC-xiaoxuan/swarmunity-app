@@ -634,6 +634,8 @@ class _WorkbenchTabState extends State<WorkbenchTab> {
                                 child: ListView.builder(
                                 controller: widget.scrollController,
                                 addAutomaticKeepAlives: false,
+                                keyboardDismissBehavior:
+                                    ScrollViewKeyboardDismissBehavior.onDrag,
                                 padding:
                                     const EdgeInsets.fromLTRB(14, 4, 14, 24),
                                 itemCount: visibleChatgroups.length +

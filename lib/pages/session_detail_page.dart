@@ -861,7 +861,33 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
         _prediction != null &&
         (_prediction!.isReplyReady || _prediction!.isParkReady);
 
-    return Scaffold(
+    void handleBackIntercept() {
+      if (_searchOpen) {
+        setState(() {
+          _searchOpen = false;
+          _searchQuery = '';
+          _searchCtrl.clear();
+        });
+        FocusManager.instance.primaryFocus?.unfocus();
+        return;
+      }
+      if (_recordingVoice) {
+        unawaited(AudioRecorderService.cancelRecording());
+        setState(() => _recordingVoice = false);
+        _showSnack('已取消当前录音');
+        return;
+      }
+      Navigator.of(context).pop();
+    }
+
+    return PopScope(
+      canPop: !_searchOpen && !_recordingVoice,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) {
+          handleBackIntercept();
+        }
+      },
+      child: Scaffold(
       backgroundColor: MobileTheme.bg,
       resizeToAvoidBottomInset: true,
       body: SafeArea(
@@ -888,7 +914,7 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
                       size: 21,
                       color: MobileTheme.text,
                     ),
-                    onPressed: () => Navigator.of(context).pop(),
+                    onPressed: handleBackIntercept,
                   ),
                   Expanded(
                     child: InkWell(
@@ -1311,11 +1337,17 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
                       ),
                     )
                   else
-                    ListView.builder(
-                      controller: _scrollCtrl,
-                      reverse: true,
-                      addAutomaticKeepAlives: false,
-                      scrollCacheExtent: const ScrollCacheExtent.pixels(600),
+                    GestureDetector(
+                      behavior: HitTestBehavior.translucent,
+                      onTap: () =>
+                          FocusManager.instance.primaryFocus?.unfocus(),
+                      child: ListView.builder(
+                        controller: _scrollCtrl,
+                        reverse: true,
+                        addAutomaticKeepAlives: false,
+                        keyboardDismissBehavior:
+                            ScrollViewKeyboardDismissBehavior.onDrag,
+                        scrollCacheExtent: const ScrollCacheExtent.pixels(600),
                       padding: const EdgeInsets.fromLTRB(10, 10, 10, 14),
                       itemCount: (_searchOpen && _searchQuery.trim().isNotEmpty)
                           ? messages.length + (_hasMore ? 1 : 0)
@@ -1412,6 +1444,7 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
                         );
                       },
                     ),
+                  ),
                   if (_showScrollToBottom)
                     Positioned(
                       right: 12,
@@ -1477,6 +1510,7 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
             ),
           ],
         ),
+      ),
       ),
     );
   }

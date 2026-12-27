@@ -320,6 +320,7 @@ class _FileViewerPageState extends State<FileViewerPage> {
   List<int> _matchLineIndices = const <int>[];
   int _activeMatchIdx = 0;
   String _dirQuery = '';
+  final List<String> _pathHistory = <String>[];
 
   @override
   void initState() {
@@ -383,9 +384,21 @@ class _FileViewerPageState extends State<FileViewerPage> {
     });
   }
 
-  Future<void> _navigateToPath(String nextRawTarget) async {
+  Future<void> _navigateToPath(
+    String nextRawTarget, {
+    bool recordHistory = true,
+  }) async {
+    if (recordHistory &&
+        _currentRawTarget.isNotEmpty &&
+        nextRawTarget != _currentRawTarget) {
+      _pathHistory.add(_currentRawTarget);
+      if (_pathHistory.length > 30) {
+        _pathHistory.removeAt(0);
+      }
+    }
     _codeSearchCtrl.clear();
     _dirSearchCtrl.clear();
+    FocusManager.instance.primaryFocus?.unfocus();
     setState(() {
       _currentRawTarget = nextRawTarget;
       _lineRange = FileViewerPage.parseLineRange(nextRawTarget);
@@ -397,6 +410,26 @@ class _FileViewerPageState extends State<FileViewerPage> {
       _dirQuery = '';
     });
     await _loadCurrent();
+  }
+
+  void _handleBack() {
+    if (_codeSearchOpen) {
+      setState(() {
+        _codeSearchOpen = false;
+        _codeSearchCtrl.clear();
+        _codeQuery = '';
+        _matchLineIndices = const <int>[];
+        _activeMatchIdx = 0;
+      });
+      FocusManager.instance.primaryFocus?.unfocus();
+      return;
+    }
+    if (_pathHistory.isNotEmpty) {
+      final prev = _pathHistory.removeLast();
+      _navigateToPath(prev, recordHistory: false);
+      return;
+    }
+    Navigator.of(context).pop();
   }
 
   Future<void> _loadCurrent() async {
@@ -548,12 +581,28 @@ class _FileViewerPageState extends State<FileViewerPage> {
         '${info!.width}×${info.height}',
     ];
 
-    return Scaffold(
+    return PopScope(
+      canPop: !_codeSearchOpen && _pathHistory.isEmpty,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) {
+          _handleBack();
+        }
+      },
+      child: Scaffold(
       backgroundColor: MobileTheme.bg,
       appBar: AppBar(
         backgroundColor: MobileTheme.bgElev,
         surfaceTintColor: Colors.transparent,
         titleSpacing: 0,
+        leading: IconButton(
+          tooltip: _pathHistory.isNotEmpty ? '返回上一级' : '返回',
+          icon: Icon(
+            Icons.arrow_back_rounded,
+            size: 21,
+            color: MobileTheme.text,
+          ),
+          onPressed: _handleBack,
+        ),
         title: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -678,6 +727,7 @@ class _FileViewerPageState extends State<FileViewerPage> {
         ),
       ),
       body: _buildBody(),
+      ),
     );
   }
 
@@ -985,6 +1035,7 @@ class _FileViewerPageState extends State<FileViewerPage> {
         Expanded(
           child: ListView.builder(
             controller: _codeScrollCtrl,
+            keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
             padding: const EdgeInsets.symmetric(vertical: 10),
             itemCount: lines.length,
             itemBuilder: (ctx, idx) {
@@ -1159,6 +1210,7 @@ class _FileViewerPageState extends State<FileViewerPage> {
             .where((e) => e.name.toLowerCase().contains(q))
             .toList();
     return ListView(
+      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
       padding: const EdgeInsets.fromLTRB(14, 10, 14, 28),
       children: [
         if (allEntries.isNotEmpty)

@@ -898,27 +898,34 @@ class _AssistantTabState extends State<AssistantTab> {
                             )
                           : Stack(
                               children: [
-                                ListView.builder(
-                                  controller: _scrollCtrl,
-                                  reverse: true,
-                                  addAutomaticKeepAlives: false,
-                                  scrollCacheExtent:
-                                      const ScrollCacheExtent.pixels(600),
-                                  padding:
-                                      const EdgeInsets.fromLTRB(12, 8, 12, 12),
-                                  itemCount: messages.length,
-                                  itemBuilder: (_, idx) {
-                                    final m =
-                                        messages[messages.length - 1 - idx];
-                                    return ChatMessageBubble(
-                                      key: ValueKey<String>(m.id),
-                                      message: m,
-                                      api: widget.api,
-                                      assistantLabel:
-                                          widget.brand.assistantName,
-                                      onQuote: _quoteIntoInput,
-                                    );
-                                  },
+                                GestureDetector(
+                                  behavior: HitTestBehavior.translucent,
+                                  onTap: () => FocusManager.instance.primaryFocus
+                                      ?.unfocus(),
+                                  child: ListView.builder(
+                                    controller: _scrollCtrl,
+                                    reverse: true,
+                                    addAutomaticKeepAlives: false,
+                                    keyboardDismissBehavior:
+                                        ScrollViewKeyboardDismissBehavior.onDrag,
+                                    scrollCacheExtent:
+                                        const ScrollCacheExtent.pixels(600),
+                                    padding:
+                                        const EdgeInsets.fromLTRB(12, 8, 12, 12),
+                                    itemCount: messages.length,
+                                    itemBuilder: (_, idx) {
+                                      final m =
+                                          messages[messages.length - 1 - idx];
+                                      return ChatMessageBubble(
+                                        key: ValueKey<String>(m.id),
+                                        message: m,
+                                        api: widget.api,
+                                        assistantLabel:
+                                            widget.brand.assistantName,
+                                        onQuote: _quoteIntoInput,
+                                      );
+                                    },
+                                  ),
                                 ),
                                 if (_showScrollToBottom)
                                   Positioned(

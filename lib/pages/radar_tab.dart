@@ -31,6 +31,7 @@ class RadarTab extends StatefulWidget {
 class _RadarTabState extends State<RadarTab> {
   String _filter = 'pending'; // pending | scheduled | dismissed
   bool _busy = false;
+  final Set<String> _busyItemIds = <String>{};
   Timer? _scanPollTimer;
   bool _pollingInFlight = false;
 
@@ -99,20 +100,71 @@ class _RadarTabState extends State<RadarTab> {
   }
 
   Future<void> _dismiss(RadarItem item) async {
+    if (_busyItemIds.contains(item.id)) return;
+    setState(() => _busyItemIds.add(item.id));
     try {
       await widget.api.dismissRadarItem(item.id);
       await widget.onRefresh();
     } catch (e) {
       _showSnack('操作失败：$e', isError: true);
+    } finally {
+      if (mounted) setState(() => _busyItemIds.remove(item.id));
     }
   }
 
   Future<void> _delete(RadarItem item) async {
+    if (_busyItemIds.contains(item.id)) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: MobileTheme.bgCard,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+        title: Text(
+          '删除这条提示？',
+          style: TextStyle(
+            fontSize: 16.5,
+            fontWeight: FontWeight.w700,
+            color: MobileTheme.text,
+          ),
+        ),
+        content: Text(
+          '「${item.title}」删除后无法恢复；如果只是暂不处理，建议点「忽略」。',
+          style: TextStyle(
+            fontSize: 13.5,
+            height: 1.45,
+            color: MobileTheme.textSoft,
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: Text('取消', style: TextStyle(color: MobileTheme.textMuted)),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: MobileTheme.coral,
+              foregroundColor: Colors.white,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(10),
+              ),
+            ),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('确认删除'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+
+    setState(() => _busyItemIds.add(item.id));
     try {
       await widget.api.deleteRadarItem(item.id);
       await widget.onRefresh();
+      _showSnack('已删除提示');
     } catch (e) {
       _showSnack('删除失败：$e', isError: true);
+    } finally {
+      if (mounted) setState(() => _busyItemIds.remove(item.id));
     }
   }
 
@@ -418,19 +470,27 @@ class _RadarTabState extends State<RadarTab> {
                                   children: [
                                     if (item.status == 'pending')
                                       TextButton(
-                                        onPressed: () => _dismiss(item),
+                                        onPressed: _busyItemIds.contains(item.id)
+                                            ? null
+                                            : () => _dismiss(item),
                                         style: TextButton.styleFrom(
                                           visualDensity: VisualDensity.compact,
                                         ),
                                         child: const Text('忽略'),
                                       ),
                                     TextButton(
-                                      onPressed: () => _delete(item),
+                                      onPressed: _busyItemIds.contains(item.id)
+                                          ? null
+                                          : () => _delete(item),
                                       style: TextButton.styleFrom(
                                         foregroundColor: MobileTheme.coral,
                                         visualDensity: VisualDensity.compact,
                                       ),
-                                      child: const Text('删除'),
+                                      child: Text(
+                                        _busyItemIds.contains(item.id)
+                                            ? '处理中…'
+                                            : '删除',
+                                      ),
                                     ),
                                   ],
                                 ),

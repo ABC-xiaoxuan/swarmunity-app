@@ -490,25 +490,32 @@ class _CollabRoomPageState extends State<CollabRoomPage>
                       ),
                     )
                   else
-                    ListView.builder(
-                      controller: _scrollCtrl,
-                      reverse: true,
-                      addAutomaticKeepAlives: false,
-                      scrollCacheExtent: const ScrollCacheExtent.pixels(600),
-                      padding: const EdgeInsets.fromLTRB(10, 10, 10, 14),
-                      itemCount: messages.length,
-                      itemBuilder: (_, idx) {
-                        final msg = messages[messages.length - 1 - idx];
-                        return ChatMessageBubble(
-                          key: ValueKey<String>(
-                            msg.id.isNotEmpty ? msg.id : 'cmsg_$idx',
-                          ),
-                          message: msg,
-                          api: widget.api,
-                          assistantLabel: engineLabel,
-                          onQuote: _quoteIntoInput,
-                        );
-                      },
+                    GestureDetector(
+                      behavior: HitTestBehavior.translucent,
+                      onTap: () =>
+                          FocusManager.instance.primaryFocus?.unfocus(),
+                      child: ListView.builder(
+                        controller: _scrollCtrl,
+                        reverse: true,
+                        addAutomaticKeepAlives: false,
+                        keyboardDismissBehavior:
+                            ScrollViewKeyboardDismissBehavior.onDrag,
+                        scrollCacheExtent: const ScrollCacheExtent.pixels(600),
+                        padding: const EdgeInsets.fromLTRB(10, 10, 10, 14),
+                        itemCount: messages.length,
+                        itemBuilder: (_, idx) {
+                          final msg = messages[messages.length - 1 - idx];
+                          return ChatMessageBubble(
+                            key: ValueKey<String>(
+                              msg.id.isNotEmpty ? msg.id : 'cmsg_$idx',
+                            ),
+                            message: msg,
+                            api: widget.api,
+                            assistantLabel: engineLabel,
+                            onQuote: _quoteIntoInput,
+                          );
+                        },
+                      ),
                     ),
                   if (_showScrollToBottom)
                     Positioned(

@@ -1792,6 +1792,7 @@ class _NativeShellPageState extends State<NativeShellPage>
             a2aUnreadCount: _a2aUnreadCount,
             assistantLabel: _brand.shortTab,
             onSelectTab: (idx) {
+              FocusManager.instance.primaryFocus?.unfocus();
               if (idx == _tabIndex && idx == 0 && _workbenchScrollCtrl.hasClients) {
                 _workbenchScrollCtrl.animateTo(
                   0,

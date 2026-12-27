@@ -542,16 +542,22 @@ class _FloatingSpiritPetOverlayState extends State<FloatingSpiritPetOverlay> {
         : (widget.transientAnimState ?? widget.baseAnimState);
 
     if (_tucked) {
-      // 贴边半隐藏胶囊（仅占 28px 宽度，绝不遮挡阅读或输入）
+      // 贴边半隐藏胶囊（支持直接上下拖动调整高度，点一下展开，绝不遮挡阅读或输入）
       return Positioned(
         top: clampedY + 14,
         right: _dockedRight ? 0 : null,
         left: _dockedRight ? null : 0,
         child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
           onTap: () => setState(() => _tucked = false),
+          onVerticalDragUpdate: (details) {
+            setState(() {
+              _y = (_y + details.delta.dy).clamp(minY, maxY);
+            });
+          },
           child: Container(
             width: 30,
-            height: 46,
+            height: 48,
             decoration: BoxDecoration(
               color: MobileTheme.bgCard.withValues(alpha: 0.94),
               borderRadius: _dockedRight
@@ -638,71 +644,89 @@ class _FloatingSpiritPetOverlayState extends State<FloatingSpiritPetOverlay> {
                 ),
               ),
             ),
-          GestureDetector(
-            onTap: widget.onTapOpenSheet,
-            onDoubleTap: () {
-              HapticFeedback.lightImpact();
-              widget.onDoubleTapPat();
-            },
-            onLongPress: () {
-              HapticFeedback.selectionClick();
-              setState(() => _tucked = true);
-            },
-            onPanStart: (_) => setState(() => _dragging = true),
-            onPanUpdate: (details) {
-              setState(() {
-                _x = (_x + details.delta.dx)
-                    .clamp(-12.0, screen.width - _petSize + 12.0);
-                _y = (_y + details.delta.dy).clamp(minY, maxY);
-              });
-            },
-            onPanEnd: (_) {
-              final centerX = _x + _petSize / 2;
-              final snapRight = centerX >= screen.width / 2;
-              // 如果拖得非常贴边（超出边缘），直接顺滑收起贴边隐藏
-              final shouldTuck =
-                  _x < -4.0 || (_x + _petSize) > (screen.width + 4.0);
-              setState(() {
-                _dragging = false;
-                _dockedRight = snapRight;
-                _x = snapRight ? (screen.width - _petSize - 8) : 8;
-                if (shouldTuck) _tucked = true;
-              });
-            },
+          SizedBox(
+            width: _petSize + 12,
+            height: _petSize + 12,
             child: Stack(
               clipBehavior: Clip.none,
               children: [
-                WhaleGirlSpriteView(
-                  spriteCache: widget.spriteCache,
-                  animState: effectiveAnim,
-                  festivalId: festivalId,
-                  size: _petSize,
-                  flipX: !_dockedRight,
-                ),
-                // 右上角迷你一键贴边收起小按钮
                 Positioned(
-                  top: -2,
-                  right: _dockedRight ? -2 : null,
-                  left: _dockedRight ? null : -2,
+                  left: 6,
+                  top: 6,
                   child: GestureDetector(
-                    onTap: () => setState(() => _tucked = true),
-                    child: Container(
-                      width: 20,
-                      height: 20,
-                      decoration: BoxDecoration(
-                        color: MobileTheme.bgCard.withValues(alpha: 0.9),
-                        shape: BoxShape.circle,
-                        border: Border.all(
-                          color: MobileTheme.border,
-                          width: 0.8,
+                    onTap: widget.onTapOpenSheet,
+                    onDoubleTap: () {
+                      HapticFeedback.lightImpact();
+                      widget.onDoubleTapPat();
+                    },
+                    onLongPress: () {
+                      HapticFeedback.selectionClick();
+                      setState(() => _tucked = true);
+                    },
+                    onPanStart: (_) => setState(() => _dragging = true),
+                    onPanUpdate: (details) {
+                      setState(() {
+                        _x = (_x + details.delta.dx)
+                            .clamp(-12.0, screen.width - _petSize + 12.0);
+                        _y = (_y + details.delta.dy).clamp(minY, maxY);
+                      });
+                    },
+                    onPanEnd: (_) {
+                      final centerX = _x + _petSize / 2;
+                      final snapRight = centerX >= screen.width / 2;
+                      // 如果拖得非常贴边（超出边缘），直接顺滑收起贴边隐藏
+                      final shouldTuck =
+                          _x < -4.0 || (_x + _petSize) > (screen.width + 4.0);
+                      setState(() {
+                        _dragging = false;
+                        _dockedRight = snapRight;
+                        _x = snapRight ? (screen.width - _petSize - 8) : 8;
+                        if (shouldTuck) _tucked = true;
+                      });
+                    },
+                    child: WhaleGirlSpriteView(
+                      spriteCache: widget.spriteCache,
+                      animState: effectiveAnim,
+                      festivalId: festivalId,
+                      size: _petSize,
+                      flipX: !_dockedRight,
+                    ),
+                  ),
+                ),
+                // 右上角一键贴边收起按钮：位于 Stack 边界内、独立于灵宠双击竞技场，34×34 完整可命中热区
+                Positioned(
+                  top: 0,
+                  right: _dockedRight ? 0 : null,
+                  left: _dockedRight ? null : 0,
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () {
+                      HapticFeedback.selectionClick();
+                      setState(() => _tucked = true);
+                    },
+                    child: SizedBox(
+                      width: 34,
+                      height: 34,
+                      child: Center(
+                        child: Container(
+                          width: 20,
+                          height: 20,
+                          decoration: BoxDecoration(
+                            color: MobileTheme.bgCard.withValues(alpha: 0.92),
+                            shape: BoxShape.circle,
+                            border: Border.all(
+                              color: MobileTheme.border,
+                              width: 0.8,
+                            ),
+                          ),
+                          child: Icon(
+                            _dockedRight
+                                ? Icons.chevron_right_rounded
+                                : Icons.chevron_left_rounded,
+                            size: 13,
+                            color: MobileTheme.textMuted,
+                          ),
                         ),
-                      ),
-                      child: Icon(
-                        _dockedRight
-                            ? Icons.chevron_right_rounded
-                            : Icons.chevron_left_rounded,
-                        size: 13,
-                        color: MobileTheme.textMuted,
                       ),
                     ),
                   ),

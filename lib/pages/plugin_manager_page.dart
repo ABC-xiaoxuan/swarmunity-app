@@ -1048,6 +1048,7 @@ class _PluginManagerPageState extends State<PluginManagerPage> {
     final installedMap = _installedById;
 
     return ListView(
+      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
       padding: const EdgeInsets.fromLTRB(16, 2, 16, 32),
       children: [
         // ── 搜索栏 ──
