@@ -96,27 +96,45 @@ class MoreTab extends StatelessWidget {
       SseConnectionState.connected => ('实时已连', MobileTheme.jade),
       SseConnectionState.connecting => ('连接中', MobileTheme.amber),
       SseConnectionState.reconnecting => ('重连中', MobileTheme.amber),
-      SseConnectionState.offline => ('离线', MobileTheme.coral),
+      SseConnectionState.offline => ('离线 · 重连', MobileTheme.coral),
     };
+  }
+
+  String _compactNodeHost() {
+    final raw = node.normalizedBaseUrl.trim();
+    return raw.replaceFirst(RegExp(r'^https?://', caseSensitive: false), '');
+  }
+
+  String _compactOtaSourceLabel() {
+    final raw = otaManifestUrl.trim();
+    if (raw.isEmpty) return '未配置，点击填入更新清单地址';
+    final uri = Uri.tryParse(raw);
+    if (uri != null && uri.host.isNotEmpty) {
+      final port = (uri.hasPort && uri.port != 80 && uri.port != 443)
+          ? ':${uri.port}'
+          : '';
+      return '${uri.host}$port';
+    }
+    return raw;
   }
 
   String _usageSummaryLine() {
     final u = usage;
     if (u == null) {
-      return loadingUsage ? '正在查询四引擎额度…' : '查看四引擎配额与消费明细';
+      return loadingUsage ? '查询额度中…' : '查看四引擎配额明细';
     }
     if (!u.hasAnyMetric) {
-      return u.agyError ?? u.codexError ?? '点击查看四引擎精细额度';
+      return u.agyError ?? u.codexError ?? '查看四引擎精细额度';
     }
     final parts = <String>[];
-    if (u.gemini5hPct != null) parts.add('Gemini ${u.gemini5hPct}%');
-    if (u.claude5hPct != null) parts.add('Claude ${u.claude5hPct}%');
+    if (u.gemini5hPct != null) parts.add('G ${u.gemini5hPct}%');
+    if (u.claude5hPct != null) parts.add('C ${u.claude5hPct}%');
     if (u.codexBalance != null) {
-      parts.add('Codex \$${u.codexBalance!.toStringAsFixed(2)}');
+      parts.add('\$${u.codexBalance!.toStringAsFixed(2)}');
     } else if (u.codexTodayCost != null) {
-      parts.add('今日 \$${u.codexTodayCost!.toStringAsFixed(2)}');
+      parts.add('今 \$${u.codexTodayCost!.toStringAsFixed(2)}');
     }
-    if (parts.isEmpty) return '点击查看四引擎精细额度';
+    if (parts.isEmpty) return '查看四引擎精细额度';
     return parts.join(' · ');
   }
 
@@ -131,24 +149,38 @@ class MoreTab extends StatelessWidget {
     return '$rules 条规则 · $reviews 轮复盘$rate';
   }
 
-  String _petSummaryLine() {
+  String _petCompactLine() {
     final p = petState;
     final wx = petWeather;
-    final parts = <String>[];
     if (wx != null && wx.ok) {
-      parts.add('${wx.icon} ${wx.city} ${wx.tempDisplay}');
+      return '${wx.icon} ${wx.tempDisplay} · 饱食 ${p != null ? '${p.vitals.hunger.round()}%' : '--'}';
     }
     if (p != null) {
-      parts.add('饱食 ${p.vitals.hunger.round()}%');
-      parts.add('喝水 ${p.daily.waterToday}/${p.config.waterGoal}');
+      return '饱食 ${p.vitals.hunger.round()}% · 喝水 ${p.daily.waterToday}/${p.config.waterGoal}';
     }
-    return parts.isNotEmpty ? parts.join(' · ') : '实时天气、互动喂饭与 6 套节日换装';
+    return '天气、喂饭与换装';
+  }
+
+  String _pluginCompactLine() {
+    final enabledNode = nodePlugins.where((p) => p.enabled).length;
+    if (nodePlugins.isNotEmpty) {
+      return '节点 $enabledNode 个运行 · 市场';
+    }
+    return '本地 ${pluginPrefs.enabledCount}/3 · 官方市场';
   }
 
   @override
   Widget build(BuildContext context) {
     MobileTheme.watch(context);
     final (sseLabel, sseColor) = _sseStatusInfo();
+    final quickPlugins = nodePlugins
+        .where((p) => p.supportsStandaloneView && !p.hasNativeMobileSupport)
+        .toList(growable: false);
+
+    // 决定 2×2 高频宫格的 4 个格子，保证在任意配置下无空洞、不重复
+    final styleInBento = onOpenStyleMirror != null && onOpenPetSheet == null;
+    final webInBento =
+        onOpenPluginManager == null && onOpenPetSheet == null && !styleInBento;
 
     return Scaffold(
       backgroundColor: MobileTheme.bg,
@@ -210,109 +242,23 @@ class MoreTab extends StatelessWidget {
         ],
       ),
       body: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 4, 16, 32),
+        padding: const EdgeInsets.fromLTRB(16, 4, 16, 36),
         children: [
+          // ── 顶部当前节点 Hero 卡片 ──
           _buildHeroNodeCard(sseColor),
-          const SizedBox(height: 20),
+          const SizedBox(height: 14),
 
-          // ── 分组 1：智能与监控 ──
-          _SectionHeader(
-            title: '智能与监控',
-            trailing: GestureDetector(
-              onTap: loadingUsage ? null : onRefreshUsage,
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (loadingUsage)
-                    SizedBox(
-                      width: 12,
-                      height: 12,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 1.8,
-                        color: MobileTheme.accent,
-                      ),
-                    )
-                  else
-                    Icon(
-                      Icons.refresh_rounded,
-                      size: 14,
-                      color: MobileTheme.accent,
-                    ),
-                  const SizedBox(width: 3),
-                  Text(
-                    loadingUsage
-                        ? '刷新中'
-                        : (usage?.fetchedLocal.isNotEmpty == true
-                            ? '刷新 · ${usage!.fetchedLocal}'
-                            : '刷新额度'),
-                    style: TextStyle(
-                      fontSize: 11.5,
-                      fontWeight: FontWeight.w500,
-                      color: MobileTheme.accent,
-                    ),
-                  ),
-                ],
-              ),
-            ),
+          // ── 核心高频 2×2 Bento 快捷宫格 ──
+          _buildQuickBentoGrid(
+            styleInBento: styleInBento,
+            webInBento: webInBento,
           ),
-          _InsetGroup(
-            children: [
-              _SettingsRow(
-                icon: Icons.bar_chart_rounded,
-                iconBg: const Color(0xFF007AFF),
-                title: '额度监控',
-                subtitle: _usageSummaryLine(),
-                subtitleColor:
-                    usage?.lowAlert == true ? MobileTheme.coral : null,
-                trailing: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    if (pluginPrefs.tokenReceiptEnabled) ...[
-                      GestureDetector(
-                        onTap: onOpenTokenReceipt,
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 9,
-                            vertical: 5,
-                          ),
-                          decoration: BoxDecoration(
-                            color: MobileTheme.accentBg,
-                            borderRadius: BorderRadius.circular(8),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(
-                                Icons.receipt_long_rounded,
-                                size: 13.5,
-                                color: MobileTheme.accent,
-                              ),
-                              const SizedBox(width: 4),
-                              Text(
-                                '小票',
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w700,
-                                  color: MobileTheme.accent,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 4),
-                    ],
-                    Icon(
-                      Icons.chevron_right_rounded,
-                      size: 19,
-                      color: MobileTheme.textMuted.withValues(alpha: 0.7),
-                    ),
-                  ],
-                ),
-                onTap: onOpenDetailedUsage,
-              ),
-              if (onOpenStyleMirror != null) ...[
-                _InsetDivider(),
+
+          // 若思维镜像未占入宫格（因为灵宠已占第 4 格），以紧凑单行卡紧跟展示
+          if (onOpenStyleMirror != null && !styleInBento) ...[
+            const SizedBox(height: 10),
+            _InsetGroup(
+              children: [
                 _SettingsRow(
                   icon: Icons.psychology_alt_rounded,
                   iconBg: const Color(0xFF5856D6),
@@ -324,77 +270,18 @@ class MoreTab extends StatelessWidget {
                   onTap: onOpenStyleMirror,
                 ),
               ],
-              if (onOpenPetSheet != null) ...[
-                _InsetDivider(),
-                _SettingsRow(
-                  icon: Icons.pets_rounded,
-                  iconBg: const Color(0xFF32ADE6),
-                  title: '大肥鱼灵宠与天气',
-                  subtitle: _petSummaryLine(),
-                  trailingValue: petState != null
-                      ? '♥ ${petState!.vitals.affection}'
-                      : null,
-                  onTap: onOpenPetSheet,
-                ),
-              ],
-              if (onOpenPluginManager != null) ...[
-                _InsetDivider(),
-                _SettingsRow(
-                  icon: Icons.extension_rounded,
-                  iconBg: const Color(0xFFAF52DE),
-                  title: '插件管理',
-                  subtitle: '插件市场浏览、本地开关与节点热装/启停',
-                  trailingValue: '${pluginPrefs.enabledCount}/3 已开',
-                  onTap: onOpenPluginManager,
-                ),
-                if (onOpenStandalonePlugin != null)
-                  ..._buildQuickPluginLaunchStrip(),
-              ],
-              _InsetDivider(),
-              _SettingsRow(
-                icon: Icons.mail_rounded,
-                iconBg: const Color(0xFFFF9500),
-                title: '跨节点站内信',
-                subtitle: a2aUnreadCount > 0
-                    ? '$a2aUnreadCount 条未读来信'
-                    : 'A2A 节点消息收件箱',
-                trailing: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    if (a2aUnreadCount > 0)
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 7,
-                          vertical: 2,
-                        ),
-                        decoration: BoxDecoration(
-                          color: MobileTheme.coral,
-                          borderRadius: BorderRadius.circular(999),
-                        ),
-                        child: Text(
-                          '$a2aUnreadCount',
-                          style: const TextStyle(
-                            fontSize: 11.5,
-                            fontWeight: FontWeight.w700,
-                            color: Colors.white,
-                          ),
-                        ),
-                      ),
-                    const SizedBox(width: 4),
-                    Icon(
-                      Icons.chevron_right_rounded,
-                      size: 19,
-                      color: MobileTheme.textMuted.withValues(alpha: 0.7),
-                    ),
-                  ],
-                ),
-                onTap: onOpenA2AInbox,
-              ),
-            ],
-          ),
+            ),
+          ],
+
+          // ── 独立全宽「已装扩展 · 快捷打开」卡片 ──
+          if (onOpenStandalonePlugin != null && quickPlugins.isNotEmpty) ...[
+            const SizedBox(height: 16),
+            _buildQuickPluginsCard(quickPlugins),
+          ],
+
           const SizedBox(height: 20),
 
-          // ── 分组 2：外观主题 ──
+          // ── 分组 1：外观主题 ──
           _SectionHeader(
             title: '外观主题',
             trailing: Text(
@@ -409,8 +296,8 @@ class MoreTab extends StatelessWidget {
           _buildThemeSelectorCard(),
           const SizedBox(height: 20),
 
-          // ── 分组 3：通知与更新 ──
-          const _SectionHeader(title: '通知与更新'),
+          // ── 分组 2：消息通知与保活（独立清爽短组） ──
+          const _SectionHeader(title: '消息通知与保活'),
           _InsetGroup(
             children: [
               _SettingsSwitchRow(
@@ -427,7 +314,7 @@ class MoreTab extends StatelessWidget {
                   icon: Icons.battery_charging_full_rounded,
                   iconBg: const Color(0xFF34C759),
                   title: '后台防杀与电池白名单',
-                  subtitle: '小米/华为/OPPO 等机型建议忽略电池优化',
+                  subtitle: '国产机型建议开启忽略电池优化',
                   trailingValue: batteryExempt == true
                       ? '已豁免'
                       : batteryExempt == false
@@ -448,18 +335,44 @@ class MoreTab extends StatelessWidget {
                 title: '发送测试通知',
                 onTap: onTestNotification,
               ),
-              _InsetDivider(),
+            ],
+          ),
+          const SizedBox(height: 20),
+
+          // ── 分组 3：应用更新（OTA，独立清爽短组） ──
+          _SectionHeader(
+            title: '应用更新（OTA）',
+            trailing: Text(
+              'v${appVersion.versionName}',
+              style: TextStyle(
+                fontSize: 11.5,
+                fontWeight: FontWeight.w500,
+                color: MobileTheme.textMuted,
+              ),
+            ),
+          ),
+          _InsetGroup(
+            children: [
               _SettingsRow(
-                icon: Icons.cloud_download_rounded,
-                iconBg: const Color(0xFF32ADE6),
-                title: 'OTA 更新源',
-                subtitle: otaManifestUrl.isNotEmpty
-                    ? otaManifestUrl
-                    : '未配置，点击填入自有服务器地址',
-                trailingValue: otaManifestUrl.isNotEmpty ? '已配置' : '未配置',
-                trailingValueColor:
-                    otaManifestUrl.isNotEmpty ? MobileTheme.jade : null,
-                onTap: onConfigureOtaUrl,
+                icon: Icons.system_update_alt_rounded,
+                iconBg: const Color(0xFF5856D6),
+                title: checkingOta ? '正在检查新版本…' : '立即检查更新',
+                subtitle: '在线下载正式签名包并校验 SHA-256',
+                trailing: checkingOta
+                    ? SizedBox(
+                        width: 17,
+                        height: 17,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: MobileTheme.accent,
+                        ),
+                      )
+                    : Icon(
+                        Icons.chevron_right_rounded,
+                        size: 19,
+                        color: MobileTheme.textMuted.withValues(alpha: 0.7),
+                      ),
+                onTap: checkingOta ? null : onCheckOtaUpdate,
               ),
               _InsetDivider(),
               _SettingsSwitchRow(
@@ -471,54 +384,33 @@ class MoreTab extends StatelessWidget {
               ),
               _InsetDivider(),
               _SettingsRow(
-                icon: Icons.system_update_alt_rounded,
-                iconBg: const Color(0xFF5856D6),
-                title: checkingOta ? '正在检查新版本…' : '立即检查更新',
-                trailing: checkingOta
-                    ? SizedBox(
-                        width: 17,
-                        height: 17,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2,
-                          color: MobileTheme.accent,
-                        ),
-                      )
-                    : Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(
-                            'v${appVersion.versionName}',
-                            style: TextStyle(
-                              fontSize: 13,
-                              color: MobileTheme.textMuted,
-                            ),
-                          ),
-                          const SizedBox(width: 2),
-                          Icon(
-                            Icons.chevron_right_rounded,
-                            size: 19,
-                            color: MobileTheme.textMuted.withValues(alpha: 0.7),
-                          ),
-                        ],
-                      ),
-                onTap: checkingOta ? null : onCheckOtaUpdate,
+                icon: Icons.cloud_download_rounded,
+                iconBg: const Color(0xFF32ADE6),
+                title: 'OTA 更新源',
+                subtitle: _compactOtaSourceLabel(),
+                trailingValue: otaManifestUrl.isNotEmpty ? '已配置' : '未配置',
+                trailingValueColor:
+                    otaManifestUrl.isNotEmpty ? MobileTheme.jade : null,
+                onTap: onConfigureOtaUrl,
               ),
             ],
           ),
           const SizedBox(height: 20),
 
-          // ── 分组 4：更多功能 ──
-          const _SectionHeader(title: '更多功能'),
+          // ── 分组 4：网页与存储 ──
+          const _SectionHeader(title: '网页与存储'),
           _InsetGroup(
             children: [
-              _SettingsRow(
-                icon: Icons.public_rounded,
-                iconBg: const Color(0xFF30B0C7),
-                title: '完整网页版工作台',
-                subtitle: '插件、语音通话、画廊等全量功能',
-                onTap: onOpenWebFallback,
-              ),
-              _InsetDivider(),
+              if (!webInBento) ...[
+                _SettingsRow(
+                  icon: Icons.public_rounded,
+                  iconBg: const Color(0xFF30B0C7),
+                  title: '完整网页版工作台',
+                  subtitle: '语音通话、画廊等全量桌面网页能力',
+                  onTap: onOpenWebFallback,
+                ),
+                _InsetDivider(),
+              ],
               _SettingsRow(
                 icon: Icons.open_in_browser_rounded,
                 iconBg: const Color(0xFF8E8E93),
@@ -535,22 +427,13 @@ class MoreTab extends StatelessWidget {
                   }
                 },
               ),
-              _InsetDivider(),
-              _SettingsRow(
-                icon: Icons.sync_rounded,
-                iconBg: const Color(0xFF34C759),
-                title: '重新连接实时流',
-                trailingValue: sseLabel,
-                trailingValueColor: sseColor,
-                onTap: onReconnect,
-              ),
               if (onOpenCacheManager != null) ...[
                 _InsetDivider(),
                 _SettingsRow(
                   icon: Icons.cleaning_services_rounded,
                   iconBg: const Color(0xFFFF9500),
                   title: '存储与缓存管理',
-                  subtitle: '查看灵宠素材、网页与图片缓存占用',
+                  subtitle: '灵宠素材、网页临时数据与图片缓存',
                   trailingValue: cacheSizeLabel,
                   onTap: onOpenCacheManager,
                 ),
@@ -573,31 +456,32 @@ class MoreTab extends StatelessWidget {
     );
   }
 
-  List<Widget> _buildQuickPluginLaunchStrip() {
-    final quickPlugins = nodePlugins
-        .where((p) => p.supportsStandaloneView && !p.hasNativeMobileSupport)
-        .toList(growable: false);
-    if (quickPlugins.isEmpty) return const <Widget>[];
-    return <Widget>[
-      Padding(
-        padding: const EdgeInsets.fromLTRB(56, 0, 14, 11),
-        child: SizedBox(
-          height: 30,
-          child: ListView.separated(
-            scrollDirection: Axis.horizontal,
-            itemCount: quickPlugins.length,
-            separatorBuilder: (_, _) => const SizedBox(width: 7),
-            itemBuilder: (_, idx) {
-              final p = quickPlugins[idx];
-              return GestureDetector(
+  Widget _buildQuickBentoGrid({
+    required bool styleInBento,
+    required bool webInBento,
+  }) {
+    final tiles = <Widget>[
+      // 1. 额度监控（带「小票」快捷胶囊 + 轻点刷新）
+      _BentoCard(
+        icon: Icons.bar_chart_rounded,
+        iconBg: const Color(0xFF007AFF),
+        title: '额度监控',
+        subtitle: _usageSummaryLine(),
+        subtitleColor: usage?.lowAlert == true ? MobileTheme.coral : null,
+        onTap: onOpenDetailedUsage,
+        topRight: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (pluginPrefs.tokenReceiptEnabled)
+              GestureDetector(
                 onTap: () {
                   HapticFeedback.selectionClick();
-                  onOpenStandalonePlugin?.call(p);
+                  onOpenTokenReceipt();
                 },
                 child: Container(
                   padding: const EdgeInsets.symmetric(
-                    horizontal: 10,
-                    vertical: 5,
+                    horizontal: 8,
+                    vertical: 4,
                   ),
                   decoration: BoxDecoration(
                     color: MobileTheme.accentBg,
@@ -607,28 +491,262 @@ class MoreTab extends StatelessWidget {
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       Icon(
-                        _quickPluginIcon(p.id),
-                        size: 13,
+                        Icons.receipt_long_rounded,
+                        size: 12,
                         color: MobileTheme.accent,
                       ),
-                      const SizedBox(width: 4.5),
+                      const SizedBox(width: 3),
                       Text(
-                        p.name,
+                        '小票',
                         style: TextStyle(
-                          fontSize: 11.8,
-                          fontWeight: FontWeight.w600,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
                           color: MobileTheme.accent,
                         ),
                       ),
                     ],
                   ),
                 ),
-              );
-            },
-          ),
+              )
+            else
+              GestureDetector(
+                onTap: loadingUsage ? null : onRefreshUsage,
+                child: loadingUsage
+                    ? SizedBox(
+                        width: 13,
+                        height: 13,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 1.8,
+                          color: MobileTheme.accent,
+                        ),
+                      )
+                    : Icon(
+                        Icons.refresh_rounded,
+                        size: 16,
+                        color: MobileTheme.textMuted,
+                      ),
+              ),
+          ],
         ),
       ),
+
+      // 2. 跨节点站内信
+      _BentoCard(
+        icon: Icons.mail_rounded,
+        iconBg: const Color(0xFFFF9500),
+        title: '跨节点站内信',
+        subtitle: a2aUnreadCount > 0 ? '$a2aUnreadCount 条未读来信' : 'A2A 消息收件箱',
+        subtitleColor: a2aUnreadCount > 0 ? MobileTheme.coral : null,
+        onTap: onOpenA2AInbox,
+        topRight: a2aUnreadCount > 0
+            ? Container(
+                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                decoration: BoxDecoration(
+                  color: MobileTheme.coral,
+                  borderRadius: BorderRadius.circular(999),
+                ),
+                child: Text(
+                  '$a2aUnreadCount',
+                  style: const TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w700,
+                    color: Colors.white,
+                  ),
+                ),
+              )
+            : null,
+      ),
+
+      // 3. 插件管理（若传入）
+      if (onOpenPluginManager != null)
+        _BentoCard(
+          icon: Icons.extension_rounded,
+          iconBg: const Color(0xFFAF52DE),
+          title: '插件管理',
+          subtitle: _pluginCompactLine(),
+          onTap: onOpenPluginManager!,
+          topRight: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 6.5, vertical: 2.5),
+            decoration: BoxDecoration(
+              color: MobileTheme.bgSubtle,
+              borderRadius: BorderRadius.circular(999),
+            ),
+            child: Text(
+              '${pluginPrefs.enabledCount}/3',
+              style: TextStyle(
+                fontSize: 10.5,
+                fontWeight: FontWeight.w700,
+                color: MobileTheme.textMuted,
+              ),
+            ),
+          ),
+        ),
+
+      // 4. 大肥鱼灵宠（若开启）或思维镜像（无灵宠时补位）或网页版（保底）
+      if (onOpenPetSheet != null)
+        _BentoCard(
+          icon: Icons.pets_rounded,
+          iconBg: const Color(0xFF32ADE6),
+          title: '大肥鱼灵宠',
+          subtitle: _petCompactLine(),
+          onTap: onOpenPetSheet!,
+          topRight: petState != null
+              ? Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 6.5, vertical: 2.5),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF32ADE6).withValues(alpha: 0.13),
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                  child: Text(
+                    '♥ ${petState!.vitals.affection}',
+                    style: const TextStyle(
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w700,
+                      color: Color(0xFF0A84FF),
+                    ),
+                  ),
+                )
+              : null,
+        )
+      else if (styleInBento)
+        _BentoCard(
+          icon: Icons.psychology_alt_rounded,
+          iconBg: const Color(0xFF5856D6),
+          title: '思维镜像与预测',
+          subtitle: _styleMirrorSummaryLine(),
+          onTap: onOpenStyleMirror!,
+          topRight: styleMirror != null
+              ? Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 6.5, vertical: 2.5),
+                  decoration: BoxDecoration(
+                    color: MobileTheme.bgSubtle,
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                  child: Text(
+                    'v${styleMirror!.profile.version}',
+                    style: TextStyle(
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w700,
+                      color: MobileTheme.textMuted,
+                    ),
+                  ),
+                )
+              : null,
+        ),
     ];
+
+    if (webInBento || tiles.length.isOdd) {
+      tiles.add(
+        _BentoCard(
+          icon: Icons.public_rounded,
+          iconBg: const Color(0xFF30B0C7),
+          title: '完整网页版',
+          subtitle: '语音与画廊全量版',
+          onTap: onOpenWebFallback,
+        ),
+      );
+    }
+
+    final rows = <Widget>[];
+    for (var i = 0; i < tiles.length; i += 2) {
+      if (i > 0) rows.add(const SizedBox(height: 10));
+      rows.add(
+        Row(
+          children: [
+            Expanded(child: tiles[i]),
+            const SizedBox(width: 10),
+            Expanded(
+              child: i + 1 < tiles.length ? tiles[i + 1] : const SizedBox.shrink(),
+            ),
+          ],
+        ),
+      );
+    }
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: rows,
+    );
+  }
+
+  Widget _buildQuickPluginsCard(List<PluginRecord> quickPlugins) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _SectionHeader(
+          title: '已装扩展 · 一键打开',
+          trailing: onOpenPluginManager != null
+              ? GestureDetector(
+                  onTap: onOpenPluginManager,
+                  child: Text(
+                    '插件市场 ›',
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w600,
+                      color: MobileTheme.accent,
+                    ),
+                  ),
+                )
+              : null,
+        ),
+        _InsetGroup(
+          children: [
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+              child: SizedBox(
+                height: 34,
+                child: ListView.separated(
+                  scrollDirection: Axis.horizontal,
+                  itemCount: quickPlugins.length,
+                  separatorBuilder: (_, _) => const SizedBox(width: 8),
+                  itemBuilder: (_, idx) {
+                    final p = quickPlugins[idx];
+                    return Material(
+                      color: MobileTheme.accentBg,
+                      borderRadius: BorderRadius.circular(10),
+                      clipBehavior: Clip.antiAlias,
+                      child: InkWell(
+                        onTap: () {
+                          HapticFeedback.selectionClick();
+                          onOpenStandalonePlugin?.call(p);
+                        },
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 11,
+                            vertical: 7,
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                _quickPluginIcon(p.id),
+                                size: 14.5,
+                                color: MobileTheme.accent,
+                              ),
+                              const SizedBox(width: 5.5),
+                              Text(
+                                p.name,
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w600,
+                                  color: MobileTheme.accent,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
   }
 
   IconData _quickPluginIcon(String id) => switch (id) {
@@ -671,15 +789,15 @@ class MoreTab extends StatelessWidget {
       child: Column(
         children: [
           Padding(
-            padding: const EdgeInsets.fromLTRB(14, 14, 12, 12),
+            padding: const EdgeInsets.fromLTRB(14, 13, 12, 12),
             child: Row(
               children: [
                 Stack(
                   clipBehavior: Clip.none,
                   children: [
                     Container(
-                      width: 48,
-                      height: 48,
+                      width: 46,
+                      height: 46,
                       decoration: BoxDecoration(
                         borderRadius: BorderRadius.circular(12),
                         border: Border.all(
@@ -690,8 +808,8 @@ class MoreTab extends StatelessWidget {
                       clipBehavior: Clip.antiAlias,
                       child: Image.asset(
                         'assets/icon/app_icon_ui.png',
-                        width: 48,
-                        height: 48,
+                        width: 46,
+                        height: 46,
                         cacheWidth: 144,
                         fit: BoxFit.cover,
                         errorBuilder: (_, _, _) => Container(
@@ -738,15 +856,40 @@ class MoreTab extends StatelessWidget {
                           color: MobileTheme.text,
                         ),
                       ),
-                      const SizedBox(height: 2),
-                      Text(
-                        '${node.mode.label} · ${node.normalizedBaseUrl}',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: MobileTheme.textMuted,
-                        ),
+                      const SizedBox(height: 3),
+                      Row(
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 5.5,
+                              vertical: 1,
+                            ),
+                            decoration: BoxDecoration(
+                              color: MobileTheme.bgSubtle,
+                              borderRadius: BorderRadius.circular(5),
+                            ),
+                            child: Text(
+                              node.mode.label,
+                              style: TextStyle(
+                                fontSize: 10.2,
+                                fontWeight: FontWeight.w600,
+                                color: MobileTheme.textSoft,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              _compactNodeHost(),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 11.8,
+                                color: MobileTheme.textMuted,
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
                     ],
                   ),
@@ -766,7 +909,7 @@ class MoreTab extends StatelessWidget {
                       child: Text(
                         '切换节点',
                         style: TextStyle(
-                          fontSize: 12.5,
+                          fontSize: 12.2,
                           fontWeight: FontWeight.w600,
                           color: MobileTheme.accent,
                         ),
@@ -785,7 +928,7 @@ class MoreTab extends StatelessWidget {
             color: MobileTheme.border,
           ),
           Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8.5),
             child: Row(
               children: [
                 Expanded(
@@ -884,6 +1027,99 @@ class MoreTab extends StatelessWidget {
   }
 }
 
+class _BentoCard extends StatelessWidget {
+  const _BentoCard({
+    required this.icon,
+    required this.iconBg,
+    required this.title,
+    required this.subtitle,
+    required this.onTap,
+    this.subtitleColor,
+    this.topRight,
+  });
+
+  final IconData icon;
+  final Color iconBg;
+  final String title;
+  final String subtitle;
+  final Color? subtitleColor;
+  final Widget? topRight;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      decoration: BoxDecoration(
+        color: MobileTheme.bgCard,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(
+          color: MobileTheme.isDark
+              ? MobileTheme.border
+              : MobileTheme.border.withValues(alpha: 0.65),
+          width: 0.8,
+        ),
+        boxShadow: MobileTheme.isDark
+            ? null
+            : [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: 0.025),
+                  blurRadius: 10,
+                  offset: const Offset(0, 2),
+                ),
+              ],
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Material(
+        type: MaterialType.transparency,
+        child: InkWell(
+          onTap: () {
+            HapticFeedback.selectionClick();
+            onTap();
+          },
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(12, 11, 11, 11),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Row(
+                  children: [
+                    _IconBadge(icon: icon, bgColor: iconBg),
+                    const Spacer(),
+                    ?topRight,
+                  ],
+                ),
+                const SizedBox(height: 10),
+                Text(
+                  title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 14.2,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: -0.1,
+                    color: MobileTheme.text,
+                  ),
+                ),
+                const SizedBox(height: 2.5),
+                Text(
+                  subtitle,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    color: subtitleColor ?? MobileTheme.textMuted,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _ThemeOptionTile extends StatelessWidget {
   const _ThemeOptionTile({
     required this.mode,
@@ -935,7 +1171,7 @@ class _ThemeOptionTile extends StatelessWidget {
         children: [
           AnimatedContainer(
             duration: const Duration(milliseconds: 180),
-            height: 52,
+            height: 50,
             decoration: BoxDecoration(
               color: bg,
               borderRadius: BorderRadius.circular(11),
@@ -1187,7 +1423,6 @@ class _SettingsRow extends StatelessWidget {
     required this.iconBg,
     required this.title,
     this.subtitle,
-    this.subtitleColor,
     this.trailingValue,
     this.trailingValueColor,
     this.trailing,
@@ -1198,7 +1433,6 @@ class _SettingsRow extends StatelessWidget {
   final Color iconBg;
   final String title;
   final String? subtitle;
-  final Color? subtitleColor;
   final String? trailingValue;
   final Color? trailingValueColor;
   final Widget? trailing;
@@ -1211,7 +1445,7 @@ class _SettingsRow extends StatelessWidget {
       child: Padding(
         padding: EdgeInsets.symmetric(
           horizontal: 14,
-          vertical: subtitle != null ? 10.5 : 12.5,
+          vertical: subtitle != null ? 10 : 12,
         ),
         child: Row(
           children: [
@@ -1240,7 +1474,7 @@ class _SettingsRow extends StatelessWidget {
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
                         fontSize: 12,
-                        color: subtitleColor ?? MobileTheme.textMuted,
+                        color: MobileTheme.textMuted,
                       ),
                     ),
                   ],

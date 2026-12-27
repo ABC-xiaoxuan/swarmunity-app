@@ -16,7 +16,7 @@ Swarmunity 原生自带优秀的 Web 移动端界面，但在手机浏览器里�
 
 ---
 
-## 核心特性（v1.13.0）
+## 核心特性（v1.13.1）
 
 | 模块 | 能力说明 |
 | --- | --- |
@@ -47,7 +47,7 @@ Swarmunity 原生自带优秀的 Web 移动端界面，但在手机浏览器里�
 - 上游服务端仓库：**[https://github.com/swfly/Swarmunity](https://github.com/swfly/Swarmunity)**
 
 ### 2. 下载并安装 Android 客户端
-前往本仓库 **[Releases](https://github.com/ABC-xiaoxuan/swarmunity-app/releases)** 下载最新正式签名的 `swarmunity-v1.13.0-arm64.apk`（arm64 瘦身包，约 9.8 MB）安装到 Android 7.0+ 手机：
+前往本仓库 **[Releases](https://github.com/ABC-xiaoxuan/swarmunity-app/releases)** 下载最新正式签名的 `swarmunity-v1.13.1-arm64.apk`（arm64 瘦身包，约 9.8 MB）安装到 Android 7.0+ 手机：
 1. 首次安装按系统提示允许「安装未知来源应用」；
 2. 打开 App → 点击右上角 **「添加节点」**：
    - **☁️ Swarmunity Plus 模式**：填写 `smucloud.com` 官网用户名/邮箱与密码即可自动免登进入云端工作台；
