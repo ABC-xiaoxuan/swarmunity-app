@@ -75,6 +75,7 @@ class _WorkbenchTabState extends State<WorkbenchTab> {
   final TextEditingController _searchCtrl = TextEditingController();
   String _query = '';
   final Set<String> _busyIds = <String>{};
+  String? _openSwipeWorkId;
 
   // 缓存筛选与排序结果：仅在 snapshot 引用、筛选条件或关键词变化时重算，避免每次滚动/局部刷帧重复排序与拼串
   DashboardSnapshot? _cachedSnapRef;
@@ -456,7 +457,10 @@ class _WorkbenchTabState extends State<WorkbenchTab> {
                     warn: attnCount > 0,
                     onTap: () {
                       HapticFeedback.selectionClick();
-                      setState(() => _filter = _InboxFilter.attention);
+                      setState(() {
+                        _openSwipeWorkId = null;
+                        _filter = _InboxFilter.attention;
+                      });
                     },
                   ),
                   _FilterChip(
@@ -464,7 +468,10 @@ class _WorkbenchTabState extends State<WorkbenchTab> {
                     selected: _filter == _InboxFilter.active,
                     onTap: () {
                       HapticFeedback.selectionClick();
-                      setState(() => _filter = _InboxFilter.active);
+                      setState(() {
+                        _openSwipeWorkId = null;
+                        _filter = _InboxFilter.active;
+                      });
                     },
                   ),
                   _FilterChip(
@@ -473,7 +480,10 @@ class _WorkbenchTabState extends State<WorkbenchTab> {
                     selected: _filter == _InboxFilter.running,
                     onTap: () {
                       HapticFeedback.selectionClick();
-                      setState(() => _filter = _InboxFilter.running);
+                      setState(() {
+                        _openSwipeWorkId = null;
+                        _filter = _InboxFilter.running;
+                      });
                     },
                   ),
                   _FilterChip(
@@ -482,7 +492,10 @@ class _WorkbenchTabState extends State<WorkbenchTab> {
                     selected: _filter == _InboxFilter.collab,
                     onTap: () {
                       HapticFeedback.selectionClick();
-                      setState(() => _filter = _InboxFilter.collab);
+                      setState(() {
+                        _openSwipeWorkId = null;
+                        _filter = _InboxFilter.collab;
+                      });
                     },
                   ),
                   _FilterChip(
@@ -490,7 +503,10 @@ class _WorkbenchTabState extends State<WorkbenchTab> {
                     selected: _filter == _InboxFilter.ideas,
                     onTap: () {
                       HapticFeedback.selectionClick();
-                      setState(() => _filter = _InboxFilter.ideas);
+                      setState(() {
+                        _openSwipeWorkId = null;
+                        _filter = _InboxFilter.ideas;
+                      });
                     },
                   ),
                   _FilterChip(
@@ -499,7 +515,10 @@ class _WorkbenchTabState extends State<WorkbenchTab> {
                     selected: _filter == _InboxFilter.hibernated,
                     onTap: () {
                       HapticFeedback.selectionClick();
-                      setState(() => _filter = _InboxFilter.hibernated);
+                      setState(() {
+                        _openSwipeWorkId = null;
+                        _filter = _InboxFilter.hibernated;
+                      });
                     },
                   ),
                   _FilterChip(
@@ -605,7 +624,14 @@ class _WorkbenchTabState extends State<WorkbenchTab> {
                                   ),
                                 ],
                               )
-                            : ListView.builder(
+                            : NotificationListener<ScrollStartNotification>(
+                                onNotification: (_) {
+                                  if (_openSwipeWorkId != null) {
+                                    setState(() => _openSwipeWorkId = null);
+                                  }
+                                  return false;
+                                },
+                                child: ListView.builder(
                                 controller: widget.scrollController,
                                 addAutomaticKeepAlives: false,
                                 padding:
@@ -643,6 +669,8 @@ class _WorkbenchTabState extends State<WorkbenchTab> {
                                   final itemIdx =
                                       extIdx - visibleJoinedCollab.length;
                                   final it = filtered[itemIdx];
+                                  final isSwipeOpen =
+                                      _openSwipeWorkId == it.workId;
                                   final row = RepaintBoundary(
                                     child: _InboxRow(
                                       item: it,
@@ -652,64 +680,223 @@ class _WorkbenchTabState extends State<WorkbenchTab> {
                                               .collabMap[it.workId]?.isCollab ==
                                           true,
                                       busy: _busyIds.contains(it.workId),
-                                      onTap: () => widget.onOpenSession(it),
+                                      onTap: () {
+                                        if (_openSwipeWorkId != null) {
+                                          setState(
+                                              () => _openSwipeWorkId = null);
+                                          return;
+                                        }
+                                        widget.onOpenSession(it);
+                                      },
                                       onWake: () => _wakeItem(it),
                                     ),
                                   );
                                   if (it.isManual) return row;
-                                  return Dismissible(
+                                  return _SwipeActionRow(
                                     key: ValueKey('swipe-${it.workId}'),
-                                    direction: DismissDirection.endToStart,
-                                    confirmDismiss: (_) async {
+                                    isOpen: isSwipeOpen,
+                                    actionLabel: it.isHibernated ? '唤醒' : '休眠',
+                                    actionIcon: it.isHibernated
+                                        ? Icons.bolt_rounded
+                                        : Icons.bedtime_outlined,
+                                    actionColor: it.isHibernated
+                                        ? MobileTheme.accent
+                                        : const Color(0xFF6366F1),
+                                    onOpenChanged: (opened) {
+                                      if (opened) {
+                                        if (_openSwipeWorkId != it.workId) {
+                                          setState(() =>
+                                              _openSwipeWorkId = it.workId);
+                                        }
+                                      } else if (_openSwipeWorkId ==
+                                          it.workId) {
+                                        setState(() => _openSwipeWorkId = null);
+                                      }
+                                    },
+                                    onActionTap: () async {
+                                      setState(() => _openSwipeWorkId = null);
                                       if (it.isHibernated) {
                                         await _wakeItem(it);
                                       } else {
                                         await _hibernateItem(it);
                                       }
-                                      return false;
                                     },
-                                    background: Container(
-                                      margin: const EdgeInsets.only(bottom: 9),
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 18,
-                                      ),
-                                      decoration: BoxDecoration(
-                                        color: it.isHibernated
-                                            ? MobileTheme.accent
-                                            : const Color(0xFF6366F1),
-                                        borderRadius: BorderRadius.circular(15),
-                                      ),
-                                      alignment: Alignment.centerRight,
-                                      child: Row(
-                                        mainAxisSize: MainAxisSize.min,
-                                        children: [
-                                          Icon(
-                                            it.isHibernated
-                                                ? Icons.bolt_rounded
-                                                : Icons.bedtime_outlined,
-                                            color: Colors.white,
-                                            size: 18,
-                                          ),
-                                          const SizedBox(width: 4),
-                                          Text(
-                                            it.isHibernated ? '唤醒' : '休眠',
-                                            style: const TextStyle(
-                                              fontSize: 13,
-                                              fontWeight: FontWeight.w700,
-                                              color: Colors.white,
-                                            ),
-                                          ),
-                                        ],
-                                      ),
-                                    ),
                                     child: row,
                                   );
                                 },
                               ),
+                            ),
               ),
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+/// iOS / 微信风格可停靠双向滑动操作行：
+/// - 左滑停靠露出「休眠/唤醒」按钮，**绝不因滑动直接触发误休眠**；
+/// - 滑开后可随时右滑顺滑关回，或点击卡片/滚动列表自动收起；
+/// - 仅在明确点击露出的操作按钮时触发休眠或唤醒。
+class _SwipeActionRow extends StatefulWidget {
+  const _SwipeActionRow({
+    super.key,
+    required this.isOpen,
+    required this.actionLabel,
+    required this.actionIcon,
+    required this.actionColor,
+    required this.onOpenChanged,
+    required this.onActionTap,
+    required this.child,
+  });
+
+  final bool isOpen;
+  final String actionLabel;
+  final IconData actionIcon;
+  final Color actionColor;
+  final ValueChanged<bool> onOpenChanged;
+  final VoidCallback onActionTap;
+  final Widget child;
+
+  @override
+  State<_SwipeActionRow> createState() => _SwipeActionRowState();
+}
+
+class _SwipeActionRowState extends State<_SwipeActionRow>
+    with SingleTickerProviderStateMixin {
+  static const double _actionWidth = 82.0;
+  static const double _maxOverscroll = 18.0;
+
+  late final AnimationController _animCtrl;
+  Animation<double>? _offsetAnim;
+  double _offset = 0.0; // 0.0（收起） ~ -_actionWidth（展开）
+
+  @override
+  void initState() {
+    super.initState();
+    _animCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 190),
+    )..addListener(() {
+        final anim = _offsetAnim;
+        if (anim != null && mounted) {
+          setState(() => _offset = anim.value);
+        }
+      });
+    if (widget.isOpen) {
+      _offset = -_actionWidth;
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant _SwipeActionRow oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.isOpen != widget.isOpen) {
+      _animateTo(widget.isOpen ? -_actionWidth : 0.0);
+    }
+  }
+
+  @override
+  void dispose() {
+    _animCtrl.dispose();
+    super.dispose();
+  }
+
+  void _animateTo(double target) {
+    _animCtrl.stop();
+    _offsetAnim = Tween<double>(begin: _offset, end: target).animate(
+      CurvedAnimation(parent: _animCtrl, curve: Curves.easeOutCubic),
+    );
+    _animCtrl.forward(from: 0.0);
+  }
+
+  void _onDragStart(DragStartDetails _) {
+    _animCtrl.stop();
+  }
+
+  void _onDragUpdate(DragUpdateDetails details) {
+    final dx = details.delta.dx;
+    double next = _offset + dx;
+    if (next > 0) {
+      next = 0;
+    } else if (next < -_actionWidth) {
+      // 超出按钮宽度后施加柔和阻尼，方便继续轻拉但不会滑出屏幕
+      final extra = (-_actionWidth - next) * 0.25;
+      next = -(_actionWidth + extra.clamp(0.0, _maxOverscroll));
+    }
+    if (next != _offset) {
+      setState(() => _offset = next);
+    }
+  }
+
+  void _onDragEnd(DragEndDetails details) {
+    final vx = details.primaryVelocity ?? 0.0;
+    final shouldOpen = vx < -220
+        ? true
+        : (vx > 220 ? false : _offset < -_actionWidth * 0.42);
+    final target = shouldOpen ? -_actionWidth : 0.0;
+    _animateTo(target);
+    if (shouldOpen != widget.isOpen) {
+      HapticFeedback.selectionClick();
+      widget.onOpenChanged(shouldOpen);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final revealed = (-_offset).clamp(0.0, _actionWidth + _maxOverscroll);
+    return GestureDetector(
+      behavior: HitTestBehavior.translucent,
+      onHorizontalDragStart: _onDragStart,
+      onHorizontalDragUpdate: _onDragUpdate,
+      onHorizontalDragEnd: _onDragEnd,
+      child: Stack(
+        alignment: Alignment.centerRight,
+        children: [
+          if (revealed > 1.0)
+            Positioned.fill(
+              child: Container(
+                margin: const EdgeInsets.only(bottom: 9),
+                alignment: Alignment.centerRight,
+                child: SizedBox(
+                  width: _actionWidth - 6,
+                  height: double.infinity,
+                  child: Material(
+                    color: widget.actionColor,
+                    borderRadius: BorderRadius.circular(14),
+                    clipBehavior: Clip.antiAlias,
+                    child: InkWell(
+                      onTap: widget.onActionTap,
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Icon(
+                            widget.actionIcon,
+                            color: Colors.white,
+                            size: 18,
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            widget.actionLabel,
+                            style: const TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w700,
+                              color: Colors.white,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          Transform.translate(
+            offset: Offset(_offset, 0),
+            child: widget.child,
+          ),
+        ],
       ),
     );
   }
