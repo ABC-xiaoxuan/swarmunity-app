@@ -512,11 +512,14 @@ class _FloatingSpiritPetOverlayState extends State<FloatingSpiritPetOverlay> {
   bool _tucked = false;
 
   static const double _petSize = 74.0;
+  static const double _overlayPad = 6.0;
+  static const double _overlaySize = _petSize + _overlayPad * 2;
 
   void _ensureInitialPos(Size screen) {
     if (_initialized) return;
     _initialized = true;
-    _x = (screen.width - _petSize - 10).clamp(8.0, screen.width - _petSize);
+    _x = (screen.width - _overlaySize - 4)
+        .clamp(4.0, math.max(4.0, screen.width - _overlaySize));
     _y = (screen.height - 190).clamp(96.0, screen.height - 160);
     _dockedRight = true;
   }
@@ -592,7 +595,7 @@ class _FloatingSpiritPetOverlayState extends State<FloatingSpiritPetOverlay> {
     }
 
     final double clampedX =
-        _x.clamp(4.0, math.max(4.0, screen.width - _petSize - 4)).toDouble();
+        _x.clamp(4.0, math.max(4.0, screen.width - _overlaySize - 4)).toDouble();
     final bubble = widget.bubbleText?.trim() ?? '';
     final showBubble = bubble.isNotEmpty &&
         widget.petState.config.bubbleEnabled &&
@@ -606,7 +609,7 @@ class _FloatingSpiritPetOverlayState extends State<FloatingSpiritPetOverlay> {
         children: [
           if (showBubble)
             Positioned(
-              bottom: _petSize + 6,
+              bottom: _overlaySize + 4,
               right: _dockedRight ? 0 : null,
               left: _dockedRight ? null : 0,
               child: GestureDetector(
@@ -645,14 +648,14 @@ class _FloatingSpiritPetOverlayState extends State<FloatingSpiritPetOverlay> {
               ),
             ),
           SizedBox(
-            width: _petSize + 12,
-            height: _petSize + 12,
+            width: _overlaySize,
+            height: _overlaySize,
             child: Stack(
               clipBehavior: Clip.none,
               children: [
                 Positioned(
-                  left: 6,
-                  top: 6,
+                  left: _overlayPad,
+                  top: _overlayPad,
                   child: GestureDetector(
                     onTap: widget.onTapOpenSheet,
                     onDoubleTap: () {
@@ -667,20 +670,20 @@ class _FloatingSpiritPetOverlayState extends State<FloatingSpiritPetOverlay> {
                     onPanUpdate: (details) {
                       setState(() {
                         _x = (_x + details.delta.dx)
-                            .clamp(-12.0, screen.width - _petSize + 12.0);
+                            .clamp(-12.0, screen.width - _overlaySize + 12.0);
                         _y = (_y + details.delta.dy).clamp(minY, maxY);
                       });
                     },
                     onPanEnd: (_) {
-                      final centerX = _x + _petSize / 2;
+                      final centerX = _x + _overlaySize / 2;
                       final snapRight = centerX >= screen.width / 2;
                       // 如果拖得非常贴边（超出边缘），直接顺滑收起贴边隐藏
                       final shouldTuck =
-                          _x < -4.0 || (_x + _petSize) > (screen.width + 4.0);
+                          _x < -4.0 || (_x + _overlaySize) > (screen.width + 4.0);
                       setState(() {
                         _dragging = false;
                         _dockedRight = snapRight;
-                        _x = snapRight ? (screen.width - _petSize - 8) : 8;
+                        _x = snapRight ? (screen.width - _overlaySize - 4) : 4;
                         if (shouldTuck) _tucked = true;
                       });
                     },

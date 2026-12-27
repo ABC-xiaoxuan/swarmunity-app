@@ -208,6 +208,18 @@ void main() {
     );
     await tester.pump();
 
+    // 验证收起按钮完整 34×34 热区严格位于屏幕 [0, 390] 内，无右边缘裁切
+    final tuckBtnBox = find.ancestor(
+      of: find.byIcon(Icons.chevron_right_rounded),
+      matching: find.byWidgetPredicate(
+        (w) => w is SizedBox && w.width == 34 && w.height == 34,
+      ),
+    );
+    expect(tuckBtnBox, findsOneWidget);
+    final tuckRect = tester.getRect(tuckBtnBox);
+    expect(tuckRect.left, greaterThanOrEqualTo(0));
+    expect(tuckRect.right, lessThanOrEqualTo(390));
+
     // 点击扩大热区后的收起按钮
     await tester.tap(find.byIcon(Icons.chevron_right_rounded));
     await tester.pump();
