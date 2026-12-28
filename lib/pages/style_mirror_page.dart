@@ -234,98 +234,27 @@ class _StyleMirrorPageState extends State<StyleMirrorPage> {
   }
 
   Future<void> _openAddRuleDialog() async {
-    var cat = '个人偏好';
-    final trigCtrl = TextEditingController();
-    final patCtrl = TextEditingController();
-
-    final created = await showDialog<bool>(
+    final nextState = await showDialog<StyleMirrorState>(
       context: context,
-      builder: (ctx) {
-        return StatefulBuilder(
-          builder: (ctx, setDlgState) {
-            MobileTheme.watch(ctx);
-            return AlertDialog(
-              backgroundColor: MobileTheme.bgElev,
-              title: const Text('新增决策铁律'),
-              content: SingleChildScrollView(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    DropdownButtonFormField<String>(
-                      initialValue: cat,
-                      decoration: const InputDecoration(labelText: '规则分类'),
-                      items: _categories
-                          .map((c) => DropdownMenuItem(value: c, child: Text(c)))
-                          .toList(),
-                      onChanged: (v) {
-                        if (v != null) setDlgState(() => cat = v);
-                      },
-                    ),
-                    const SizedBox(height: 10),
-                    TextField(
-                      controller: trigCtrl,
-                      maxLines: 2,
-                      decoration: const InputDecoration(
-                        labelText: '触发场景（当…）',
-                        hintText: '例如：重大代码修改方案未确认前',
-                      ),
-                    ),
-                    const SizedBox(height: 10),
-                    TextField(
-                      controller: patCtrl,
-                      maxLines: 3,
-                      decoration: const InputDecoration(
-                        labelText: '决策习惯（→ …）',
-                        hintText: '例如：先做 5 点方案汇报，确认后再改代码',
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              actions: [
-                TextButton(
-                  onPressed: () => Navigator.of(ctx).pop(false),
-                  child: const Text('取消'),
-                ),
-                FilledButton(
-                  style: FilledButton.styleFrom(
-                    backgroundColor: MobileTheme.accent,
-                    foregroundColor: MobileTheme.onAccent,
-                  ),
-                  onPressed: () async {
-                    if (trigCtrl.text.trim().isEmpty ||
-                        patCtrl.text.trim().isEmpty) {
-                      return;
-                    }
-                    try {
-                      final st = await widget.api.addStyleRule(
-                        category: cat,
-                        trigger: trigCtrl.text.trim(),
-                        pattern: patCtrl.text.trim(),
-                        locked: true,
-                      );
-                      if (st != null && mounted) {
-                        setState(() => _applyStyleState(st, syncDrafts: false));
-                      }
-                      if (ctx.mounted) Navigator.of(ctx).pop(true);
-                    } catch (e) {
-                      _toast('添加失败：$e', isError: true);
-                    }
-                  },
-                  child: const Text('保存并锁定'),
-                ),
-              ],
-            );
-          },
-        );
-      },
+      builder: (_) => _AddStyleRuleDialog(
+        categories: _categories,
+        onSubmit: ({
+          required String category,
+          required String trigger,
+          required String pattern,
+        }) =>
+            widget.api.addStyleRule(
+          category: category,
+          trigger: trigger,
+          pattern: pattern,
+          locked: true,
+        ),
+        onError: (err) => _toast('添加失败：$err', isError: true),
+      ),
     );
-    trigCtrl.dispose();
-    patCtrl.dispose();
-    if (created == true) {
-      _toast('已写入决策铁律');
-    }
+    if (!mounted || nextState == null) return;
+    setState(() => _applyStyleState(nextState, syncDrafts: false));
+    _toast('已写入决策铁律');
   }
 
   Future<void> _toggleRuleLock(StyleRule rule) async {
@@ -1921,6 +1850,126 @@ class _CollapsibleSection extends StatelessWidget {
           const SizedBox(height: 8),
           ...children,
         ],
+      ],
+    );
+  }
+}
+
+class _AddStyleRuleDialog extends StatefulWidget {
+  const _AddStyleRuleDialog({
+    required this.categories,
+    required this.onSubmit,
+    required this.onError,
+  });
+
+  final List<String> categories;
+  final Future<StyleMirrorState?> Function({
+    required String category,
+    required String trigger,
+    required String pattern,
+  }) onSubmit;
+  final void Function(Object error) onError;
+
+  @override
+  State<_AddStyleRuleDialog> createState() => _AddStyleRuleDialogState();
+}
+
+class _AddStyleRuleDialogState extends State<_AddStyleRuleDialog> {
+  final TextEditingController _trigCtrl = TextEditingController();
+  final TextEditingController _patCtrl = TextEditingController();
+  String _cat = '个人偏好';
+  bool _submitting = false;
+
+  @override
+  void dispose() {
+    _trigCtrl.dispose();
+    _patCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    if (_submitting) return;
+    final trig = _trigCtrl.text.trim();
+    final pat = _patCtrl.text.trim();
+    if (trig.isEmpty || pat.isEmpty) return;
+
+    setState(() => _submitting = true);
+    try {
+      final st = await widget.onSubmit(
+        category: _cat,
+        trigger: trig,
+        pattern: pat,
+      );
+      if (mounted) {
+        Navigator.of(context).pop(st);
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() => _submitting = false);
+      }
+      widget.onError(e);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    MobileTheme.watch(context);
+    return AlertDialog(
+      backgroundColor: MobileTheme.bgElev,
+      title: const Text('新增决策铁律'),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            DropdownButtonFormField<String>(
+              initialValue: _cat,
+              decoration: const InputDecoration(labelText: '规则分类'),
+              items: widget.categories
+                  .map((c) => DropdownMenuItem(value: c, child: Text(c)))
+                  .toList(),
+              onChanged: _submitting
+                  ? null
+                  : (v) {
+                      if (v != null) setState(() => _cat = v);
+                    },
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: _trigCtrl,
+              enabled: !_submitting,
+              maxLines: 2,
+              decoration: const InputDecoration(
+                labelText: '触发场景（当…）',
+                hintText: '例如：重大代码修改方案未确认前',
+              ),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: _patCtrl,
+              enabled: !_submitting,
+              maxLines: 3,
+              decoration: const InputDecoration(
+                labelText: '决策习惯（→ …）',
+                hintText: '例如：先做 5 点方案汇报，确认后再改代码',
+              ),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: _submitting ? null : () => Navigator.of(context).pop(),
+          child: const Text('取消'),
+        ),
+        FilledButton(
+          style: FilledButton.styleFrom(
+            backgroundColor: MobileTheme.accent,
+            foregroundColor: MobileTheme.onAccent,
+          ),
+          onPressed: _submitting ? null : _submit,
+          child: Text(_submitting ? '保存中…' : '保存并锁定'),
+        ),
       ],
     );
   }

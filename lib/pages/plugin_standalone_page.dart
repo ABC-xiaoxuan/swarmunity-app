@@ -46,8 +46,31 @@ class PluginStandalonePage extends StatefulWidget {
 class _PluginStandalonePageState extends State<PluginStandalonePage> {
   InAppWebViewController? _controller;
   double _progress = 0.0;
+  bool _cookiesReady = false;
   bool _initialLoaded = false;
   String? _loadError;
+
+  @override
+  void initState() {
+    super.initState();
+    if (!widget.api.node.requiresAuth) {
+      _cookiesReady = true;
+    } else {
+      unawaited(_prepareCookies());
+    }
+  }
+
+  Future<void> _prepareCookies() async {
+    try {
+      if (widget.api.cookieHeader.isEmpty) {
+        await widget.api.reloginRelay();
+      }
+      await widget.api.syncCookiesToWebView();
+    } catch (_) {}
+    if (mounted) {
+      setState(() => _cookiesReady = true);
+    }
+  }
 
   String get _targetUrl => PluginStandalonePage.buildStandaloneUrl(
         baseUrl: widget.api.baseUrl,
@@ -57,16 +80,37 @@ class _PluginStandalonePageState extends State<PluginStandalonePage> {
 
   Future<void> _reload() async {
     HapticFeedback.selectionClick();
+    final hadError = _loadError != null;
     setState(() {
       _loadError = null;
       _progress = 0.0;
     });
     if (widget.api.node.requiresAuth) {
+      if (widget.api.cookieHeader.isEmpty) {
+        await widget.api.reloginRelay();
+      }
       await widget.api.syncCookiesToWebView();
+    }
+    if (!mounted) return;
+    if (!_cookiesReady) {
+      setState(() => _cookiesReady = true);
+      return;
     }
     final ctrl = _controller;
     if (ctrl != null) {
-      await ctrl.reload();
+      final current = await ctrl.getUrl();
+      final curStr = current?.toString() ?? '';
+      if (hadError || curStr.isEmpty || curStr == 'about:blank') {
+        final headers = widget.api.imageAuthHeaders;
+        await ctrl.loadUrl(
+          urlRequest: URLRequest(
+            url: WebUri(_targetUrl),
+            headers: headers.isNotEmpty ? headers : null,
+          ),
+        );
+      } else {
+        await ctrl.reload();
+      }
     }
   }
 
@@ -157,7 +201,7 @@ class _PluginStandalonePageState extends State<PluginStandalonePage> {
                 size: 19,
                 color: MobileTheme.text,
               ),
-              onPressed: () => Navigator.of(context).pop(),
+              onPressed: () => unawaited(_handleBack()),
             ),
             title: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -244,7 +288,8 @@ class _PluginStandalonePageState extends State<PluginStandalonePage> {
           ),
           body: Stack(
             children: [
-              InAppWebView(
+              if (_cookiesReady)
+                InAppWebView(
                 initialUrlRequest: URLRequest(
                   url: WebUri(_targetUrl),
                   headers: headers.isNotEmpty ? headers : null,
@@ -320,7 +365,7 @@ class _PluginStandalonePageState extends State<PluginStandalonePage> {
                 ),
               if (_loadError != null)
                 ColoredBox(
-                  color: isDark ? MobileTheme.bg : MobileTheme.bg,
+                  color: MobileTheme.bg,
                   child: Center(
                     child: Padding(
                       padding: const EdgeInsets.all(24),

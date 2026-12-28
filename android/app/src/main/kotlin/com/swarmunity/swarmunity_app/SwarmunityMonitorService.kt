@@ -30,8 +30,12 @@ class SwarmunityMonitorService : Service() {
         const val EXTRA_BASE_URL = "baseUrl"
         const val EXTRA_COOKIE_HEADER = "cookieHeader"
         const val EXTRA_IS_RELAY = "isRelay"
+        const val EXTRA_IS_PLUS = "isPlus"
+        const val EXTRA_PORTAL_URL = "portalUrl"
         const val EXTRA_NODE_ID = "nodeId"
         const val EXTRA_PASSWORD = "password"
+        private const val DEFAULT_PLUS_PORTAL_URL = "https://www.smucloud.com"
+        private const val MAX_PLUS_REDIRECTS = 8
 
         @Volatile
         var isRunning: Boolean = false
@@ -52,6 +56,8 @@ class SwarmunityMonitorService : Service() {
     private var baseUrl: String = ""
     private var cookieHeader: String = ""
     private var isRelay: Boolean = false
+    private var isPlus: Boolean = false
+    private var portalUrl: String = DEFAULT_PLUS_PORTAL_URL
     private var nodeId: String = ""
     private var password: String = ""
 
@@ -78,11 +84,14 @@ class SwarmunityMonitorService : Service() {
             .ifEmpty { "Swarmunity" }
         val incomingCookie = intent?.getStringExtra(EXTRA_COOKIE_HEADER)?.trim().orEmpty()
         val incomingIsRelay = intent?.getBooleanExtra(EXTRA_IS_RELAY, false) ?: false
+        val incomingIsPlus = intent?.getBooleanExtra(EXTRA_IS_PLUS, false) ?: false
+        val incomingPortalUrl = intent?.getStringExtra(EXTRA_PORTAL_URL)?.trim().orEmpty()
+            .ifEmpty { DEFAULT_PLUS_PORTAL_URL }
         val incomingNodeId = intent?.getStringExtra(EXTRA_NODE_ID)?.trim().orEmpty()
         val incomingPassword = intent?.getStringExtra(EXTRA_PASSWORD).orEmpty()
 
         // 若切到了新节点，重置历史去重集合
-        if (incomingBaseUrl != baseUrl || incomingNodeId != nodeId) {
+        if (incomingBaseUrl != baseUrl || incomingNodeId != nodeId || incomingIsPlus != isPlus) {
             seenAlertIds.clear()
             seededInitialSnapshot = false
             lastAlertsFingerprint = null
@@ -92,6 +101,8 @@ class SwarmunityMonitorService : Service() {
         baseUrl = incomingBaseUrl.trimEnd('/')
         cookieHeader = incomingCookie
         isRelay = incomingIsRelay
+        isPlus = incomingIsPlus
+        portalUrl = incomingPortalUrl.trimEnd('/')
         nodeId = incomingNodeId
         password = incomingPassword
 
@@ -208,7 +219,13 @@ class SwarmunityMonitorService : Service() {
                 val code = conn.responseCode
                 if (code == 401 || code == 403) {
                     conn.disconnect()
-                    if (isRelay && nodeId.isNotEmpty() && password.isNotEmpty()) {
+                    if (isPlus && nodeId.isNotEmpty() && password.isNotEmpty()) {
+                        updateMonitorStatus("Plus 登录态已过期，正在自动续期…")
+                        if (refreshPlusCookie()) {
+                            backoffMs = 2_000L
+                            continue
+                        }
+                    } else if (isRelay && nodeId.isNotEmpty() && password.isNotEmpty()) {
                         updateMonitorStatus("登录态已过期，正在自动续期…")
                         if (refreshRelayCookie()) {
                             backoffMs = 2_000L
@@ -308,6 +325,263 @@ class SwarmunityMonitorService : Service() {
             false
         } finally {
             conn?.disconnect()
+        }
+    }
+
+    private data class PlusCookieEntry(
+        val name: String,
+        val value: String,
+        val domain: String,
+        val hostOnly: Boolean,
+        val path: String,
+        val secure: Boolean
+    )
+
+    private fun extractOrigin(url: URL): String {
+        val defaultPort = if (url.protocol.equals("https", ignoreCase = true)) 443 else 80
+        val portPart = if (url.port != -1 && url.port != defaultPort) ":${url.port}" else ""
+        return "${url.protocol}://${url.host}$portPart"
+    }
+
+    private fun collectSetCookies(
+        jar: LinkedHashMap<String, PlusCookieEntry>,
+        reqUrl: URL,
+        conn: HttpURLConnection
+    ) {
+        val rawHeaders = conn.headerFields
+            .filterKeys { it != null && it.equals("Set-Cookie", ignoreCase = true) }
+            .values
+            .flatten()
+        val reqHost = reqUrl.host.lowercase()
+        for (raw in rawHeaders) {
+            val parts = raw.split(';')
+            if (parts.isEmpty()) continue
+            val nv = parts[0].trim()
+            val eqIdx = nv.indexOf('=')
+            if (eqIdx <= 0) continue
+            val name = nv.substring(0, eqIdx).trim()
+            val value = nv.substring(eqIdx + 1).trim()
+            if (name.isEmpty()) continue
+
+            var domainAttr: String? = null
+            var path = "/"
+            var secure = false
+            var expired = false
+            for (i in 1 until parts.size) {
+                val attr = parts[i].trim()
+                if (attr.isEmpty()) continue
+                val aEq = attr.indexOf('=')
+                if (aEq < 0) {
+                    if (attr.equals("secure", ignoreCase = true)) secure = true
+                } else {
+                    val k = attr.substring(0, aEq).trim().lowercase()
+                    val v = attr.substring(aEq + 1).trim()
+                    when (k) {
+                        "domain" -> {
+                            val d = v.trimStart('.').lowercase()
+                            if (d.isNotEmpty()) domainAttr = d
+                        }
+                        "path" -> {
+                            if (v.startsWith("/")) path = v
+                        }
+                        "max-age" -> {
+                            val secs = v.toLongOrNull()
+                            if (secs != null && secs <= 0L) expired = true
+                        }
+                    }
+                }
+            }
+
+            val hostOnly = domainAttr == null
+            val domain = domainAttr ?: reqHost
+            if (!hostOnly && reqHost != domain && !reqHost.endsWith(".$domain")) {
+                continue
+            }
+            val key = "$domain|$hostOnly|$path|$name"
+            if (expired) {
+                jar.remove(key)
+            } else {
+                jar[key] = PlusCookieEntry(name, value, domain, hostOnly, path, secure)
+            }
+        }
+    }
+
+    private fun buildCookieHeaderForUrl(
+        jar: Map<String, PlusCookieEntry>,
+        targetUrl: URL
+    ): String {
+        val targetHost = targetUrl.host.lowercase()
+        val targetPath = targetUrl.path.ifEmpty { "/" }
+        val isHttps = targetUrl.protocol.equals("https", ignoreCase = true)
+        val matched = LinkedHashMap<String, PlusCookieEntry>()
+        for (entry in jar.values) {
+            val domainOk = if (entry.hostOnly) {
+                targetHost == entry.domain
+            } else {
+                targetHost == entry.domain || targetHost.endsWith(".${entry.domain}")
+            }
+            if (!domainOk) continue
+            if (entry.secure && !isHttps) continue
+            val pathOk = entry.path == "/" ||
+                targetPath == entry.path ||
+                targetPath.startsWith(if (entry.path.endsWith("/")) entry.path else "${entry.path}/")
+            if (!pathOk) continue
+            val prev = matched[entry.name]
+            if (prev == null ||
+                entry.path.length > prev.path.length ||
+                (entry.path.length == prev.path.length && entry.hostOnly)
+            ) {
+                matched[entry.name] = entry
+            }
+        }
+        return matched.values.joinToString("; ") { "${it.name}=${it.value}" }
+    }
+
+    private fun readConnBody(conn: HttpURLConnection): String {
+        val stream = try {
+            conn.inputStream
+        } catch (_: Exception) {
+            conn.errorStream
+        } ?: return ""
+        return BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).use { it.readText() }
+    }
+
+    /**
+     * Swarmunity Plus（smucloud.com）后台 SSO 自动续期：
+     * POST /api/auth/login -> 逐跳手动跟踪 /go-workbench 302 收集跨域 Cookie -> /api/auth/me 校验。
+     */
+    private fun refreshPlusCookie(): Boolean {
+        return try {
+            val rawPortal = URL(portalUrl.ifBlank { DEFAULT_PLUS_PORTAL_URL })
+            val rawHost = rawPortal.host.lowercase()
+            val portal = if (rawHost == "smucloud.com" ||
+                (rawHost.endsWith(".smucloud.com") && rawHost != "www.smucloud.com")
+            ) {
+                URL(DEFAULT_PLUS_PORTAL_URL)
+            } else {
+                rawPortal
+            }
+            val portalOrigin = extractOrigin(portal)
+            val loginUrl = URL("$portalOrigin/api/auth/login")
+            val jar = LinkedHashMap<String, PlusCookieEntry>()
+
+            // Step 1: 官网登录
+            val loginConn = (loginUrl.openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                instanceFollowRedirects = false
+                connectTimeout = 15_000
+                readTimeout = 15_000
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                setRequestProperty("Accept", "application/json")
+                setRequestProperty("Origin", portalOrigin)
+                setRequestProperty("Referer", "$portalOrigin/login")
+            }
+            val loginCode: Int
+            val loginBody: String
+            val loginLoc: String?
+            try {
+                val payload = JSONObject().apply {
+                    put("email", nodeId)
+                    put("password", password)
+                    put("next_url", "/go-workbench?next=%2F")
+                }.toString()
+                OutputStreamWriter(loginConn.outputStream, Charsets.UTF_8).use {
+                    it.write(payload)
+                    it.flush()
+                }
+                loginCode = loginConn.responseCode
+                loginBody = readConnBody(loginConn)
+                loginLoc = loginConn.getHeaderField("Location")?.trim()
+                collectSetCookies(jar, loginUrl, loginConn)
+            } finally {
+                loginConn.disconnect()
+            }
+            if (loginCode !in 200..399) return false
+
+            val loginJson = try { JSONObject(loginBody) } catch (_: Exception) { JSONObject() }
+            if (loginJson.has("ok") && !loginJson.optBoolean("ok", true)) return false
+
+            val redirectTarget = listOf(
+                loginJson.optString("redirect", ""),
+                loginJson.optString("redirect_url", ""),
+                loginJson.optString("next_url", ""),
+                loginLoc ?: ""
+            ).firstOrNull { it.isNotBlank() }?.trim() ?: "/go-workbench?next=%2F"
+
+            // Step 2: 逐跳手动跟踪 302 重定向
+            var currentUrl = URL(loginUrl, redirectTarget)
+            var hops = 0
+            while (hops < MAX_PLUS_REDIRECTS) {
+                val hopConn = (currentUrl.openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    instanceFollowRedirects = false
+                    connectTimeout = 15_000
+                    readTimeout = 15_000
+                    setRequestProperty("Accept", "text/html,application/json;q=0.9,*/*;q=0.8")
+                    val hdr = buildCookieHeaderForUrl(jar, currentUrl)
+                    if (hdr.isNotEmpty()) setRequestProperty("Cookie", hdr)
+                }
+                val hopCode: Int
+                val hopLoc: String?
+                try {
+                    hopCode = hopConn.responseCode
+                    hopLoc = hopConn.getHeaderField("Location")?.trim()
+                    collectSetCookies(jar, currentUrl, hopConn)
+                    readConnBody(hopConn)
+                } finally {
+                    hopConn.disconnect()
+                }
+                if (hopCode in 300..399) {
+                    if (hopLoc.isNullOrBlank()) return false
+                    currentUrl = URL(currentUrl, hopLoc)
+                    hops++
+                    continue
+                }
+                break
+            }
+            if (hops >= MAX_PLUS_REDIRECTS) return false
+            val lowerPath = currentUrl.path.lowercase()
+            if (lowerPath == "/login" || lowerPath.endsWith("/login")) return false
+
+            // Step 3: 校验最终工作台会话
+            val finalOrigin = extractOrigin(currentUrl)
+            val meUrl = URL("$finalOrigin/api/auth/me")
+            val meConn = (meUrl.openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                instanceFollowRedirects = false
+                connectTimeout = 15_000
+                readTimeout = 15_000
+                setRequestProperty("Accept", "application/json")
+                val hdr = buildCookieHeaderForUrl(jar, meUrl)
+                if (hdr.isNotEmpty()) setRequestProperty("Cookie", hdr)
+            }
+            val meCode: Int
+            val meBody: String
+            try {
+                meCode = meConn.responseCode
+                meBody = readConnBody(meConn)
+                collectSetCookies(jar, meUrl, meConn)
+            } finally {
+                meConn.disconnect()
+            }
+            if (meCode !in 200..299) return false
+
+            val meJson = try { JSONObject(meBody) } catch (_: Exception) { JSONObject() }
+            val authenticated = meJson.optBoolean("authenticated", false) ||
+                meJson.optBoolean("ok", false) ||
+                (!meJson.isNull("user")) ||
+                meJson.optString("email", "").isNotBlank()
+            if (!authenticated) return false
+
+            val wbCookie = buildCookieHeaderForUrl(jar, URL("$finalOrigin/"))
+            if (wbCookie.isEmpty()) return false
+            baseUrl = finalOrigin.trimEnd('/')
+            activeBaseUrl = baseUrl
+            cookieHeader = wbCookie
+            true
+        } catch (_: Exception) {
+            false
         }
     }
 

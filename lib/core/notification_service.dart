@@ -112,6 +112,8 @@ class NotificationService {
           'baseUrl': node.normalizedBaseUrl,
           'cookieHeader': cookieHeader ?? '',
           'isRelay': node.isRelay,
+          'isPlus': node.isPlus,
+          'portalUrl': node.portalBaseUrl,
           'nodeId': node.nodeId,
           'password': node.password,
         },

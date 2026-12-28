@@ -30,111 +30,137 @@ Future<String?> showOtaConfigDialog(
   required NodeStorage storage,
   required String currentUrl,
 }) async {
-  final ctrl = TextEditingController(text: currentUrl);
   final saved = await showDialog<String>(
     context: context,
-    builder: (ctx) {
-      MobileTheme.watch(ctx);
-      return AlertDialog(
-        backgroundColor: MobileTheme.bgElev,
-        title: const Text('自有服务器 OTA 更新地址'),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Text(
-                '在你的服务器任意静态目录放置 latest.json 和最新安装包，填入 latest.json 地址即可支持手机端一键检查与覆盖升级。',
-                style: TextStyle(fontSize: 12.5, color: MobileTheme.textSoft),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: ctrl,
-                keyboardType: TextInputType.url,
-                decoration: const InputDecoration(
-                  labelText: 'latest.json 地址',
-                  hintText: 'https://your-domain.com/swarmunity-app/latest.json',
-                ),
-              ),
-              const SizedBox(height: 12),
-              Container(
-                padding: const EdgeInsets.all(10),
-                decoration: BoxDecoration(
-                  color: MobileTheme.codeBg,
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(color: MobileTheme.border),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Text(
-                          'latest.json 格式示例',
-                          style: TextStyle(
-                            fontSize: 11.5,
-                            fontWeight: FontWeight.w700,
-                            color: MobileTheme.textSoft,
-                          ),
-                        ),
-                        const Spacer(),
-                        GestureDetector(
-                          onTap: () {
-                            Clipboard.setData(
-                              const ClipboardData(
-                                text: OtaUpdateService.sampleManifestJson,
-                              ),
-                            );
-                            TopToast.show(ctx, '已复制 latest.json 模板');
-                          },
-                          child: Text(
-                            '复制模板',
-                            style: TextStyle(
-                              fontSize: 11.5,
-                              fontWeight: FontWeight.w700,
-                              color: MobileTheme.accent,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 6),
-                    Text(
-                      OtaUpdateService.sampleManifestJson,
-                      style: TextStyle(
-                        fontFamily: 'monospace',
-                        fontSize: 10.5,
-                        color: MobileTheme.text,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            style: FilledButton.styleFrom(
-              backgroundColor: MobileTheme.accent,
-              foregroundColor: MobileTheme.onAccent,
-            ),
-            onPressed: () => Navigator.of(ctx).pop(ctrl.text.trim()),
-            child: const Text('保存地址'),
-          ),
-        ],
-      );
-    },
+    builder: (ctx) => _OtaConfigDialog(initialUrl: currentUrl),
   );
-  ctrl.dispose();
   if (saved != null) {
     await storage.setOtaManifestUrl(saved);
   }
   return saved;
+}
+
+class _OtaConfigDialog extends StatefulWidget {
+  const _OtaConfigDialog({required this.initialUrl});
+
+  final String initialUrl;
+
+  @override
+  State<_OtaConfigDialog> createState() => _OtaConfigDialogState();
+}
+
+class _OtaConfigDialogState extends State<_OtaConfigDialog> {
+  late final TextEditingController _ctrl;
+
+  @override
+  void initState() {
+    super.initState();
+    _ctrl = TextEditingController(text: widget.initialUrl);
+  }
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    MobileTheme.watch(context);
+    return AlertDialog(
+      backgroundColor: MobileTheme.bgElev,
+      title: const Text('自有服务器 OTA 更新地址'),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              '在你的服务器任意静态目录放置 latest.json 和最新安装包，填入 latest.json 地址即可支持手机端一键检查与覆盖升级。',
+              style: TextStyle(fontSize: 12.5, color: MobileTheme.textSoft),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _ctrl,
+              keyboardType: TextInputType.url,
+              decoration: const InputDecoration(
+                labelText: 'latest.json 地址',
+                hintText: 'https://your-domain.com/swarmunity-app/latest.json',
+              ),
+            ),
+            const SizedBox(height: 12),
+            Container(
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: MobileTheme.codeBg,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: MobileTheme.border),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Text(
+                        'latest.json 格式示例',
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w700,
+                          color: MobileTheme.textSoft,
+                        ),
+                      ),
+                      const Spacer(),
+                      GestureDetector(
+                        onTap: () {
+                          Clipboard.setData(
+                            const ClipboardData(
+                              text: OtaUpdateService.sampleManifestJson,
+                            ),
+                          );
+                          TopToast.show(context, '已复制 latest.json 模板');
+                        },
+                        child: Text(
+                          '复制模板',
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w700,
+                            color: MobileTheme.accent,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    OtaUpdateService.sampleManifestJson,
+                    style: TextStyle(
+                      fontFamily: 'monospace',
+                      fontSize: 10.5,
+                      color: MobileTheme.text,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('取消'),
+        ),
+        FilledButton(
+          style: FilledButton.styleFrom(
+            backgroundColor: MobileTheme.accent,
+            foregroundColor: MobileTheme.onAccent,
+          ),
+          onPressed: () => Navigator.of(context).pop(_ctrl.text.trim()),
+          child: const Text('保存地址'),
+        ),
+      ],
+    );
+  }
 }
 
 class _OtaUpdateSheetBody extends StatefulWidget {

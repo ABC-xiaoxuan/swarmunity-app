@@ -37,7 +37,11 @@ class SwarmSseClient {
   bool _disposed = false;
   bool _running = false;
   bool _paused = false;
+  int _loopGeneration = 0;
   HttpClient? _activeClient;
+
+  bool _isCurrentLoop(int gen) =>
+      gen == _loopGeneration && _running && !_paused && !_disposed;
 
   // 180ms 尾沿合并节流，始终只解析最新一帧，丢弃被追赶的中间陈旧帧；
   // 同时记录最近成功解析的原始载荷，完全一致的重复推送零开销跳过。
@@ -50,7 +54,8 @@ class SwarmSseClient {
     if (_running || _disposed) return;
     _paused = false;
     _running = true;
-    _loop();
+    final gen = ++_loopGeneration;
+    unawaited(_loop(gen));
   }
 
   /// 切到后台时暂停前台 SSE 长连接（锁屏通知交由原生后台服务负责，避免双连接耗电）。
@@ -58,6 +63,7 @@ class SwarmSseClient {
     if (_disposed || _paused) return;
     _paused = true;
     _running = false;
+    _loopGeneration++;
     _throttleTimer?.cancel();
     _throttleTimer = null;
     _pendingRawPayload = null;
@@ -71,7 +77,8 @@ class SwarmSseClient {
     if (!_paused && _running) return;
     _paused = false;
     _running = true;
-    _loop();
+    final gen = ++_loopGeneration;
+    unawaited(_loop(gen));
   }
 
   void reconnectNow() {
@@ -88,6 +95,7 @@ class SwarmSseClient {
     _disposed = true;
     _running = false;
     _paused = true;
+    _loopGeneration++;
     _throttleTimer?.cancel();
     _throttleTimer = null;
     _pendingRawPayload = null;
@@ -104,10 +112,10 @@ class SwarmSseClient {
     _stateCtrl.add(next);
   }
 
-  Future<void> _loop() async {
+  Future<void> _loop(int gen) async {
     var backoffSec = 2;
 
-    while (_running && !_paused && !_disposed) {
+    while (_isCurrentLoop(gen)) {
       _emitState(
         backoffSec == 2
             ? SseConnectionState.connecting
@@ -123,6 +131,7 @@ class SwarmSseClient {
         final request = await client
             .getUrl(uri)
             .timeout(const Duration(seconds: 15));
+        if (!_isCurrentLoop(gen)) break;
         request.headers.set(HttpHeaders.acceptHeader, 'text/event-stream');
         request.headers.set(HttpHeaders.cacheControlHeader, 'no-cache');
         if (api.cookieHeader.isNotEmpty) {
@@ -132,27 +141,29 @@ class SwarmSseClient {
         final response = await request
             .close()
             .timeout(const Duration(seconds: 20));
+        if (!_isCurrentLoop(gen)) break;
 
         if (response.statusCode == 401 || response.statusCode == 403) {
           client.close(force: true);
-          _activeClient = null;
+          if (identical(_activeClient, client)) _activeClient = null;
           if (api.node.requiresAuth) {
             final ok = await api.reloginRelay();
+            if (!_isCurrentLoop(gen)) break;
             if (ok) {
               backoffSec = 2;
               continue;
             }
           }
           _emitState(SseConnectionState.offline);
-          await _delaySeconds(8);
+          await _delaySeconds(8, gen);
           continue;
         }
 
         if (response.statusCode < 200 || response.statusCode >= 300) {
           client.close(force: true);
-          _activeClient = null;
+          if (identical(_activeClient, client)) _activeClient = null;
           _emitState(SseConnectionState.reconnecting);
-          await _delaySeconds(backoffSec);
+          await _delaySeconds(backoffSec, gen);
           backoffSec = (backoffSec * 2).clamp(2, 16);
           continue;
         }
@@ -165,7 +176,7 @@ class SwarmSseClient {
         await for (final line in response
             .transform(utf8.decoder)
             .transform(const LineSplitter())) {
-          if (!_running || _paused || _disposed) break;
+          if (!_isCurrentLoop(gen)) break;
           if (line.isEmpty) {
             if (dataBuf.isNotEmpty) {
               _enqueueDataFrame(dataBuf.toString());
@@ -185,9 +196,9 @@ class SwarmSseClient {
           }
         }
       } catch (_) {
-        if (!_running || _paused || _disposed) break;
+        if (!_isCurrentLoop(gen)) break;
         _emitState(SseConnectionState.reconnecting);
-        await _delaySeconds(backoffSec);
+        await _delaySeconds(backoffSec, gen);
         backoffSec = (backoffSec * 2).clamp(2, 16);
       } finally {
         client.close(force: true);
@@ -247,8 +258,8 @@ class SwarmSseClient {
     }
   }
 
-  Future<void> _delaySeconds(int sec) async {
-    if (_disposed || !_running || _paused) return;
+  Future<void> _delaySeconds(int sec, int gen) async {
+    if (!_isCurrentLoop(gen)) return;
     await Future<void>.delayed(Duration(seconds: sec));
   }
 }

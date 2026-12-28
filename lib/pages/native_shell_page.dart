@@ -1589,6 +1589,7 @@ class _NativeShellPageState extends State<NativeShellPage>
   }
 
   void _handleBackPressed() {
+    FocusManager.instance.primaryFocus?.unfocus();
     if (_tabIndex != 0) {
       setState(() => _tabIndex = 0);
       return;

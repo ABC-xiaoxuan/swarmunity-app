@@ -245,6 +245,8 @@ class MainActivity : FlutterActivity() {
                         val baseUrl = call.argument<String>("baseUrl") ?: ""
                         val cookieHeader = call.argument<String>("cookieHeader") ?: ""
                         val isRelay = call.argument<Boolean>("isRelay") ?: false
+                        val isPlus = call.argument<Boolean>("isPlus") ?: false
+                        val portalUrl = call.argument<String>("portalUrl") ?: ""
                         val nodeId = call.argument<String>("nodeId") ?: ""
                         val password = call.argument<String>("password") ?: ""
 
@@ -259,6 +261,8 @@ class MainActivity : FlutterActivity() {
                             putExtra(SwarmunityMonitorService.EXTRA_BASE_URL, baseUrl)
                             putExtra(SwarmunityMonitorService.EXTRA_COOKIE_HEADER, cookieHeader)
                             putExtra(SwarmunityMonitorService.EXTRA_IS_RELAY, isRelay)
+                            putExtra(SwarmunityMonitorService.EXTRA_IS_PLUS, isPlus)
+                            putExtra(SwarmunityMonitorService.EXTRA_PORTAL_URL, portalUrl)
                             putExtra(SwarmunityMonitorService.EXTRA_NODE_ID, nodeId)
                             putExtra(SwarmunityMonitorService.EXTRA_PASSWORD, password)
                         }

@@ -2796,6 +2796,7 @@ class _SessionMoreSheetState extends State<_SessionMoreSheet> {
                             ),
                             onPressed: () async {
                               await widget.onDeleteIdea(idea.id);
+                              if (!mounted) return;
                               setState(() {
                                 _ideas.removeWhere((x) => x.id == idea.id);
                               });

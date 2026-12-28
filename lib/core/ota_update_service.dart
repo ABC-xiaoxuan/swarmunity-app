@@ -105,8 +105,8 @@ class OtaUpdateService {
       MethodChannel('com.swarmunity.swarmunity_app/ota');
 
   static const AppVersionInfo fallbackVersion = AppVersionInfo(
-    versionName: '1.2.3',
-    versionCode: 10,
+    versionName: '1.13.4',
+    versionCode: 36,
   );
 
   static const String sampleManifestJson = '''{
@@ -272,7 +272,15 @@ class OtaUpdateService {
       final sw = Stopwatch()..start();
       var lastEmitMs = 0;
 
-      await for (final chunk in res) {
+      await for (final chunk in res.timeout(
+        const Duration(seconds: 30),
+        onTimeout: (eventSink) {
+          eventSink.addError(
+            TimeoutException('下载安装包超时（30 秒无响应），请检查网络后重试'),
+          );
+          eventSink.close();
+        },
+      )) {
         sink.add(chunk);
         received += chunk.length;
         final nowMs = sw.elapsedMilliseconds;
