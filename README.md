@@ -16,10 +16,11 @@ Swarmunity 原生自带优秀的 Web 移动端界面，但在手机浏览器里�
 
 ---
 
-## 核心特性（v1.13.4）
+## 核心特性（v1.14.0）
 
 | 模块 | 能力说明 |
 | --- | --- |
+| **原生助理语音通话** | 零第三方重型依赖打造的 100% 原生全屏语音通话页（`VoiceCallPage` + Kotlin `NativeVoiceCallEngine`），直连电脑端 `/api/voice/*` 专线：原生 16kHz 硬件回声消除/降噪收音、支持「**车载点按**」大盲操区与「**智能免提**」自适应底噪 VAD（带 384ms 预录防吞首字）、流式按句并行语音合成与原生队列播报、蓝牙/外放/听筒智能切换、随时 0ms 打断、双端同步音色试听与语速设置，挂断自动在主对话生成一段话小结 |
 | **原生插件市场与单插件独立容器** | 插件管理支持「已安装 / 插件市场」双标签页，直连官方社区插件市场分类筛选、搜索与本机版本比对；支持 **SHA-256 校验一键热装/升级/卸载** 与 **转交常驻助理审计源码安装**；深度对接 Swarmunity 上游 **`?plugin_only=<id>&theme=`** 推出无悬浮球、主题同步的**单插件独立容器页**（`PluginStandalonePage`），原生识别 `ui_target: desktop_only` 与纯助理技能插件，并在设置页提供**已装扩展一键快捷打开胶囊** |
 | --- | --- |
 | **原生多人协作会话（Collab）** | 1:1 复刻 Web 端多人协作体验：会话列表顶部新增 **`👥 多人`** 筛选分组，集中展示你加入的**外部房主协作房间**、**本机多人协作 Session** 与**多 Agent 群聊室**；点进外部协作房间走全原生聊天页（按运行/空闲自动轮询、多协作者署名气泡、单人↔协作模式切换横幅、本地草稿记忆、引用回复、房主关闭自动提示与署名/移除管理），本机任意会话均可在右上角 `⋯` 菜单一键开启/关闭协作并复制分享链接 |
@@ -47,7 +48,7 @@ Swarmunity 原生自带优秀的 Web 移动端界面，但在手机浏览器里�
 - 上游服务端仓库：**[https://github.com/swfly/Swarmunity](https://github.com/swfly/Swarmunity)**
 
 ### 2. 下载并安装 Android 客户端
-前往本仓库 **[Releases](https://github.com/ABC-xiaoxuan/swarmunity-app/releases)** 下载最新正式签名的 `swarmunity-v1.13.4-arm64.apk`（arm64 瘦身包，约 9.8 MB）安装到 Android 7.0+ 手机：
+前往本仓库 **[Releases](https://github.com/ABC-xiaoxuan/swarmunity-app/releases)** 下载最新正式签名的 `swarmunity-v1.14.0-arm64.apk`（arm64 瘦身包，约 9.8 MB）安装到 Android 7.0+ 手机：
 1. 首次安装按系统提示允许「安装未知来源应用」；
 2. 打开 App → 点击右上角 **「添加节点」**：
    - **☁️ Swarmunity Plus 模式**：填写 `smucloud.com` 官网用户名/邮箱与密码即可自动免登进入云端工作台；

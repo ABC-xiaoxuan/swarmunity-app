@@ -36,6 +36,7 @@ import 'radar_tab.dart';
 import 'session_detail_page.dart';
 import 'style_mirror_page.dart';
 import 'usage_receipt_sheet.dart';
+import 'voice_call_page.dart';
 import 'workbench_tab.dart';
 import 'workbench_webview_page.dart';
 
@@ -1567,6 +1568,19 @@ class _NativeShellPageState extends State<NativeShellPage>
     }
   }
 
+  Future<VoiceCallResult?> _openVoiceCall() {
+    return _pushSubRoute<VoiceCallResult>(
+      MaterialPageRoute<VoiceCallResult>(
+        builder: (_) => VoiceCallPage(
+          api: _api,
+          brand: _brand,
+          availableModels:
+              _snapshot?.availableModels ?? const <CatalogOption>[],
+        ),
+      ),
+    );
+  }
+
   Future<void> _openWebFallback() async {
     if (_activeNode.requiresAuth) {
       await _api.syncCookiesToWebView();
@@ -1694,6 +1708,7 @@ class _NativeShellPageState extends State<NativeShellPage>
                           a2aUnreadCount: _a2aUnreadCount,
                           onOpenA2A: _openA2AInbox,
                           onOpenWebFallback: _openWebFallback,
+                          onOpenVoiceCall: _openVoiceCall,
                           storage: widget.storage,
                           incomingShareNotifier: _assistantShareNotifier,
                           isActive: _tabIndex == 2 && _activeSubRoutes == 0,

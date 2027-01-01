@@ -14,6 +14,7 @@ import '../models/swarm_models.dart';
 import '../widgets/brand_avatar.dart';
 import '../widgets/markdown_bubble.dart';
 import '../widgets/top_toast.dart';
+import 'voice_call_page.dart';
 
 class _PendingAssistantImage {
   const _PendingAssistantImage({
@@ -37,6 +38,7 @@ class AssistantTab extends StatefulWidget {
     required this.a2aUnreadCount,
     required this.onOpenA2A,
     required this.onOpenWebFallback,
+    this.onOpenVoiceCall,
     this.storage,
     this.incomingShareNotifier,
     this.isActive = true,
@@ -49,6 +51,7 @@ class AssistantTab extends StatefulWidget {
   final int a2aUnreadCount;
   final VoidCallback onOpenA2A;
   final VoidCallback onOpenWebFallback;
+  final Future<VoiceCallResult?> Function()? onOpenVoiceCall;
   final NodeStorage? storage;
   final ValueNotifier<SharedPayload?>? incomingShareNotifier;
   final bool isActive;
@@ -562,6 +565,31 @@ class _AssistantTabState extends State<AssistantTab> {
     }
   }
 
+  Future<void> _openNativeVoiceCall() async {
+    FocusManager.instance.primaryFocus?.unfocus();
+    final VoiceCallResult? res;
+    if (widget.onOpenVoiceCall != null) {
+      res = await widget.onOpenVoiceCall!();
+    } else {
+      res = await Navigator.of(context).push<VoiceCallResult>(
+        MaterialPageRoute<VoiceCallResult>(
+          builder: (_) => VoiceCallPage(
+            api: widget.api,
+            brand: widget.brand,
+          ),
+        ),
+      );
+    }
+    if (!mounted || res == null || !res.hadTurns) return;
+    if (res.summarizing) {
+      _showSnack('通话已结束，正在生成一段话小结…');
+    }
+    unawaited(_loadState(scrollToBottom: true));
+    Future<void>.delayed(const Duration(seconds: 3), () {
+      if (mounted) unawaited(_loadState(scrollToBottom: false));
+    });
+  }
+
   Future<void> _runBriefing() async {
     try {
       await widget.api.runBriefing();
@@ -713,7 +741,7 @@ class _AssistantTabState extends State<AssistantTab> {
                     ),
                   ),
                   FilledButton.icon(
-                    onPressed: widget.onOpenWebFallback,
+                    onPressed: _openNativeVoiceCall,
                     icon: const Icon(Icons.call_rounded, size: 14),
                     label: const Text(
                       '语音',

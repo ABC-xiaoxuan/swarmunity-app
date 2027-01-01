@@ -16,6 +16,7 @@ import android.webkit.MimeTypeMap
 import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
 import java.io.FileInputStream
@@ -27,6 +28,8 @@ class MainActivity : FlutterActivity() {
         private const val DOWNLOAD_CHANNEL = "com.swarmunity.swarmunity_app/downloads"
         private const val NOTIFICATION_CHANNEL = "com.swarmunity.swarmunity_app/notifications"
         private const val AUDIO_CHANNEL = "com.swarmunity.swarmunity_app/audio"
+        private const val VOICE_CALL_CHANNEL = "com.swarmunity.swarmunity_app/voice_call"
+        private const val VOICE_CALL_EVENTS = "com.swarmunity.swarmunity_app/voice_call_events"
         private const val OTA_CHANNEL = "com.swarmunity.swarmunity_app/ota"
         private const val SYSTEM_CHANNEL = "com.swarmunity.swarmunity_app/system"
         private const val MAX_SHARED_IMAGE_BYTES = 15L * 1024L * 1024L
@@ -34,12 +37,16 @@ class MainActivity : FlutterActivity() {
 
     private var notificationChannel: MethodChannel? = null
     private var audioChannel: MethodChannel? = null
+    private var voiceCallChannel: MethodChannel? = null
+    private var voiceCallEventChannel: EventChannel? = null
+    private var voiceCallEventSink: EventChannel.EventSink? = null
     private var downloadChannel: MethodChannel? = null
     private var otaChannel: MethodChannel? = null
     private var systemChannel: MethodChannel? = null
     private var pendingWorkId: String? = null
     private var pendingSharePayload: Map<String, String>? = null
     private var audioRecorder: NativeAudioRecorder? = null
+    private var voiceCallEngine: NativeVoiceCallEngine? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -166,6 +173,82 @@ class MainActivity : FlutterActivity() {
         SwarmunityNotificationHelper.ensureChannels(this)
 
         audioRecorder = NativeAudioRecorder(applicationContext)
+        voiceCallEngine = NativeVoiceCallEngine(
+            context = applicationContext,
+            activityProvider = { this },
+            emitEvent = { payload -> voiceCallEventSink?.success(payload) }
+        )
+
+        val vcEventCh = EventChannel(flutterEngine.dartExecutor.binaryMessenger, VOICE_CALL_EVENTS)
+        voiceCallEventChannel = vcEventCh
+        vcEventCh.setStreamHandler(object : EventChannel.StreamHandler {
+            override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
+                voiceCallEventSink = events
+            }
+
+            override fun onCancel(arguments: Any?) {
+                voiceCallEventSink = null
+            }
+        })
+
+        val vcCh = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, VOICE_CALL_CHANNEL)
+        voiceCallChannel = vcCh
+        vcCh.setMethodCallHandler { call, result ->
+            val engine = voiceCallEngine
+            if (engine == null) {
+                result.error("ENGINE_UNAVAILABLE", "语音引擎未初始化", null)
+                return@setMethodCallHandler
+            }
+            when (call.method) {
+                "enterSession" -> {
+                    val speakerOn = call.argument<Boolean>("speakerOn") ?: true
+                    result.success(engine.enterSession(speakerOn))
+                }
+                "setSpeaker" -> {
+                    val speakerOn = call.argument<Boolean>("speakerOn") ?: true
+                    result.success(engine.setSpeaker(speakerOn))
+                }
+                "startCapture" -> {
+                    val mode = call.argument<String>("mode") ?: "tap"
+                    try {
+                        result.success(engine.startCapture(mode))
+                    } catch (e: Exception) {
+                        result.error("CAPTURE_FAILED", e.message ?: "无法打开麦克风", null)
+                    }
+                }
+                "stopCaptureAndGetWav" -> {
+                    result.success(engine.stopCaptureAndGetWav())
+                }
+                "pauseCapture" -> {
+                    engine.pauseCapture()
+                    result.success(true)
+                }
+                "playAudioBytes" -> {
+                    val bytes = call.argument<ByteArray>("bytes")
+                    val playbackId = call.argument<Int>("playbackId") ?: 0
+                    if (bytes == null || bytes.isEmpty()) {
+                        result.success(false)
+                    } else {
+                        result.success(engine.playAudioBytes(bytes, playbackId))
+                    }
+                }
+                "stopPlayback" -> {
+                    engine.stopPlayback()
+                    result.success(true)
+                }
+                "playCue" -> {
+                    val kind = call.argument<String>("kind") ?: "start"
+                    engine.playCue(kind)
+                    result.success(true)
+                }
+                "exitSession" -> {
+                    engine.exitSession()
+                    result.success(true)
+                }
+                else -> result.notImplemented()
+            }
+        }
+
         val aCh = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, AUDIO_CHANNEL)
         audioChannel = aCh
         aCh.setMethodCallHandler { call, result ->
@@ -553,6 +636,11 @@ class MainActivity : FlutterActivity() {
         notificationChannel = null
         audioChannel?.setMethodCallHandler(null)
         audioChannel = null
+        voiceCallChannel?.setMethodCallHandler(null)
+        voiceCallChannel = null
+        voiceCallEventChannel?.setStreamHandler(null)
+        voiceCallEventChannel = null
+        voiceCallEventSink = null
         downloadChannel?.setMethodCallHandler(null)
         downloadChannel = null
         otaChannel?.setMethodCallHandler(null)
@@ -561,6 +649,8 @@ class MainActivity : FlutterActivity() {
         systemChannel = null
         audioRecorder?.cancel()
         audioRecorder = null
+        voiceCallEngine?.exitSession()
+        voiceCallEngine = null
         super.onDestroy()
     }
 

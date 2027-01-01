@@ -9,6 +9,7 @@ import '../models/pet_models.dart';
 import '../models/style_mirror_models.dart';
 import '../models/swarm_models.dart';
 import '../models/token_receipt_models.dart';
+import '../models/voice_call_models.dart';
 import 'cookie_parser.dart';
 import 'json_decode_helper.dart';
 import 'notification_service.dart';
@@ -1316,6 +1317,146 @@ class SwarmApiClient {
       );
     }
     return null;
+  }
+
+  // ── 助理语音通话专线（/api/voice/*） ──
+
+  Future<VoiceConfig> fetchVoiceConfig() async {
+    final data = await _requestJson('GET', '/api/voice/config');
+    return VoiceConfig.fromJson(data);
+  }
+
+  Future<VoiceConfig> patchVoiceConfig(Map<String, dynamic> patch) async {
+    final data = await _requestJson(
+      'PATCH',
+      '/api/voice/config',
+      body: patch,
+    );
+    return VoiceConfig.fromJson(data);
+  }
+
+  Future<void> warmVoiceSession() async {
+    try {
+      await _requestJson(
+        'POST',
+        '/api/voice/warm',
+        customTimeout: const Duration(seconds: 25),
+      );
+    } catch (_) {}
+  }
+
+  Future<VoiceLiveState> fetchVoiceState() async {
+    final data = await _requestJson(
+      'GET',
+      '/api/voice/state',
+      customTimeout: const Duration(seconds: 12),
+    );
+    return VoiceLiveState.fromJson(data);
+  }
+
+  Future<VoiceLiveState> cancelVoiceTurn() async {
+    final data = await _requestJson('POST', '/api/voice/cancel');
+    return VoiceLiveState.fromJson(data);
+  }
+
+  Future<Map<String, dynamic>> endVoiceCall() async {
+    return _requestJson(
+      'POST',
+      '/api/voice/end',
+      customTimeout: const Duration(seconds: 25),
+    );
+  }
+
+  Future<VoiceLiveState> sendVoiceTurnAudio(
+    Uint8List wavBytes, {
+    String fileName = 'speech.wav',
+  }) async {
+    final data = await _requestRawUpload(
+      path: '/api/voice/turn?filename=${Uri.encodeQueryComponent(fileName)}',
+      bytes: wavBytes,
+      mimeType: 'audio/wav',
+    );
+    return VoiceLiveState.fromJson(data);
+  }
+
+  Future<VoiceLiveState> sendVoiceTurnText(String text) async {
+    final data = await _requestJson(
+      'POST',
+      '/api/voice/turn',
+      body: <String, dynamic>{'text': text},
+    );
+    return VoiceLiveState.fromJson(data);
+  }
+
+  Future<Uint8List> synthesizeVoiceTts({
+    required String text,
+    String? voice,
+    String? rate,
+    String? pitch,
+    bool allowRetryAuth = true,
+  }) async {
+    final uri = Uri.parse(resolveUrl('/api/voice/tts'));
+    const ttsTimeout = Duration(seconds: 25);
+    final client = _getClient();
+    try {
+      final request = await client.postUrl(uri).timeout(ttsTimeout);
+      request.headers.set(
+        HttpHeaders.contentTypeHeader,
+        'application/json; charset=utf-8',
+      );
+      request.headers.set(HttpHeaders.acceptHeader, 'audio/mpeg, */*');
+      if (cookieHeader.isNotEmpty) {
+        request.headers.set(HttpHeaders.cookieHeader, cookieHeader);
+      }
+      final body = <String, dynamic>{
+        'text': text,
+        if (voice != null && voice.trim().isNotEmpty) 'voice': voice.trim(),
+        if (rate != null && rate.trim().isNotEmpty) 'rate': rate.trim(),
+        if (pitch != null && pitch.trim().isNotEmpty) 'pitch': pitch.trim(),
+      };
+      request.add(utf8.encode(jsonEncode(body)));
+
+      final response = await request.close().timeout(ttsTimeout);
+      final chunks = BytesBuilder(copy: false);
+      await for (final part in response.timeout(ttsTimeout)) {
+        chunks.add(part);
+      }
+      final rawBytes = chunks.takeBytes();
+
+      if (response.statusCode == 401 && allowRetryAuth && node.requiresAuth) {
+        final refreshed = await reloginRelay();
+        if (refreshed) {
+          return await synthesizeVoiceTts(
+            text: text,
+            voice: voice,
+            rate: rate,
+            pitch: pitch,
+            allowRetryAuth: false,
+          );
+        }
+        throw const SwarmApiException('登录已失效，语音合成失败', statusCode: 401);
+      }
+
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        var detail = '语音合成失败（HTTP ${response.statusCode}）';
+        try {
+          final decoded = jsonDecode(utf8.decode(rawBytes));
+          if (decoded is Map && decoded['detail'] != null) {
+            final msg = decoded['detail'].toString().trim();
+            if (msg.isNotEmpty) detail = msg;
+          }
+        } catch (_) {}
+        throw SwarmApiException(detail, statusCode: response.statusCode);
+      }
+      return rawBytes;
+    } on SwarmApiException {
+      rethrow;
+    } on TimeoutException {
+      throw const SwarmApiException('语音合成超时，请检查网络连接');
+    } on SocketException catch (e) {
+      resetConnections();
+      throw SwarmApiException('语音合成中断（${e.message}）');
+    }
   }
 
   Future<Map<String, dynamic>> uploadAssistantMedia({
