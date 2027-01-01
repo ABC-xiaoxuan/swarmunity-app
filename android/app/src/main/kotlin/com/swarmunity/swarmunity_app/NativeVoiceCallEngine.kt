@@ -2,6 +2,7 @@ package com.swarmunity.swarmunity_app
 
 import android.app.Activity
 import android.content.Context
+import android.content.Intent
 import android.media.AudioAttributes
 import android.media.AudioDeviceInfo
 import android.media.AudioFocusRequest
@@ -14,9 +15,12 @@ import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
 import android.media.audiofx.AutomaticGainControl
 import android.media.audiofx.NoiseSuppressor
+import android.media.session.MediaSession
+import android.media.session.PlaybackState
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.view.KeyEvent
 import android.view.WindowManager
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -68,10 +72,17 @@ class NativeVoiceCallEngine(
     private var focusRequest: AudioFocusRequest? = null
     private var inSession: Boolean = false
     private var speakerPreferred: Boolean = true
+    private var keepAliveInBackground: Boolean = true
     private var previousAudioMode: Int = AudioManager.MODE_NORMAL
+    private var mediaSession: MediaSession? = null
+    private var lastMediaButtonMs: Long = 0L
 
-    fun enterSession(speakerOn: Boolean): Map<String, Any> {
+    fun enterSession(
+        speakerOn: Boolean,
+        keepAliveInBackground: Boolean = true
+    ): Map<String, Any> {
         speakerPreferred = speakerOn
+        this.keepAliveInBackground = keepAliveInBackground
         if (!inSession) {
             previousAudioMode = audioManager.mode
             inSession = true
@@ -79,10 +90,32 @@ class NativeVoiceCallEngine(
         }
         applyAudioRoute(speakerOn)
         setKeepScreenOn(true)
+        SwarmunityVoiceCallService.onHangupRequested = {
+            postEvent(mapOf("type" to "hangup_requested"))
+        }
+        startMediaSession()
+        if (keepAliveInBackground) {
+            SwarmunityVoiceCallService.startSafely(context)
+        } else {
+            SwarmunityVoiceCallService.stopSafely(context)
+        }
         return mapOf(
             "speakerOn" to speakerPreferred,
-            "externalHeadset" to hasExternalHeadset()
+            "externalHeadset" to hasExternalHeadset(),
+            "keepAliveInBackground" to this.keepAliveInBackground
         )
+    }
+
+    fun setKeepAliveInBackground(enabled: Boolean): Boolean {
+        keepAliveInBackground = enabled
+        if (inSession) {
+            if (enabled) {
+                SwarmunityVoiceCallService.startSafely(context)
+            } else {
+                SwarmunityVoiceCallService.stopSafely(context)
+            }
+        }
+        return keepAliveInBackground
     }
 
     fun setSpeaker(speakerOn: Boolean): Map<String, Any> {
@@ -98,6 +131,9 @@ class NativeVoiceCallEngine(
 
     fun startCapture(mode: String): Boolean {
         stopCaptureInternal(discard = true)
+        if (inSession && keepAliveInBackground && !SwarmunityVoiceCallService.isRunning) {
+            SwarmunityVoiceCallService.startSafely(context)
+        }
 
         val minBufBytes = AudioRecord.getMinBufferSize(
             SAMPLE_RATE,
@@ -519,6 +555,9 @@ class NativeVoiceCallEngine(
         stopCaptureInternal(discard = true)
         stopPlayback()
         setKeepScreenOn(false)
+        releaseMediaSession()
+        SwarmunityVoiceCallService.onHangupRequested = null
+        SwarmunityVoiceCallService.stopSafely(context)
         if (inSession) {
             inSession = false
             clearAudioRoute()
@@ -532,6 +571,86 @@ class NativeVoiceCallEngine(
                 }
             }
         } catch (_: Exception) {}
+    }
+
+    private fun emitMediaButtonToggle() {
+        val now = System.currentTimeMillis()
+        if (now - lastMediaButtonMs < 450L) return
+        lastMediaButtonMs = now
+        postEvent(mapOf("type" to "media_button", "action" to "toggle"))
+    }
+
+    private fun startMediaSession() {
+        mainHandler.post {
+            try {
+                if (mediaSession != null) return@post
+                val session = MediaSession(context, "SwarmunityVoiceCall")
+                session.setCallback(object : MediaSession.Callback() {
+                    override fun onMediaButtonEvent(mediaButtonIntent: Intent): Boolean {
+                        val keyEvent: KeyEvent? =
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                mediaButtonIntent.getParcelableExtra(
+                                    Intent.EXTRA_KEY_EVENT,
+                                    KeyEvent::class.java
+                                )
+                            } else {
+                                @Suppress("DEPRECATION")
+                                mediaButtonIntent.getParcelableExtra(Intent.EXTRA_KEY_EVENT)
+                            }
+                        if (keyEvent != null &&
+                            keyEvent.action == KeyEvent.ACTION_DOWN &&
+                            keyEvent.repeatCount == 0
+                        ) {
+                            when (keyEvent.keyCode) {
+                                KeyEvent.KEYCODE_HEADSETHOOK,
+                                KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
+                                KeyEvent.KEYCODE_MEDIA_PLAY,
+                                KeyEvent.KEYCODE_MEDIA_PAUSE,
+                                KeyEvent.KEYCODE_MEDIA_STOP -> {
+                                    emitMediaButtonToggle()
+                                    return true
+                                }
+                            }
+                        }
+                        return super.onMediaButtonEvent(mediaButtonIntent)
+                    }
+
+                    override fun onPlay() {
+                        emitMediaButtonToggle()
+                    }
+
+                    override fun onPause() {
+                        emitMediaButtonToggle()
+                    }
+
+                    override fun onStop() {
+                        emitMediaButtonToggle()
+                    }
+                })
+                val state = PlaybackState.Builder()
+                    .setActions(
+                        PlaybackState.ACTION_PLAY_PAUSE or
+                            PlaybackState.ACTION_PLAY or
+                            PlaybackState.ACTION_PAUSE or
+                            PlaybackState.ACTION_STOP
+                    )
+                    .setState(PlaybackState.STATE_PLAYING, 0L, 1.0f)
+                    .build()
+                session.setPlaybackState(state)
+                session.isActive = true
+                mediaSession = session
+            } catch (_: Exception) {}
+        }
+    }
+
+    private fun releaseMediaSession() {
+        mainHandler.post {
+            try {
+                mediaSession?.isActive = false
+                mediaSession?.release()
+            } catch (_: Exception) {}
+            mediaSession = null
+        }
     }
 
     private fun createAudioRecord(bufferSize: Int): AudioRecord? {

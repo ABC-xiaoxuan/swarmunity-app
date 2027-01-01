@@ -36,6 +36,8 @@ class SwarmunityMonitorService : Service() {
         const val EXTRA_PASSWORD = "password"
         private const val DEFAULT_PLUS_PORTAL_URL = "https://www.smucloud.com"
         private const val MAX_PLUS_REDIRECTS = 8
+        private const val A2A_POLL_INTERVAL_MS = 30_000L
+        private const val A2A_NOTIFICATION_TAG = "a2a_mail"
 
         @Volatile
         var isRunning: Boolean = false
@@ -49,11 +51,16 @@ class SwarmunityMonitorService : Service() {
 
     private val running = AtomicBoolean(false)
     private var workerThread: Thread? = null
+    private var a2aWorkerThread: Thread? = null
     @Volatile
     private var activeConnection: HttpURLConnection? = null
+    @Volatile
+    private var activeA2AConnection: HttpURLConnection? = null
 
     private var nodeName: String = "Swarmunity"
+    @Volatile
     private var baseUrl: String = ""
+    @Volatile
     private var cookieHeader: String = ""
     private var isRelay: Boolean = false
     private var isPlus: Boolean = false
@@ -64,6 +71,11 @@ class SwarmunityMonitorService : Service() {
     private val seenAlertIds = Collections.synchronizedSet(LinkedHashSet<String>())
     private var seededInitialSnapshot = false
     private var lastAlertsFingerprint: String? = null
+
+    private val seenA2AIds = Collections.synchronizedSet(LinkedHashSet<String>())
+    private var seededA2ASummary = false
+    @Volatile
+    private var a2aSummaryEtag: String? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -95,6 +107,9 @@ class SwarmunityMonitorService : Service() {
             seenAlertIds.clear()
             seededInitialSnapshot = false
             lastAlertsFingerprint = null
+            seenA2AIds.clear()
+            seededA2ASummary = false
+            a2aSummaryEtag = null
         }
 
         nodeName = incomingNodeName
@@ -161,6 +176,12 @@ class SwarmunityMonitorService : Service() {
         }
         workerThread = t
         t.start()
+
+        val a2aThread = Thread({ runA2APollLoop() }, "swarmunity-a2a-monitor").apply {
+            isDaemon = true
+        }
+        a2aWorkerThread = a2aThread
+        a2aThread.start()
     }
 
     private fun stopWorker() {
@@ -170,6 +191,12 @@ class SwarmunityMonitorService : Service() {
         } catch (_: Exception) {
         }
         activeConnection = null
+        try {
+            activeA2AConnection?.disconnect()
+        } catch (_: Exception) {
+        }
+        activeA2AConnection = null
+
         val prev = workerThread
         workerThread = null
         if (prev != null) {
@@ -177,6 +204,18 @@ class SwarmunityMonitorService : Service() {
             if (prev !== Thread.currentThread()) {
                 try {
                     prev.join(600)
+                } catch (_: InterruptedException) {
+                }
+            }
+        }
+
+        val prevA2A = a2aWorkerThread
+        a2aWorkerThread = null
+        if (prevA2A != null) {
+            prevA2A.interrupt()
+            if (prevA2A !== Thread.currentThread()) {
+                try {
+                    prevA2A.join(600)
                 } catch (_: InterruptedException) {
                 }
             }
@@ -696,6 +735,123 @@ class SwarmunityMonitorService : Service() {
             }
         } catch (_: Exception) {
             // 非快照 JSON 事件忽略即可
+        }
+    }
+
+    /**
+     * 后台低功耗站内信轮询：每 30 秒携带 ETag（If-None-Match）请求 `/api/a2a/state?summary_only=1`，
+     * 命中 304 零字节跳过，有新站内信时推送带桌面角标的系统通知。
+     */
+    private fun runA2APollLoop() {
+        sleepSafely(3_000L)
+        while (running.get()) {
+            try {
+                pollA2ASummaryOnce()
+            } catch (_: InterruptedException) {
+                break
+            } catch (_: Exception) {
+            }
+            sleepSafely(A2A_POLL_INTERVAL_MS)
+        }
+    }
+
+    private fun pollA2ASummaryOnce() {
+        val currentBase = baseUrl
+        if (currentBase.isEmpty() || !running.get()) return
+        var conn: HttpURLConnection? = null
+        try {
+            val url = URL("$currentBase/api/a2a/state?summary_only=1")
+            conn = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 12_000
+                readTimeout = 12_000
+                useCaches = false
+                setRequestProperty("Accept", "application/json")
+                val ck = cookieHeader
+                if (ck.isNotEmpty()) {
+                    setRequestProperty("Cookie", ck)
+                }
+                val etag = a2aSummaryEtag
+                if (!etag.isNullOrEmpty()) {
+                    setRequestProperty("If-None-Match", etag)
+                }
+            }
+            activeA2AConnection = conn
+
+            val code = conn.responseCode
+            if (code == 304) return
+            if (code !in 200..299) return
+
+            val newEtag = conn.getHeaderField("ETag")?.trim()
+            if (!newEtag.isNullOrEmpty()) {
+                a2aSummaryEtag = newEtag
+            }
+
+            val body = readConnBody(conn)
+            if (body.isBlank()) return
+            val json = JSONObject(body)
+            if (!json.optBoolean("configured", false)) return
+
+            val unreadCount = json.optInt("unread_count", 0).coerceAtLeast(0)
+            if (unreadCount == 0) {
+                SwarmunityNotificationHelper.clearNotificationsByTag(this, A2A_NOTIFICATION_TAG)
+            }
+
+            val inbound = json.optJSONArray("recent_inbound") ?: return
+            if (!seededA2ASummary) {
+                for (i in 0 until inbound.length()) {
+                    val item = inbound.optJSONObject(i) ?: continue
+                    val id = item.optString("id", "").trim()
+                    if (id.isNotEmpty()) {
+                        seenA2AIds.add(id)
+                    }
+                }
+                seededA2ASummary = true
+                return
+            }
+
+            val newlyArrived = ArrayList<JSONObject>()
+            for (i in 0 until inbound.length()) {
+                val item = inbound.optJSONObject(i) ?: continue
+                val id = item.optString("id", "").trim()
+                if (id.isEmpty() || seenA2AIds.contains(id)) continue
+                seenA2AIds.add(id)
+                newlyArrived.add(item)
+            }
+
+            if (seenA2AIds.size > 300) {
+                synchronized(seenA2AIds) {
+                    val it = seenA2AIds.iterator()
+                    var drop = 100
+                    while (it.hasNext() && drop > 0) {
+                        it.next()
+                        it.remove()
+                        drop--
+                    }
+                }
+            }
+
+            if (newlyArrived.isEmpty()) return
+            val latest = newlyArrived.last()
+            val latestId = latest.optString("id", "").trim()
+            val peerName = latest.optString("peer_name", "").trim().ifEmpty { "外部节点" }
+            val preview = latest.optString("preview", "").trim().ifEmpty { "收到新站内信" }
+            val countTag = if (newlyArrived.size > 1) "（共 ${newlyArrived.size} 封）" else ""
+
+            SwarmunityNotificationHelper.showAlertNotification(
+                context = this,
+                title = "$peerName 发来新站内信$countTag",
+                body = preview,
+                dedupKey = "a2a_$latestId",
+                tag = A2A_NOTIFICATION_TAG,
+                badgeCount = if (unreadCount > 0) unreadCount else newlyArrived.size
+            )
+        } finally {
+            activeA2AConnection = null
+            try {
+                conn?.disconnect()
+            } catch (_: Exception) {
+            }
         }
     }
 

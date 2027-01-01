@@ -12,6 +12,7 @@ import '../core/swarm_api_client.dart';
 import '../core/system_bridge_service.dart';
 import '../models/swarm_models.dart';
 import '../widgets/apple_badge.dart';
+import '../widgets/ask_question_card.dart';
 import '../widgets/brand_avatar.dart';
 import '../widgets/markdown_bubble.dart';
 import '../widgets/top_toast.dart';
@@ -82,6 +83,9 @@ class _AssistantTabState extends State<AssistantTab> {
   final List<_PendingAssistantImage> _pendingImages = <_PendingAssistantImage>[];
   Timer? _draftDebounce;
   bool _restoringDraft = false;
+  bool _slimming = false;
+  final Set<String> _steeringQueueIds = <String>{};
+  String? _dismissedAskMsgId;
   bool _draftDirty = false;
 
   static const String _draftKey = 'assistant_main';
@@ -312,24 +316,57 @@ class _AssistantTabState extends State<AssistantTab> {
     super.dispose();
   }
 
-  Future<void> _loadState({bool scrollToBottom = false}) async {
+  Future<void> _loadState({
+    bool scrollToBottom = false,
+    bool forceFull = false,
+  }) async {
     if (_fetchingState) return;
     _fetchingState = true;
     try {
-      final st = await widget.api.fetchAssistantState();
+      final prev = _state;
+      final useStreamOnly = !forceFull &&
+          prev != null &&
+          prev.running &&
+          prev.messages.isNotEmpty;
+
+      var next = await widget.api.fetchAssistantStateConditional(
+        streamOnly: useStreamOnly,
+        force: forceFull,
+      );
       if (!mounted) return;
-      final prevLen = _state?.messages.length ?? 0;
+      if (next == null) {
+        return;
+      }
+
+      if (useStreamOnly) {
+        final msgsChanged = next.messageCount != prev.messageCount ||
+            (next.lastMessageId.isNotEmpty &&
+                next.lastMessageId != prev.lastMessageId) ||
+            !next.running;
+        if (msgsChanged) {
+          final full = await widget.api.fetchAssistantStateConditional(
+            streamOnly: false,
+            force: true,
+          );
+          if (!mounted) return;
+          next = full ?? prev.mergeStreamOnly(next);
+        } else {
+          next = prev.mergeStreamOnly(next);
+        }
+      }
+
+      final prevLen = prev?.messages.length ?? 0;
       setState(() {
-        _state = st;
-        if (st.engine.isNotEmpty &&
-            const {'auto', 'agy', 'codex', 'opencode'}.contains(st.engine)) {
-          _selectedEngine = st.engine;
+        _state = next;
+        if (next!.engine.isNotEmpty &&
+            const {'auto', 'agy', 'codex', 'opencode'}.contains(next.engine)) {
+          _selectedEngine = next.engine;
         }
         _loading = false;
         _error = null;
       });
-      _syncPolling(st.running);
-      if (scrollToBottom || st.messages.length > prevLen || st.running) {
+      _syncPolling(next.running);
+      if (scrollToBottom || next.messages.length > prevLen || next.running) {
         _scrollToBottomSoon();
       }
     } catch (e) {
@@ -591,6 +628,84 @@ class _AssistantTabState extends State<AssistantTab> {
     });
   }
 
+  Future<void> _slimContext() async {
+    if (_slimming) return;
+    HapticFeedback.selectionClick();
+    setState(() => _slimming = true);
+    try {
+      final next = await widget.api.slimAssistantContext();
+      if (!mounted) return;
+      setState(() {
+        _state = next;
+        _slimming = false;
+      });
+      _showSnack('已安排上下文压缩，下一轮起将使用精简摘要续聊');
+    } catch (e) {
+      if (mounted) setState(() => _slimming = false);
+      _showSnack('压缩失败：$e', isError: true);
+    }
+  }
+
+  Future<void> _submitPendingAsk(
+    PendingAskQuestion pending,
+    AskQuestionSubmission sub,
+  ) async {
+    try {
+      final next = await widget.api.answerAssistantQuestion(
+        text: sub.text,
+        answers: sub.answers,
+        messageId: pending.messageId,
+      );
+      if (!mounted) return;
+      setState(() {
+        _state = next;
+        _dismissedAskMsgId = null;
+      });
+      _syncPolling(next.running);
+      _scrollToBottomSoon();
+    } catch (e) {
+      _showSnack('提交选择失败：$e', isError: true);
+    }
+  }
+
+  Future<void> _dismissPendingAsk(PendingAskQuestion pending) async {
+    setState(() => _dismissedAskMsgId = pending.messageId);
+    try {
+      final next = await widget.api.answerAssistantQuestion(
+        text: '',
+        messageId: pending.messageId,
+        cancel: true,
+      );
+      if (mounted) setState(() => _state = next);
+    } catch (_) {}
+  }
+
+  Future<void> _steerQueuedMessage(String queueId) async {
+    if (_steeringQueueIds.contains(queueId)) return;
+    HapticFeedback.lightImpact();
+    setState(() => _steeringQueueIds.add(queueId));
+    try {
+      final next = await widget.api.steerAssistantQueuedMessage(queueId);
+      if (!mounted) return;
+      setState(() => _state = next);
+      _syncPolling(next.running);
+      _showSnack('已把该条消息插话进当前轮次');
+    } catch (e) {
+      _showSnack('插话失败：$e', isError: true);
+    } finally {
+      if (mounted) setState(() => _steeringQueueIds.remove(queueId));
+    }
+  }
+
+  Future<void> _removeQueuedMessage(String queueId) async {
+    try {
+      final next = await widget.api.removeAssistantQueuedMessage(queueId);
+      if (mounted) setState(() => _state = next);
+    } catch (e) {
+      _showSnack('移出排队失败：$e', isError: true);
+    }
+  }
+
   Future<void> _runBriefing() async {
     try {
       await widget.api.runBriefing();
@@ -814,6 +929,13 @@ class _AssistantTabState extends State<AssistantTab> {
                       onTap: widget.onOpenStyleMirror!,
                     ),
                   _QuickChip(
+                    label: _slimming
+                        ? '压缩中…'
+                        : (st?.slimPending == true ? '🗜 已预约压缩' : '🗜 压缩'),
+                    disabled: _slimming || isRunning,
+                    onTap: _slimContext,
+                  ),
+                  _QuickChip(
                     label: '🧹 清空',
                     onTap: _confirmClear,
                   ),
@@ -963,6 +1085,115 @@ class _AssistantTabState extends State<AssistantTab> {
                               ],
                             ),
             ),
+
+            // 交互式提问卡片（与桌面端 AskQuestionCard 1:1 对齐；
+            // 注意：后端主动挂起 ask_question 时 running 仍为 true，需照常展示 st.pendingQuestion）
+            Builder(
+              builder: (_) {
+                final pendingAsk = st?.pendingQuestion ??
+                    extractPendingAskQuestions(messages, isRunning);
+                if (pendingAsk == null ||
+                    pendingAsk.messageId == _dismissedAskMsgId) {
+                  return const SizedBox.shrink();
+                }
+                return AskQuestionCard(
+                  keyId: pendingAsk.messageId,
+                  questions: pendingAsk.questions,
+                  onSubmit: (sub) => _submitPendingAsk(pendingAsk, sub),
+                  onDismiss: () => _dismissPendingAsk(pendingAsk),
+                );
+              },
+            ),
+
+            // 排队消息条（支持「⚡ 插话」与「✕ 移出」）
+            if (st != null && st.queuedMessages.isNotEmpty)
+              Container(
+                width: double.infinity,
+                margin: const EdgeInsets.fromLTRB(10, 2, 10, 4),
+                padding: const EdgeInsets.fromLTRB(10, 6, 8, 6),
+                decoration: BoxDecoration(
+                  color: MobileTheme.accentBg,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: MobileTheme.accentBorder),
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '排队中（${st.queuedMessages.length} 条，当前回复完自动顺延）',
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                        color: MobileTheme.accent,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    for (var i = 0; i < st.queuedMessages.length; i++) ...[
+                      if (i > 0) const SizedBox(height: 4),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              '${i + 1}. ${st.queuedMessages[i].content.isNotEmpty ? st.queuedMessages[i].content : "[${st.queuedMessages[i].attachmentCount} 附件]"}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                color: MobileTheme.text,
+                              ),
+                            ),
+                          ),
+                          if (isRunning)
+                            TextButton.icon(
+                              onPressed: _steeringQueueIds
+                                      .contains(st.queuedMessages[i].id)
+                                  ? null
+                                  : () => _steerQueuedMessage(
+                                        st.queuedMessages[i].id,
+                                      ),
+                              style: TextButton.styleFrom(
+                                visualDensity: VisualDensity.compact,
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 6,
+                                ),
+                              ),
+                              icon: Icon(
+                                Icons.bolt_rounded,
+                                size: 14,
+                                color: MobileTheme.accent,
+                              ),
+                              label: Text(
+                                _steeringQueueIds
+                                        .contains(st.queuedMessages[i].id)
+                                    ? '插话中'
+                                    : '插话',
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: MobileTheme.accent,
+                                ),
+                              ),
+                            ),
+                          InkWell(
+                            onTap: () =>
+                                _removeQueuedMessage(st.queuedMessages[i].id),
+                            borderRadius: BorderRadius.circular(999),
+                            child: Padding(
+                              padding: const EdgeInsets.all(4),
+                              child: Icon(
+                                Icons.close_rounded,
+                                size: 15,
+                                color: MobileTheme.textMuted,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ],
+                ),
+              ),
 
             // 底部输入栏
             Container(
@@ -1143,7 +1374,7 @@ class _AssistantTabState extends State<AssistantTab> {
                             color: MobileTheme.text,
                           ),
                           decoration: InputDecoration(
-                            hintText: '发消息…',
+                            hintText: isRunning ? '处理中，发送将加入排队…' : '发消息…',
                             hintMaxLines: 1,
                             hintStyle: TextStyle(
                               fontSize: 13,
@@ -1175,7 +1406,7 @@ class _AssistantTabState extends State<AssistantTab> {
                         ),
                       ),
                       const SizedBox(width: 6),
-                      if (isRunning)
+                      if (isRunning) ...[
                         FilledButton(
                           onPressed: _cancel,
                           style: FilledButton.styleFrom(
@@ -1186,35 +1417,38 @@ class _AssistantTabState extends State<AssistantTab> {
                               borderRadius: BorderRadius.circular(999),
                             ),
                             padding: const EdgeInsets.symmetric(
-                              horizontal: 12,
+                              horizontal: 11,
                               vertical: 10,
                             ),
                           ),
                           child: const Text('⏹'),
-                        )
-                      else
-                        FilledButton(
-                          onPressed: _sending ? null : () => _send(),
-                          style: FilledButton.styleFrom(
-                            backgroundColor: MobileTheme.accent,
-                            foregroundColor: MobileTheme.onAccent,
-                            visualDensity: VisualDensity.compact,
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(999),
-                            ),
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 14,
-                              vertical: 10,
-                            ),
+                        ),
+                        const SizedBox(width: 4),
+                      ],
+                      FilledButton(
+                        onPressed: _sending ? null : () => _send(),
+                        style: FilledButton.styleFrom(
+                          backgroundColor: MobileTheme.accent,
+                          foregroundColor: MobileTheme.onAccent,
+                          visualDensity: VisualDensity.compact,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(999),
                           ),
-                          child: Text(
-                            _sending ? '…' : '发送',
-                            style: const TextStyle(
-                              fontSize: 12.5,
-                              fontWeight: FontWeight.w700,
-                            ),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 13,
+                            vertical: 10,
                           ),
                         ),
+                        child: Text(
+                          _sending
+                              ? '…'
+                              : (isRunning ? '排队' : '发送'),
+                          style: const TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
                     ],
                   ),
                 ],

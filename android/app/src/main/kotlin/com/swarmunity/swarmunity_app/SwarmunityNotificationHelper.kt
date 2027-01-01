@@ -19,6 +19,7 @@ object SwarmunityNotificationHelper {
     const val CHANNEL_ALERTS = "swarmunity_alerts_v1"
     const val CHANNEL_MONITOR = "swarmunity_bg_monitor_v1"
     const val MONITOR_NOTIFICATION_ID = 1001
+    const val VOICE_CALL_NOTIFICATION_ID = 1002
     const val EXTRA_WORK_ID = "swarmunity_work_id"
 
     private const val DEDUP_WINDOW_MS = 15_000L
@@ -240,6 +241,54 @@ object SwarmunityNotificationHelper {
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .addAction(stopAction)
+            .build()
+    }
+
+    fun buildVoiceCallNotification(
+        context: Context,
+        statusText: String
+    ): Notification {
+        ensureChannels(context)
+
+        val openIntent = Intent(context, MainActivity::class.java).apply {
+            action = Intent.ACTION_MAIN
+            addCategory(Intent.CATEGORY_LAUNCHER)
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val piFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        } else {
+            PendingIntent.FLAG_UPDATE_CURRENT
+        }
+        val contentIntent = PendingIntent.getActivity(context, 3, openIntent, piFlags)
+
+        val hangupIntent = Intent(context, SwarmunityVoiceCallService::class.java).apply {
+            action = SwarmunityVoiceCallService.ACTION_HANGUP
+        }
+        val hangupPendingIntent = PendingIntent.getService(context, 4, hangupIntent, piFlags)
+
+        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Notification.Builder(context, CHANNEL_MONITOR)
+        } else {
+            @Suppress("DEPRECATION")
+            Notification.Builder(context).setPriority(Notification.PRIORITY_LOW)
+        }
+
+        val hangupAction = Notification.Action.Builder(
+            null,
+            "挂断通话",
+            hangupPendingIntent
+        ).build()
+
+        return builder
+            .setSmallIcon(R.drawable.ic_stat_swarmunity)
+            .setColor(ACCENT_COLOR)
+            .setContentTitle("Swarmunity · 语音通话中")
+            .setContentText(statusText)
+            .setContentIntent(contentIntent)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .addAction(hangupAction)
             .build()
     }
 }

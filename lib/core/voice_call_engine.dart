@@ -15,9 +15,10 @@ class VoiceCallAudioEvent {
     this.reason,
     this.playbackId,
     this.error,
+    this.action,
   });
 
-  /// `level` | `vad_speech` | `wav_ready` | `playback_done` | `capture_error`
+  /// `level` | `vad_speech` | `wav_ready` | `playback_done` | `capture_error` | `media_button` | `hangup_requested`
   final String type;
   final double? level;
   final bool? vadActive;
@@ -26,6 +27,7 @@ class VoiceCallAudioEvent {
   final String? reason;
   final int? playbackId;
   final String? error;
+  final String? action;
 
   factory VoiceCallAudioEvent.fromMap(Map<dynamic, dynamic> raw) {
     final type = (raw['type'] as String?) ?? '';
@@ -39,6 +41,7 @@ class VoiceCallAudioEvent {
       reason: raw['reason'] as String?,
       playbackId: (raw['playbackId'] as num?)?.toInt(),
       error: (raw['error'] ?? raw['message']) as String?,
+      action: raw['action'] as String?,
     );
   }
 }
@@ -69,7 +72,12 @@ abstract class VoiceCallEngine {
 
   Future<bool> ensureMicrophonePermission();
 
-  Future<VoiceAudioRouteState> enterSession({bool speakerOn = true});
+  Future<VoiceAudioRouteState> enterSession({
+    bool speakerOn = true,
+    bool keepAliveInBackground = true,
+  });
+
+  Future<bool> setKeepAliveInBackground(bool enabled);
 
   Future<VoiceAudioRouteState> setSpeaker(bool speakerOn);
 
@@ -113,11 +121,17 @@ class NativeVoiceCallEngineBridge implements VoiceCallEngine {
   }
 
   @override
-  Future<VoiceAudioRouteState> enterSession({bool speakerOn = true}) async {
+  Future<VoiceAudioRouteState> enterSession({
+    bool speakerOn = true,
+    bool keepAliveInBackground = true,
+  }) async {
     try {
       final raw = await _method.invokeMapMethod<String, dynamic>(
         'enterSession',
-        <String, dynamic>{'speakerOn': speakerOn},
+        <String, dynamic>{
+          'speakerOn': speakerOn,
+          'keepAliveInBackground': keepAliveInBackground,
+        },
       );
       return VoiceAudioRouteState(
         speakerOn: (raw?['speakerOn'] as bool?) ?? speakerOn,
@@ -125,6 +139,19 @@ class NativeVoiceCallEngineBridge implements VoiceCallEngine {
       );
     } catch (_) {
       return VoiceAudioRouteState(speakerOn: speakerOn, externalHeadset: false);
+    }
+  }
+
+  @override
+  Future<bool> setKeepAliveInBackground(bool enabled) async {
+    try {
+      final ok = await _method.invokeMethod<bool>(
+        'setKeepAliveInBackground',
+        <String, dynamic>{'enabled': enabled},
+      );
+      return ok ?? enabled;
+    } catch (_) {
+      return enabled;
     }
   }
 

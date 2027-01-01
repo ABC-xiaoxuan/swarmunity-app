@@ -202,7 +202,12 @@ class MainActivity : FlutterActivity() {
             when (call.method) {
                 "enterSession" -> {
                     val speakerOn = call.argument<Boolean>("speakerOn") ?: true
-                    result.success(engine.enterSession(speakerOn))
+                    val keepAlive = call.argument<Boolean>("keepAliveInBackground") ?: true
+                    result.success(engine.enterSession(speakerOn, keepAlive))
+                }
+                "setKeepAliveInBackground" -> {
+                    val enabled = call.argument<Boolean>("enabled") ?: true
+                    result.success(engine.setKeepAliveInBackground(enabled))
                 }
                 "setSpeaker" -> {
                     val speakerOn = call.argument<Boolean>("speakerOn") ?: true

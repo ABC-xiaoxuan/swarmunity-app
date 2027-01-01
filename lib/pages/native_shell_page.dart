@@ -732,12 +732,15 @@ class _NativeShellPageState extends State<NativeShellPage>
     }
   }
 
-  Future<void> _loadA2AUnread({bool notifyNew = true}) async {
+  Future<void> _loadA2AUnread({
+    bool notifyNew = true,
+    bool force = false,
+  }) async {
     if (_a2aFetching || !mounted) return;
     _a2aFetching = true;
     try {
-      final summary = await _api.fetchA2ASummary();
-      if (!mounted) return;
+      final summary = await _api.fetchA2ASummaryConditional(force: force);
+      if (!mounted || summary == null) return;
 
       final newlyArrived = <A2AInboundNotice>[];
       if (!_seededA2AInbound) {
@@ -787,19 +790,32 @@ class _NativeShellPageState extends State<NativeShellPage>
   Future<void> _openA2AInbox() async {
     _a2aInboxOpen = true;
     unawaited(NotificationService.clearNotificationsByTag('a2a_mail'));
+    bool switchToAssistant = false;
     try {
-      await _pushSubRoute<void>(
-        MaterialPageRoute<void>(
+      final res = await _pushSubRoute<String>(
+        MaterialPageRoute<String>(
           builder: (_) => A2AInboxPage(
             api: _api,
             onUnreadCountChanged: _applyA2AUnreadCount,
+            onSwitchToAssistant: () {
+              switchToAssistant = true;
+            },
           ),
         ),
       );
+      if (res == 'assistant') {
+        switchToAssistant = true;
+      }
     } finally {
       _a2aInboxOpen = false;
     }
-    unawaited(_loadA2AUnread(notifyNew: false));
+    if (switchToAssistant && mounted) {
+      setState(() {
+        _tabIndex = 2;
+        _mountedTabs.add(2);
+      });
+    }
+    unawaited(_loadA2AUnread(notifyNew: false, force: true));
   }
 
   void _openUsageOrReceiptModal({int initialTab = 0}) {

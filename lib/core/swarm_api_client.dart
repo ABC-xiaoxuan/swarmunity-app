@@ -48,6 +48,7 @@ class SwarmApiClient {
   final void Function(String resolvedUrl)? onResolvedUrlUpdated;
 
   final Map<String, String> _cookies = <String, String>{};
+  final Map<String, String> _etagCache = <String, String>{};
   String? _resolvedBaseUrlOverride;
   Completer<bool>? _reloginInFlight;
   HttpClient? _httpClient;
@@ -66,10 +67,11 @@ class SwarmApiClient {
       ..maxConnectionsPerHost = 6;
   }
 
-  /// 网络切换（Wi-Fi ↔ 5G）或手动重连时重置底层 TCP 连接池。
+  /// 网络切换（Wi-Fi ↔ 5G）或手动重连时重置底层 TCP 连接池与条件缓存。
   void resetConnections() {
     _httpClient?.close(force: true);
     _httpClient = null;
+    _etagCache.clear();
   }
 
   /// 退出节点时统一关闭复用连接池，防止底层 Socket 泄漏。
@@ -889,12 +891,13 @@ class SwarmApiClient {
     return UsageOverview.fromJson(data);
   }
 
-  Future<A2AStateOverview> fetchA2AState() async {
-    final data = await _requestJson('GET', '/api/a2a/state');
+  Future<A2AStateOverview> fetchA2AState({bool slim = false}) async {
+    final path = slim ? '/api/a2a/state?slim=1' : '/api/a2a/state';
+    final data = await _requestJson('GET', path);
     return A2AStateOverview.fromJson(data);
   }
 
-  /// 轻量拉取站内信未读计数与最近入站摘要（用于前台 15 秒角标轮询，避免拉全量正文）。
+  /// 轻量拉取站内信未读计数与最近入站摘要（用于前台 15 秒角标轮询，支持 ETag 304 零字节跳过）。
   Future<A2ASummaryOverview> fetchA2ASummary() async {
     final data = await _requestJson(
       'GET',
@@ -904,8 +907,32 @@ class SwarmApiClient {
     return A2ASummaryOverview.fromJson(data);
   }
 
+  Future<A2ASummaryOverview?> fetchA2ASummaryConditional({
+    bool force = false,
+  }) async {
+    final data = await _requestJsonConditional(
+      '/api/a2a/state?summary_only=1',
+      customTimeout: const Duration(seconds: 10),
+      force: force,
+    );
+    if (data == null) return null;
+    return A2ASummaryOverview.fromJson(data);
+  }
+
+  Future<A2AThreadItem> fetchA2AThread(
+    String threadId, {
+    int limit = 60,
+  }) async {
+    final data = await _requestJson(
+      'GET',
+      '/api/a2a/threads/${Uri.encodeComponent(threadId)}?limit=$limit',
+    );
+    return A2AThreadItem.fromJson(data);
+  }
+
   Future<void> syncA2A() async {
     await _requestJson('POST', '/api/a2a/sync');
+    _etagCache.remove('/api/a2a/state?summary_only=1');
   }
 
   Future<void> markA2AThreadRead(String threadId) async {
@@ -913,6 +940,27 @@ class SwarmApiClient {
       'POST',
       '/api/a2a/threads/${Uri.encodeComponent(threadId)}/read',
     );
+    _etagCache.remove('/api/a2a/state?summary_only=1');
+  }
+
+  Future<A2AAttachmentItem> stageA2AAttachment({
+    required Uint8List bytes,
+    required String fileName,
+    required String mimeType,
+  }) async {
+    final data = await _requestRawUpload(
+      path:
+          '/api/a2a/attachments/stage?name=${Uri.encodeQueryComponent(fileName)}',
+      bytes: bytes,
+      mimeType: mimeType,
+    );
+    final raw = data['attachment'];
+    if (raw is Map) {
+      return A2AAttachmentItem.fromJson(
+        raw.map((k, v) => MapEntry(k.toString(), v)),
+      );
+    }
+    throw const SwarmApiException('服务端未返回站内信附件信息');
   }
 
   Future<void> sendA2AMessage({
@@ -923,6 +971,7 @@ class SwarmApiClient {
     String? threadId,
     String? replyTo,
     bool expectReply = true,
+    List<String> attachments = const <String>[],
   }) async {
     await _requestJson(
       'POST',
@@ -937,8 +986,140 @@ class SwarmApiClient {
         if (threadId != null && threadId.isNotEmpty) 'thread_id': threadId,
         if (replyTo != null && replyTo.isNotEmpty) 'reply_to': replyTo,
         'expect_reply': expectReply,
+        if (attachments.isNotEmpty) 'attachments': attachments,
         'source': 'user',
       },
+    );
+    _etagCache.remove('/api/a2a/state?summary_only=1');
+  }
+
+  /// 指挥常驻助理按自然语言指令代写并发送站内信。
+  Future<void> instructA2AMail({
+    required String to,
+    required String instruction,
+    String kind = 'request',
+    String? threadId,
+    String? replyTo,
+    bool expectReply = true,
+    List<String> attachments = const <String>[],
+  }) async {
+    await _requestJson(
+      'POST',
+      '/api/a2a/instruct',
+      body: <String, dynamic>{
+        'to': to.trim(),
+        'instruction': instruction.trim(),
+        'kind': kind,
+        if (threadId != null && threadId.isNotEmpty) 'thread_id': threadId,
+        if (replyTo != null && replyTo.isNotEmpty) 'reply_to': replyTo,
+        'expect_reply': expectReply,
+        if (attachments.isNotEmpty) 'attachments': attachments,
+      },
+      customTimeout: const Duration(seconds: 25),
+    );
+  }
+
+  /// 将收到的站内信一键转交给常驻助理处理。
+  Future<void> handoffA2AMessage({
+    required String msgId,
+    String instruction = '',
+  }) async {
+    await _requestJson(
+      'POST',
+      '/api/a2a/handoff',
+      body: <String, dynamic>{
+        'msg_id': msgId,
+        'instruction': instruction.trim(),
+      },
+      customTimeout: const Duration(seconds: 25),
+    );
+  }
+
+  Future<void> deleteA2AThread(String threadId) async {
+    await _requestJson(
+      'DELETE',
+      '/api/a2a/threads/${Uri.encodeComponent(threadId)}',
+    );
+    _etagCache.remove('/api/a2a/state?summary_only=1');
+  }
+
+  Future<void> deleteA2AMessage(String msgId) async {
+    await _requestJson(
+      'DELETE',
+      '/api/a2a/messages/${Uri.encodeComponent(msgId)}',
+    );
+    _etagCache.remove('/api/a2a/state?summary_only=1');
+  }
+
+  Future<A2AContactItem?> createA2AContact({
+    required String address,
+    String alias = '',
+    String note = '',
+    String replyMode = 'notify',
+  }) async {
+    final data = await _requestJson(
+      'POST',
+      '/api/a2a/contacts',
+      body: <String, dynamic>{
+        'address': address.trim(),
+        'alias': alias.trim(),
+        'note': note.trim(),
+        'reply_mode': replyMode,
+      },
+    );
+    final raw = data['contact'];
+    if (raw is Map) {
+      return A2AContactItem.fromJson(
+        raw.map((k, v) => MapEntry(k.toString(), v)),
+      );
+    }
+    return null;
+  }
+
+  Future<A2AContactItem?> updateA2AContact(
+    String contactKey, {
+    String? alias,
+    String? note,
+    String? replyMode,
+    String? allowRule,
+  }) async {
+    final data = await _requestJson(
+      'PATCH',
+      '/api/a2a/contacts/${Uri.encodeComponent(contactKey)}',
+      body: <String, dynamic>{
+        if (alias != null) 'alias': alias.trim(),
+        if (note != null) 'note': note.trim(),
+        'reply_mode': ?replyMode,
+        'allow_rule': ?allowRule,
+      },
+    );
+    final raw = data['contact'];
+    if (raw is Map) {
+      return A2AContactItem.fromJson(
+        raw.map((k, v) => MapEntry(k.toString(), v)),
+      );
+    }
+    return null;
+  }
+
+  Future<void> deleteA2AContact(String contactKey) async {
+    await _requestJson(
+      'DELETE',
+      '/api/a2a/contacts/${Uri.encodeComponent(contactKey)}',
+    );
+  }
+
+  Future<void> acceptA2AContactCard(String contactKey) async {
+    await _requestJson(
+      'POST',
+      '/api/a2a/contacts/${Uri.encodeComponent(contactKey)}/accept-card',
+    );
+  }
+
+  Future<void> dismissA2AContactCard(String contactKey) async {
+    await _requestJson(
+      'POST',
+      '/api/a2a/contacts/${Uri.encodeComponent(contactKey)}/dismiss-card',
     );
   }
 
@@ -1009,6 +1190,75 @@ class SwarmApiClient {
 
   Future<AssistantState> fetchAssistantState() async {
     final data = await _requestJson('GET', '/api/chat');
+    return AssistantState.fromJson(data);
+  }
+
+  /// 支持 ETag 304 零字节跳过与 `stream_only=1` 流式轻拉取的助理轮询接口。
+  /// 返回 `null` 表示服务端返回 `304 Not Modified`，内容无任何变化。
+  Future<AssistantState?> fetchAssistantStateConditional({
+    bool streamOnly = false,
+    bool force = false,
+  }) async {
+    final path = streamOnly ? '/api/chat?stream_only=1' : '/api/chat';
+    final data = await _requestJsonConditional(path, force: force);
+    if (data == null) return null;
+    return AssistantState.fromJson(data);
+  }
+
+  /// 提交或取消常驻助理的交互式提问卡片（`ask_question`）。
+  Future<AssistantState> answerAssistantQuestion({
+    required String text,
+    Map<String, List<String>> answers = const <String, List<String>>{},
+    String? messageId,
+    bool cancel = false,
+  }) async {
+    final data = await _requestJson(
+      'POST',
+      '/api/chat/ask-answer',
+      body: <String, dynamic>{
+        'text': text,
+        'answers': answers,
+        if (messageId != null && messageId.isNotEmpty) 'message_id': messageId,
+        'cancel': cancel,
+      },
+      customTimeout: const Duration(seconds: 25),
+    );
+    _etagCache.remove('/api/chat');
+    _etagCache.remove('/api/chat?stream_only=1');
+    return AssistantState.fromJson(data);
+  }
+
+  /// 移出助理排队消息。
+  Future<AssistantState> removeAssistantQueuedMessage(String queueId) async {
+    final data = await _requestJson(
+      'DELETE',
+      '/api/chat/queue/${Uri.encodeComponent(queueId)}',
+    );
+    _etagCache.remove('/api/chat');
+    _etagCache.remove('/api/chat?stream_only=1');
+    return AssistantState.fromJson(data);
+  }
+
+  /// 将排队消息立即插话进助理当前轮次。
+  Future<AssistantState> steerAssistantQueuedMessage(String queueId) async {
+    final data = await _requestJson(
+      'POST',
+      '/api/chat/queue/${Uri.encodeComponent(queueId)}/steer',
+    );
+    _etagCache.remove('/api/chat');
+    _etagCache.remove('/api/chat?stream_only=1');
+    return AssistantState.fromJson(data);
+  }
+
+  /// 一键压缩瘦身常驻助理上下文（下轮自动用摘要锚点续聊）。
+  Future<AssistantState> slimAssistantContext() async {
+    final data = await _requestJson(
+      'POST',
+      '/api/chat/slim',
+      customTimeout: const Duration(seconds: 25),
+    );
+    _etagCache.remove('/api/chat');
+    _etagCache.remove('/api/chat?stream_only=1');
     return AssistantState.fromJson(data);
   }
 
@@ -1486,6 +1736,92 @@ class SwarmApiClient {
       return att.map((k, v) => MapEntry(k.toString(), v));
     }
     throw const SwarmApiException('服务端未返回附件信息');
+  }
+
+  /// 带 `If-None-Match` 条件缓存的 GET 请求：服务端未变化时返回 304（0 字节），直接返回 `null`。
+  Future<Map<String, dynamic>?> _requestJsonConditional(
+    String path, {
+    Duration? customTimeout,
+    bool force = false,
+    bool allowRetryAuth = true,
+  }) async {
+    final uri = Uri.parse(resolveUrl(path));
+    final effTimeout = customTimeout ?? timeout;
+    final client = _getClient();
+    final cachedEtag = force ? null : _etagCache[path];
+    try {
+      final request = await client.getUrl(uri).timeout(effTimeout);
+      request.headers.set(HttpHeaders.acceptHeader, 'application/json');
+      if (cookieHeader.isNotEmpty) {
+        request.headers.set(HttpHeaders.cookieHeader, cookieHeader);
+      }
+      if (cachedEtag != null && cachedEtag.isNotEmpty) {
+        request.headers.set(HttpHeaders.ifNoneMatchHeader, cachedEtag);
+      }
+
+      final response = await request.close().timeout(effTimeout);
+      if (response.statusCode == 304) {
+        await response.drain<void>().timeout(effTimeout);
+        final newTag = response.headers.value(HttpHeaders.etagHeader)?.trim();
+        if (newTag != null && newTag.isNotEmpty) {
+          _etagCache[path] = newTag;
+        }
+        return null;
+      }
+
+      final rawText =
+          await response.transform(utf8.decoder).join().timeout(effTimeout);
+
+      final setCookies = response.headers['set-cookie'];
+      if (setCookies != null && setCookies.isNotEmpty) {
+        _storeCookies(
+          CookieParser.parseHeaders(
+            setCookies,
+            defaultPath: UrlUtils.extractCookiePathPrefix(baseUrl),
+          ),
+        );
+      }
+
+      if (response.statusCode == 401 && allowRetryAuth && node.requiresAuth) {
+        final refreshed = await reloginRelay();
+        if (refreshed) {
+          return await _requestJsonConditional(
+            path,
+            customTimeout: customTimeout,
+            force: force,
+            allowRetryAuth: false,
+          );
+        }
+        throw const SwarmApiException('登录已失效，请检查密码或重新连接节点', statusCode: 401);
+      }
+
+      final newTag = response.headers.value(HttpHeaders.etagHeader)?.trim();
+      if (newTag != null && newTag.isNotEmpty) {
+        _etagCache[path] = newTag;
+      }
+
+      final Map<String, dynamic> decodedMap = rawText.trim().isNotEmpty
+          ? await decodeJsonMapAsync(rawText)
+          : <String, dynamic>{};
+
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        final detail = (decodedMap['detail'] as String?)?.trim();
+        throw SwarmApiException(
+          (detail != null && detail.isNotEmpty)
+              ? detail
+              : '请求失败（HTTP ${response.statusCode}）',
+          statusCode: response.statusCode,
+        );
+      }
+      return decodedMap;
+    } on SwarmApiException {
+      rethrow;
+    } on TimeoutException {
+      throw const SwarmApiException('请求超时，请检查网络连接');
+    } on SocketException catch (e) {
+      resetConnections();
+      throw SwarmApiException('无法连接到节点（${e.message}）');
+    }
   }
 
   Future<Map<String, dynamic>> _requestJson(

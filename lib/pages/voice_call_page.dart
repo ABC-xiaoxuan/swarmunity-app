@@ -73,6 +73,7 @@ class _VoiceCallPageState extends State<VoiceCallPage>
   bool _muted = false;
   bool _speakerOn = true;
   bool _externalHeadset = false;
+  bool _keepAliveInBg = true;
   double _micLevel = 0.0;
   bool _vadSpeaking = false;
 
@@ -126,7 +127,8 @@ class _VoiceCallPageState extends State<VoiceCallPage>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.inactive) {
-      if (_phase == VoiceCallPhase.listening) {
+      // 开启「锁屏保活」时交由 Android 麦克风前台服务持续通话，不中断收音与播报
+      if (!_keepAliveInBg && _phase == VoiceCallPhase.listening) {
         unawaited(_engine.pauseCapture());
         if (mounted) {
           setState(() {
@@ -140,7 +142,10 @@ class _VoiceCallPageState extends State<VoiceCallPage>
   }
 
   Future<void> _initSession() async {
-    final route = await _engine.enterSession(speakerOn: _speakerOn);
+    final route = await _engine.enterSession(
+      speakerOn: _speakerOn,
+      keepAliveInBackground: _keepAliveInBg,
+    );
     if (mounted) {
       setState(() {
         _speakerOn = route.speakerOn;
@@ -205,6 +210,12 @@ class _VoiceCallPageState extends State<VoiceCallPage>
           _micLevel = 0.0;
           _errorNote = ev.error ?? '麦克风采集异常，请重试';
         });
+        break;
+      case 'media_button':
+        unawaited(_handleMainPadTap());
+        break;
+      case 'hangup_requested':
+        unawaited(_handleHangup());
         break;
       default:
         break;
@@ -633,6 +644,18 @@ class _VoiceCallPageState extends State<VoiceCallPage>
     }
   }
 
+  Future<void> _toggleKeepAliveInBg() async {
+    HapticFeedback.selectionClick();
+    final next = !_keepAliveInBg;
+    final applied = await _engine.setKeepAliveInBackground(next);
+    if (!mounted) return;
+    setState(() => _keepAliveInBg = applied);
+    TopToast.show(
+      context,
+      applied ? '已开启锁屏继续通话（支持蓝牙/线控按键）' : '已关闭锁屏保活（切后台时暂停收音）',
+    );
+  }
+
   Future<void> _toggleMute() async {
     HapticFeedback.selectionClick();
     final next = !_muted;
@@ -885,7 +908,54 @@ class _VoiceCallPageState extends State<VoiceCallPage>
                           ],
                         ),
                       ),
-                      const SizedBox(width: 8),
+                      const SizedBox(width: 6),
+                      InkWell(
+                        onTap: _toggleKeepAliveInBg,
+                        borderRadius: BorderRadius.circular(999),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 9,
+                            vertical: 6,
+                          ),
+                          decoration: BoxDecoration(
+                            color: _keepAliveInBg
+                                ? MobileTheme.jade.withValues(alpha: 0.14)
+                                : MobileTheme.bgSubtle,
+                            borderRadius: BorderRadius.circular(999),
+                            border: Border.all(
+                              color: _keepAliveInBg
+                                  ? MobileTheme.jade.withValues(alpha: 0.45)
+                                  : MobileTheme.border,
+                            ),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                _keepAliveInBg
+                                    ? Icons.lock_open_rounded
+                                    : Icons.lock_outline_rounded,
+                                size: 13.5,
+                                color: _keepAliveInBg
+                                    ? MobileTheme.jade
+                                    : MobileTheme.textMuted,
+                              ),
+                              const SizedBox(width: 4),
+                              Text(
+                                '锁屏保活',
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w600,
+                                  color: _keepAliveInBg
+                                      ? MobileTheme.jade
+                                      : MobileTheme.textSoft,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
                       OutlinedButton.icon(
                         onPressed: _openVoiceSettingsSheet,
                         icon: Icon(
@@ -1128,8 +1198,8 @@ class _VoiceCallPageState extends State<VoiceCallPage>
                                 const SizedBox(height: 4),
                                 Text(
                                   _inputMode == 'handsfree'
-                                      ? '原生自适应降噪 VAD · 停顿自动发，播报时点此打断'
-                                      : '原生 16kHz 硬件降噪收音 · 免疫车噪与环境杂音',
+                                      ? '原生自适应降噪 VAD · 停顿自动发，蓝牙耳机键也可控制'
+                                      : '原生 16kHz 硬件降噪收音 · 支持锁屏通话与蓝牙耳机按键',
                                   textAlign: TextAlign.center,
                                   style: TextStyle(
                                     fontSize: 11.5,

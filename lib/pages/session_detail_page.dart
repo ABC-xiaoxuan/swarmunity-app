@@ -12,6 +12,7 @@ import '../core/swarm_api_client.dart';
 import '../core/system_bridge_service.dart';
 import '../models/collab_models.dart';
 import '../models/swarm_models.dart';
+import '../widgets/ask_question_card.dart';
 import '../widgets/markdown_bubble.dart';
 import '../widgets/model_picker_sheet.dart';
 import '../widgets/prediction_bar.dart';
@@ -95,6 +96,7 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
   bool _predictionDismissed = false;
   bool _refreshingPred = false;
   String? _pickedPredictionText;
+  String? _dismissedAskMsgId;
   bool _recordingVoice = false;
   bool _transcribingVoice = false;
   String? _loadError;
@@ -1496,6 +1498,32 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
                     ),
                 ],
               ),
+            ),
+
+            // 交互式提问卡片（检测会话末尾未回答的 ask_question）
+            Builder(
+              builder: (_) {
+                final pendingAsk =
+                    extractPendingAskQuestions(_messages, isRunning);
+                if (pendingAsk == null ||
+                    pendingAsk.messageId == _dismissedAskMsgId) {
+                  return const SizedBox.shrink();
+                }
+                return AskQuestionCard(
+                  keyId: pendingAsk.messageId,
+                  questions: pendingAsk.questions,
+                  onSubmit: (sub) async {
+                    setState(() => _dismissedAskMsgId = pendingAsk.messageId);
+                    await _handleSendOrQueue(
+                      overridePrompt: sub.text,
+                      forceDirectSend: true,
+                    );
+                  },
+                  onDismiss: () async {
+                    setState(() => _dismissedAskMsgId = pendingAsk.messageId);
+                  },
+                );
+              },
             ),
 
             // 1:1 复刻底部 Composer 区域（PredictionBar + 排队条 + 草稿条 + 选项浮层 + 输入行）

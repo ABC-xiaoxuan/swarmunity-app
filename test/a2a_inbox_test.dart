@@ -25,7 +25,7 @@ class _FakeA2AApi extends SwarmApiClient {
   String? lastBody;
 
   @override
-  Future<A2AStateOverview> fetchA2AState() async {
+  Future<A2AStateOverview> fetchA2AState({bool slim = false}) async {
     return A2AStateOverview.fromJson(<String, dynamic>{
       'configured': true,
       'self_node': 'daiweixuan',
@@ -67,6 +67,7 @@ class _FakeA2AApi extends SwarmApiClient {
     String? threadId,
     String? replyTo,
     bool expectReply = true,
+    List<String> attachments = const <String>[],
   }) async {
     lastTo = to;
     lastBody = body;

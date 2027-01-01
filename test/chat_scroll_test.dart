@@ -45,6 +45,13 @@ class _MockScrollApi extends SwarmApiClient {
       effectiveEngine: 'agy',
     );
   }
+
+  @override
+  Future<AssistantState?> fetchAssistantStateConditional({
+    bool streamOnly = false,
+    bool force = false,
+  }) =>
+      fetchAssistantState();
 }
 
 List<ChatMessage> _buildHeavyConversation() {

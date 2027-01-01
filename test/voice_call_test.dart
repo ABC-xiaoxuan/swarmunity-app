@@ -19,6 +19,7 @@ class _FakeVoiceCallEngine implements VoiceCallEngine {
   bool entered = false;
   bool exited = false;
   bool speakerOn = true;
+  bool keepAliveInBackground = true;
   bool capturing = false;
   String? lastCaptureMode;
   int stopPlaybackCalls = 0;
@@ -32,10 +33,20 @@ class _FakeVoiceCallEngine implements VoiceCallEngine {
   Future<bool> ensureMicrophonePermission() async => true;
 
   @override
-  Future<VoiceAudioRouteState> enterSession({bool speakerOn = true}) async {
+  Future<VoiceAudioRouteState> enterSession({
+    bool speakerOn = true,
+    bool keepAliveInBackground = true,
+  }) async {
     entered = true;
     this.speakerOn = speakerOn;
+    this.keepAliveInBackground = keepAliveInBackground;
     return VoiceAudioRouteState(speakerOn: speakerOn, externalHeadset: false);
+  }
+
+  @override
+  Future<bool> setKeepAliveInBackground(bool enabled) async {
+    keepAliveInBackground = enabled;
+    return enabled;
   }
 
   @override

@@ -63,7 +63,7 @@ class _FakeMailboxApi extends SwarmApiClient {
       threads.fold<int>(0, (sum, t) => sum + t.unreadCount);
 
   @override
-  Future<A2AStateOverview> fetchA2AState() async {
+  Future<A2AStateOverview> fetchA2AState({bool slim = false}) async {
     return A2AStateOverview(
       configured: true,
       selfNode: 'self@relay',

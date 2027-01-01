@@ -1,14 +1,17 @@
 import 'dart:async';
 
 import 'package:flutter/services.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../core/download_service.dart';
 import '../core/mobile_theme.dart';
 import '../core/notification_service.dart';
 import '../core/swarm_api_client.dart';
 import '../models/swarm_models.dart';
 import '../widgets/apple_badge.dart';
 import '../widgets/top_toast.dart';
+import 'file_viewer_page.dart';
 
 /// 原生 A2A 站内信收件箱与对话页（Apple Mail & Messages 分组风格，支持浅/深色主题动态切换）。
 class A2AInboxPage extends StatefulWidget {
@@ -16,10 +19,12 @@ class A2AInboxPage extends StatefulWidget {
     super.key,
     required this.api,
     this.onUnreadCountChanged,
+    this.onSwitchToAssistant,
   });
 
   final SwarmApiClient api;
   final ValueChanged<int>? onUnreadCountChanged;
+  final VoidCallback? onSwitchToAssistant;
 
   @override
   State<A2AInboxPage> createState() => _A2AInboxPageState();
@@ -28,6 +33,7 @@ class A2AInboxPage extends StatefulWidget {
 class _A2AInboxPageState extends State<A2AInboxPage> {
   final TextEditingController _searchCtrl = TextEditingController();
   A2AStateOverview? _state;
+  int _sectionTab = 0; // 0 = 收件箱, 1 = 联系人
   bool _loading = true;
   bool _syncing = false;
   bool _markingAllRead = false;
@@ -49,7 +55,7 @@ class _A2AInboxPageState extends State<A2AInboxPage> {
 
   Future<void> _load() async {
     try {
-      final st = await widget.api.fetchA2AState();
+      final st = await widget.api.fetchA2AState(slim: true);
       if (!mounted) return;
       setState(() {
         _state = st;
@@ -140,12 +146,17 @@ class _A2AInboxPageState extends State<A2AInboxPage> {
 
   Future<void> _openComposeSheet({String? initialTo}) async {
     final peers = <String, String>{};
-    for (final t in _state?.threads ?? const <A2AThreadItem>[]) {
-      if (t.peerAddress.isNotEmpty) {
-        peers[t.peerAddress] = t.displayPeerName;
+    for (final c in _state?.contacts ?? const <A2AContactItem>[]) {
+      if (c.address.isNotEmpty) {
+        peers[c.address] = c.displayName;
       }
     }
-    final sent = await showModalBottomSheet<bool>(
+    for (final t in _state?.threads ?? const <A2AThreadItem>[]) {
+      if (t.peerAddress.isNotEmpty) {
+        peers.putIfAbsent(t.peerAddress, () => t.displayPeerName);
+      }
+    }
+    final result = await showModalBottomSheet<String>(
       context: context,
       isScrollControlled: true,
       backgroundColor: MobileTheme.bg,
@@ -158,9 +169,94 @@ class _A2AInboxPageState extends State<A2AInboxPage> {
         initialTo: initialTo,
       ),
     );
-    if (sent == true) {
+    if (!mounted) return;
+    if (result == 'sent') {
       await _load();
       _showSnack('站内信已发出');
+    } else if (result == 'assistant') {
+      _showSnack('已交由常驻助理代写发送');
+      widget.onSwitchToAssistant?.call();
+      Navigator.of(context).pop('assistant');
+    }
+  }
+
+  Future<void> _openAddOrEditContactDialog({A2AContactItem? existing}) async {
+    final saved = await showDialog<bool>(
+      context: context,
+      builder: (_) => _A2AContactDialog(
+        api: widget.api,
+        existing: existing,
+      ),
+    );
+    if (saved == true && mounted) {
+      await _load();
+      _showSnack(existing == null ? '已添加联系人' : '已更新联系人备注');
+    }
+  }
+
+  Future<void> _confirmDeleteContact(A2AContactItem c) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: MobileTheme.bgCard,
+        title: const Text('删除联系人？'),
+        content: Text('确定删除「${c.displayName}」（${c.address}）吗？'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: MobileTheme.coral,
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('删除'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    try {
+      await widget.api.deleteA2AContact(c.key);
+      await _load();
+      _showSnack('已删除联系人');
+    } catch (e) {
+      _showSnack('删除失败：$e', isError: true);
+    }
+  }
+
+  Future<void> _confirmDeleteThread(A2AThreadItem t) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: MobileTheme.bgCard,
+        title: const Text('删除整段站内信？'),
+        content: Text('确定删除与「${t.displayPeerName}」的全部站内信记录吗？此操作无法撤销。'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: MobileTheme.coral,
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('确认删除'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    try {
+      await widget.api.deleteA2AThread(t.threadId);
+      await _load();
+      _showSnack('已删除该段站内信');
+    } catch (e) {
+      _showSnack('删除失败：$e', isError: true);
     }
   }
 
@@ -279,6 +375,34 @@ class _A2AInboxPageState extends State<A2AInboxPage> {
                             ScrollViewKeyboardDismissBehavior.onDrag,
                         padding: const EdgeInsets.fromLTRB(16, 2, 16, 28),
                         children: [
+                          // 分段切换：收件箱 / 联系人
+                          Container(
+                            padding: const EdgeInsets.all(3),
+                            margin: const EdgeInsets.only(bottom: 10),
+                            decoration: BoxDecoration(
+                              color: MobileTheme.bgSubtle,
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            child: Row(
+                              children: [
+                                _SectionSwitchBtn(
+                                  label: st.unreadCount > 0
+                                      ? '收件箱 (${formatBadgeCount(st.unreadCount)})'
+                                      : '收件箱',
+                                  active: _sectionTab == 0,
+                                  onTap: () => setState(() => _sectionTab = 0),
+                                ),
+                                _SectionSwitchBtn(
+                                  label: '联系人 (${st.contacts.length})',
+                                  active: _sectionTab == 1,
+                                  onTap: () => setState(() => _sectionTab = 1),
+                                ),
+                              ],
+                            ),
+                          ),
+                          if (_sectionTab == 1) ...[
+                            _buildContactsSection(st),
+                          ] else ...[
                           // 本机节点标识 + 全部/未读筛选行
                           Row(
                             children: [
@@ -418,6 +542,8 @@ class _A2AInboxPageState extends State<A2AInboxPage> {
                                       ),
                                     _A2AThreadRow(
                                       thread: filtered[i],
+                                      onLongPress: () =>
+                                          _confirmDeleteThread(filtered[i]),
                                       onTap: () async {
                                         final tapped = filtered[i];
                                         Future<void>? markReadTask;
@@ -432,8 +558,10 @@ class _A2AInboxPageState extends State<A2AInboxPage> {
                                               )
                                               .catchError((_) {});
                                         }
-                                        await Navigator.of(context).push(
-                                          MaterialPageRoute<void>(
+                                        final detailRes =
+                                            await Navigator.of(context)
+                                                .push<String>(
+                                          MaterialPageRoute<String>(
                                             builder: (_) =>
                                                 _A2AThreadDetailPage(
                                               api: widget.api,
@@ -446,18 +574,226 @@ class _A2AInboxPageState extends State<A2AInboxPage> {
                                         if (markReadTask != null) {
                                           await markReadTask;
                                         }
-                                        if (mounted) {
-                                          await _load();
+                                        if (!mounted) return;
+                                        if (detailRes == 'assistant') {
+                                          widget.onSwitchToAssistant?.call();
+                                          Navigator.of(this.context)
+                                              .pop('assistant');
+                                          return;
                                         }
+                                        await _load();
                                       },
                                     ),
                                   ],
                                 ],
                               ),
                             ),
+                          ],
                         ],
                       ),
                     ),
+    );
+  }
+
+  Widget _buildContactsSection(A2AStateOverview st) {
+    final contacts = st.contacts;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            Text(
+              '已保存节点联系人',
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w700,
+                color: MobileTheme.textSoft,
+              ),
+            ),
+            const Spacer(),
+            TextButton.icon(
+              onPressed: () => _openAddOrEditContactDialog(),
+              icon: const Icon(Icons.person_add_alt_1_rounded, size: 16),
+              label: const Text('添加联系人', style: TextStyle(fontSize: 12.5)),
+            ),
+          ],
+        ),
+        if (contacts.isEmpty)
+          Container(
+            padding: const EdgeInsets.symmetric(vertical: 32, horizontal: 16),
+            decoration: BoxDecoration(
+              color: MobileTheme.bgCard,
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: MobileTheme.border, width: 0.7),
+            ),
+            child: Column(
+              children: [
+                Icon(
+                  Icons.contacts_outlined,
+                  size: 32,
+                  color: MobileTheme.textMuted,
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  '还没有保存外部节点联系人',
+                  style: TextStyle(fontSize: 13.5, color: MobileTheme.textMuted),
+                ),
+              ],
+            ),
+          )
+        else
+          Material(
+            color: MobileTheme.bgCard,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(16),
+              side: BorderSide(color: MobileTheme.border, width: 0.8),
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: Column(
+              children: [
+                for (var i = 0; i < contacts.length; i++) ...[
+                  if (i > 0)
+                    Divider(
+                      height: 0.6,
+                      thickness: 0.6,
+                      indent: 62,
+                      color: MobileTheme.border,
+                    ),
+                  _buildContactTile(contacts[i]),
+                ],
+              ],
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _buildContactTile(A2AContactItem c) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 10, 10, 10),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              _PeerAvatar(
+                name: c.displayName,
+                seed: c.address.isNotEmpty ? c.address : c.key,
+                size: 38,
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      c.displayName,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 14.5,
+                        fontWeight: FontWeight.w700,
+                        color: MobileTheme.text,
+                      ),
+                    ),
+                    Text(
+                      c.address,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        color: MobileTheme.textMuted,
+                      ),
+                    ),
+                    if (c.note.isNotEmpty)
+                      Text(
+                        c.note,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          color: MobileTheme.textSoft,
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+              IconButton(
+                tooltip: '写信',
+                visualDensity: VisualDensity.compact,
+                icon: Icon(Icons.mail_outline_rounded,
+                    size: 18, color: MobileTheme.accent),
+                onPressed: () => _openComposeSheet(initialTo: c.address),
+              ),
+              IconButton(
+                tooltip: '编辑备注',
+                visualDensity: VisualDensity.compact,
+                icon: Icon(Icons.edit_outlined,
+                    size: 17, color: MobileTheme.textSoft),
+                onPressed: () => _openAddOrEditContactDialog(existing: c),
+              ),
+              IconButton(
+                tooltip: '删除联系人',
+                visualDensity: VisualDensity.compact,
+                icon: Icon(Icons.delete_outline_rounded,
+                    size: 17, color: MobileTheme.coral),
+                onPressed: () => _confirmDeleteContact(c),
+              ),
+            ],
+          ),
+          if (c.pendingCard) ...[
+            const SizedBox(height: 8),
+            Container(
+              padding: const EdgeInsets.fromLTRB(10, 7, 8, 7),
+              decoration: BoxDecoration(
+                color: MobileTheme.amberBg,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: MobileTheme.amberBorder),
+              ),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      '收到新名片：${c.pendingCardName.isNotEmpty ? c.pendingCardName : c.displayName}${c.pendingCardBio.isNotEmpty ? " · ${c.pendingCardBio}" : ""}',
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 12, color: MobileTheme.text),
+                    ),
+                  ),
+                  TextButton(
+                    style: TextButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                    ),
+                    onPressed: () async {
+                      try {
+                        await widget.api.acceptA2AContactCard(c.key);
+                        await _load();
+                        _showSnack('已更新对方名片');
+                      } catch (e) {
+                        _showSnack('操作失败：$e', isError: true);
+                      }
+                    },
+                    child: const Text('接受'),
+                  ),
+                  TextButton(
+                    style: TextButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                    ),
+                    onPressed: () async {
+                      try {
+                        await widget.api.dismissA2AContactCard(c.key);
+                        await _load();
+                      } catch (_) {}
+                    },
+                    child: Text('忽略',
+                        style: TextStyle(color: MobileTheme.textMuted)),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ],
+      ),
     );
   }
 
@@ -567,10 +903,12 @@ class _A2AThreadRow extends StatelessWidget {
   const _A2AThreadRow({
     required this.thread,
     required this.onTap,
+    this.onLongPress,
   });
 
   final A2AThreadItem thread;
   final VoidCallback onTap;
+  final VoidCallback? onLongPress;
 
   @override
   Widget build(BuildContext context) {
@@ -581,6 +919,7 @@ class _A2AThreadRow extends StatelessWidget {
 
     return InkWell(
       onTap: onTap,
+      onLongPress: onLongPress,
       child: Padding(
         padding: const EdgeInsets.fromLTRB(12, 12, 12, 12),
         child: Row(
@@ -843,6 +1182,10 @@ class _ComposeA2ASheet extends StatefulWidget {
 class _ComposeA2ASheetState extends State<_ComposeA2ASheet> {
   late final TextEditingController _toCtrl;
   final TextEditingController _bodyCtrl = TextEditingController();
+  final ImagePicker _picker = ImagePicker();
+  final List<A2AAttachmentItem> _stagedAttachments = <A2AAttachmentItem>[];
+  bool _assistMode = false; // false = 直接发送, true = 让助理按指令帮写
+  bool _uploading = false;
   bool _sending = false;
   String? _error;
 
@@ -859,24 +1202,79 @@ class _ComposeA2ASheetState extends State<_ComposeA2ASheet> {
     super.dispose();
   }
 
+  Future<void> _pickAttachmentImage() async {
+    if (_uploading || _sending) return;
+    try {
+      final file = await _picker.pickImage(
+        source: ImageSource.gallery,
+        imageQuality: 88,
+        maxWidth: 2048,
+      );
+      if (file == null) return;
+      final bytes = await file.readAsBytes();
+      if (!mounted) return;
+      setState(() {
+        _uploading = true;
+        _error = null;
+      });
+      final lower = file.name.toLowerCase();
+      final mime = lower.endsWith('.png')
+          ? 'image/png'
+          : lower.endsWith('.webp')
+              ? 'image/webp'
+              : 'image/jpeg';
+      final staged = await widget.api.stageA2AAttachment(
+        bytes: bytes,
+        fileName: file.name,
+        mimeType: mime,
+      );
+      if (!mounted) return;
+      setState(() {
+        _stagedAttachments.add(staged);
+        _uploading = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _uploading = false;
+        _error = '上传附件失败：$e';
+      });
+    }
+  }
+
   Future<void> _send() async {
     final to = _toCtrl.text.trim();
     final body = _bodyCtrl.text.trim();
-    if (to.isEmpty || body.isEmpty || _sending) {
-      setState(() => _error = '请填写收件节点地址和正文内容');
+    if (to.isEmpty || body.isEmpty || _sending || _uploading) {
+      setState(() => _error = _assistMode ? '请填写收件节点和给助理的写信要求' : '请填写收件节点地址和正文内容');
       return;
     }
     setState(() {
       _sending = true;
       _error = null;
     });
+    final attPaths = _stagedAttachments
+        .map((a) => a.path)
+        .where((p) => p.isNotEmpty)
+        .toList();
     try {
-      await widget.api.sendA2AMessage(
-        to: to,
-        body: body,
-        kind: 'request',
-      );
-      if (mounted) Navigator.of(context).pop(true);
+      if (_assistMode) {
+        await widget.api.instructA2AMail(
+          to: to,
+          instruction: body,
+          kind: 'request',
+          attachments: attPaths,
+        );
+        if (mounted) Navigator.of(context).pop('assistant');
+      } else {
+        await widget.api.sendA2AMessage(
+          to: to,
+          body: body,
+          kind: 'request',
+          attachments: attPaths,
+        );
+        if (mounted) Navigator.of(context).pop('sent');
+      }
     } catch (e) {
       if (!mounted) return;
       setState(() {
@@ -922,7 +1320,7 @@ class _ComposeA2ASheetState extends State<_ComposeA2ASheet> {
                   const Spacer(),
                   IconButton(
                     visualDensity: VisualDensity.compact,
-                    onPressed: () => Navigator.of(context).pop(false),
+                    onPressed: () => Navigator.of(context).pop(),
                     icon: Icon(
                       Icons.close_rounded,
                       size: 20,
@@ -930,6 +1328,30 @@ class _ComposeA2ASheetState extends State<_ComposeA2ASheet> {
                     ),
                   ),
                 ],
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+              child: Container(
+                padding: const EdgeInsets.all(3),
+                decoration: BoxDecoration(
+                  color: MobileTheme.bgSubtle,
+                  borderRadius: BorderRadius.circular(11),
+                ),
+                child: Row(
+                  children: [
+                    _SectionSwitchBtn(
+                      label: '直接发送',
+                      active: !_assistMode,
+                      onTap: () => setState(() => _assistMode = false),
+                    ),
+                    _SectionSwitchBtn(
+                      label: '✨ 让助理帮写',
+                      active: _assistMode,
+                      onTap: () => setState(() => _assistMode = true),
+                    ),
+                  ],
+                ),
               ),
             ),
             Padding(
@@ -1052,7 +1474,9 @@ class _ComposeA2ASheetState extends State<_ComposeA2ASheet> {
                             decoration: InputDecoration(
                               isDense: true,
                               border: InputBorder.none,
-                              hintText: '输入要发送给对方节点的正文内容…',
+                              hintText: _assistMode
+                                  ? '告诉助理要跟对方沟通什么事，助理会自动组织语言并发送…'
+                                  : '输入要发送给对方节点的正文内容…',
                               hintStyle: TextStyle(
                                 fontSize: 13.5,
                                 color: MobileTheme.textMuted,
@@ -1062,6 +1486,58 @@ class _ComposeA2ASheetState extends State<_ComposeA2ASheet> {
                         ),
                       ],
                     ),
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      OutlinedButton.icon(
+                        onPressed:
+                            (_uploading || _sending) ? null : _pickAttachmentImage,
+                        icon: _uploading
+                            ? const SizedBox(
+                                width: 13,
+                                height: 13,
+                                child: CircularProgressIndicator(strokeWidth: 1.8),
+                              )
+                            : const Icon(Icons.attach_file_rounded, size: 15),
+                        label: Text(
+                          _uploading ? '上传中…' : '添加图片附件',
+                          style: const TextStyle(fontSize: 12),
+                        ),
+                        style: OutlinedButton.styleFrom(
+                          visualDensity: VisualDensity.compact,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      if (_stagedAttachments.isNotEmpty)
+                        Expanded(
+                          child: SingleChildScrollView(
+                            scrollDirection: Axis.horizontal,
+                            child: Row(
+                              children: _stagedAttachments
+                                  .map(
+                                    (att) => Padding(
+                                      padding: const EdgeInsets.only(right: 6),
+                                      child: InputChip(
+                                        label: Text(
+                                          att.name,
+                                          style: const TextStyle(fontSize: 11),
+                                        ),
+                                        visualDensity: VisualDensity.compact,
+                                        onDeleted: () => setState(
+                                          () => _stagedAttachments.remove(att),
+                                        ),
+                                      ),
+                                    ),
+                                  )
+                                  .toList(),
+                            ),
+                          ),
+                        ),
+                    ],
                   ),
                   if (_error != null) ...[
                     const SizedBox(height: 8),
@@ -1074,7 +1550,7 @@ class _ComposeA2ASheetState extends State<_ComposeA2ASheet> {
                   SizedBox(
                     height: 46,
                     child: FilledButton(
-                      onPressed: _sending ? null : _send,
+                      onPressed: (_sending || _uploading) ? null : _send,
                       style: FilledButton.styleFrom(
                         backgroundColor: MobileTheme.accent,
                         foregroundColor: MobileTheme.onAccent,
@@ -1091,9 +1567,9 @@ class _ComposeA2ASheetState extends State<_ComposeA2ASheet> {
                                 color: MobileTheme.onAccent,
                               ),
                             )
-                          : const Text(
-                              '发送站内信',
-                              style: TextStyle(
+                          : Text(
+                              _assistMode ? '交由助理帮写发送' : '发送站内信',
+                              style: const TextStyle(
                                 fontSize: 15,
                                 fontWeight: FontWeight.w700,
                               ),
@@ -1128,7 +1604,11 @@ class _A2AThreadDetailPage extends StatefulWidget {
 
 class _A2AThreadDetailPageState extends State<_A2AThreadDetailPage> {
   final TextEditingController _replyCtrl = TextEditingController();
+  final ImagePicker _picker = ImagePicker();
+  final List<A2AAttachmentItem> _stagedReplyAtts = <A2AAttachmentItem>[];
   late List<A2AMessageItem> _messages;
+  bool _loadingThread = false;
+  bool _uploadingAtt = false;
   bool _sending = false;
   bool _refreshing = false;
 
@@ -1143,6 +1623,10 @@ class _A2AThreadDetailPageState extends State<_A2AThreadDetailPage> {
             .catchError((_) {}),
       );
     }
+    if (_messages.isEmpty) {
+      _loadingThread = true;
+      unawaited(_fetchThreadMessages());
+    }
   }
 
   @override
@@ -1151,64 +1635,228 @@ class _A2AThreadDetailPageState extends State<_A2AThreadDetailPage> {
     super.dispose();
   }
 
+  Future<void> _fetchThreadMessages() async {
+    try {
+      final t = await widget.api.fetchA2AThread(widget.thread.threadId);
+      if (!mounted) return;
+      setState(() {
+        _messages = List<A2AMessageItem>.from(t.messages);
+        _loadingThread = false;
+      });
+    } catch (_) {
+      try {
+        final fresh = await widget.api.fetchA2AState();
+        final updated = fresh.threads.cast<A2AThreadItem?>().firstWhere(
+              (t) => t?.threadId == widget.thread.threadId,
+              orElse: () => null,
+            );
+        if (!mounted) return;
+        setState(() {
+          if (updated != null) {
+            _messages = List<A2AMessageItem>.from(updated.messages);
+          }
+          _loadingThread = false;
+        });
+      } catch (_) {
+        if (mounted) setState(() => _loadingThread = false);
+      }
+    }
+  }
+
   Future<void> _refreshThread() async {
     if (_refreshing) return;
     setState(() => _refreshing = true);
     try {
       await widget.api.syncA2A();
-      final fresh = await widget.api.fetchA2AState();
-      final updated = fresh.threads.cast<A2AThreadItem?>().firstWhere(
-            (t) => t?.threadId == widget.thread.threadId,
-            orElse: () => null,
-          );
-      if (!mounted) return;
-      if (updated != null && updated.unreadCount > 0) {
+      await _fetchThreadMessages();
+      if (widget.thread.unreadCount > 0) {
         unawaited(
           widget.api
               .markA2AThreadRead(widget.thread.threadId)
               .catchError((_) {}),
         );
       }
-      setState(() {
-        if (updated != null) {
-          _messages = List<A2AMessageItem>.from(updated.messages);
-        }
-        _refreshing = false;
-      });
+      if (mounted) setState(() => _refreshing = false);
     } catch (_) {
       if (mounted) setState(() => _refreshing = false);
     }
   }
 
+  Future<void> _pickReplyAttachment() async {
+    if (_uploadingAtt || _sending) return;
+    try {
+      final file = await _picker.pickImage(
+        source: ImageSource.gallery,
+        imageQuality: 88,
+        maxWidth: 2048,
+      );
+      if (file == null) return;
+      final bytes = await file.readAsBytes();
+      if (!mounted) return;
+      setState(() => _uploadingAtt = true);
+      final lower = file.name.toLowerCase();
+      final mime = lower.endsWith('.png')
+          ? 'image/png'
+          : lower.endsWith('.webp')
+              ? 'image/webp'
+              : 'image/jpeg';
+      final staged = await widget.api.stageA2AAttachment(
+        bytes: bytes,
+        fileName: file.name,
+        mimeType: mime,
+      );
+      if (!mounted) return;
+      setState(() {
+        _stagedReplyAtts.add(staged);
+        _uploadingAtt = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _uploadingAtt = false);
+      TopToast.show(context, '附件上传失败：$e', isError: true);
+    }
+  }
+
   Future<void> _sendReply() async {
     final text = _replyCtrl.text.trim();
-    if (text.isEmpty || _sending) return;
+    if ((text.isEmpty && _stagedReplyAtts.isEmpty) || _sending || _uploadingAtt) {
+      return;
+    }
     setState(() => _sending = true);
     try {
+      final attPaths = _stagedReplyAtts
+          .map((a) => a.path)
+          .where((p) => p.isNotEmpty)
+          .toList();
       await widget.api.sendA2AMessage(
         to: widget.thread.peerAddress,
-        body: text,
+        body: text.isNotEmpty ? text : '[发送了 ${attPaths.length} 个附件]',
         kind: 'reply',
         threadId: widget.thread.threadId,
         replyTo: _messages.isNotEmpty ? _messages.last.id : null,
+        attachments: attPaths,
       );
       _replyCtrl.clear();
-      final fresh = await widget.api.fetchA2AState();
-      final updatedThread = fresh.threads.cast<A2AThreadItem?>().firstWhere(
-            (t) => t?.threadId == widget.thread.threadId,
-            orElse: () => null,
-          );
-      if (!mounted) return;
-      setState(() {
-        if (updatedThread != null) {
-          _messages = List<A2AMessageItem>.from(updatedThread.messages);
-        }
-        _sending = false;
-      });
+      _stagedReplyAtts.clear();
+      await _fetchThreadMessages();
+      if (mounted) setState(() => _sending = false);
     } catch (e) {
       if (!mounted) return;
       setState(() => _sending = false);
       TopToast.show(context, '回复失败：$e', isError: true);
+    }
+  }
+
+  Future<void> _handoffMessage(A2AMessageItem m) async {
+    try {
+      await widget.api.handoffA2AMessage(msgId: m.id);
+      if (!mounted) return;
+      TopToast.show(context, '已转交常驻助理处理');
+      Navigator.of(context).pop('assistant');
+    } catch (e) {
+      if (mounted) TopToast.show(context, '转交失败：$e', isError: true);
+    }
+  }
+
+  Future<void> _confirmDeleteMessage(A2AMessageItem m) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: MobileTheme.bgCard,
+        title: const Text('删除这条站内信？'),
+        content: const Text('删除后无法恢复，确定继续吗？'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: MobileTheme.coral,
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('确认删除'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    try {
+      await widget.api.deleteA2AMessage(m.id);
+      if (!mounted) return;
+      setState(() {
+        _messages.removeWhere((x) => x.id == m.id);
+      });
+      TopToast.show(context, '已删除该条站内信');
+    } catch (e) {
+      if (mounted) TopToast.show(context, '删除失败：$e', isError: true);
+    }
+  }
+
+  Future<void> _confirmDeleteCurrentThread() async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: MobileTheme.bgCard,
+        title: const Text('删除整段对话？'),
+        content: Text('确定删除与「${widget.thread.displayPeerName}」的全部站内信记录吗？'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: MobileTheme.coral,
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('确认删除'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    try {
+      await widget.api.deleteA2AThread(widget.thread.threadId);
+      if (mounted) {
+        TopToast.show(context, '已删除整段对话');
+        Navigator.of(context).pop();
+      }
+    } catch (e) {
+      if (mounted) TopToast.show(context, '删除失败：$e', isError: true);
+    }
+  }
+
+  Future<void> _openAttachment(A2AMessageItem m, A2AAttachmentItem att) async {
+    final relUrl = att.url.isNotEmpty
+        ? att.url
+        : '/api/a2a/attachments/${Uri.encodeComponent(m.id)}/${Uri.encodeComponent(att.id)}';
+    if (att.isImage) {
+      await Navigator.of(context).push<void>(
+        MaterialPageRoute<void>(
+          builder: (_) => FileViewerPage(
+            api: widget.api,
+            targetPath: relUrl,
+            titleHint: att.name,
+          ),
+        ),
+      );
+      return;
+    }
+    final res = await DownloadService.downloadHttpUrl(
+      url: widget.api.resolveUrl('$relUrl?download=1'),
+      suggestedFileName: att.name,
+      mimeType: att.mime,
+      cookieHeader: widget.api.cookieHeader,
+    );
+    if (mounted) {
+      TopToast.show(
+        context,
+        res.success ? '已保存到下载：${res.fileName ?? att.name}' : res.message,
+        isError: !res.success,
+      );
     }
   }
 
@@ -1291,6 +1939,15 @@ class _A2AThreadDetailPageState extends State<_A2AThreadDetailPage> {
                     color: MobileTheme.textSoft,
                   ),
           ),
+          IconButton(
+            tooltip: '删除整段对话',
+            onPressed: _confirmDeleteCurrentThread,
+            icon: Icon(
+              Icons.delete_outline_rounded,
+              size: 20,
+              color: MobileTheme.coral,
+            ),
+          ),
         ],
         bottom: PreferredSize(
           preferredSize: const Size.fromHeight(0.7),
@@ -1300,7 +1957,11 @@ class _A2AThreadDetailPageState extends State<_A2AThreadDetailPage> {
       body: Column(
         children: [
           Expanded(
-            child: GestureDetector(
+            child: _loadingThread
+                ? Center(
+                    child: CircularProgressIndicator(color: MobileTheme.accent),
+                  )
+                : GestureDetector(
               behavior: HitTestBehavior.translucent,
               onTap: () => FocusManager.instance.primaryFocus?.unfocus(),
               child: ListView.builder(
@@ -1407,6 +2068,29 @@ class _A2AThreadDetailPageState extends State<_A2AThreadDetailPage> {
                                   ),
                                 ),
                               ],
+                              if (m.id.isNotEmpty) ...[
+                                const SizedBox(width: 8),
+                                Tooltip(
+                                  message: '转交助理处理',
+                                  child: GestureDetector(
+                                    onTap: () => _handoffMessage(m),
+                                    child: Icon(
+                                      Icons.auto_awesome_rounded,
+                                      size: 14,
+                                      color: MobileTheme.accent,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                GestureDetector(
+                                  onTap: () => _confirmDeleteMessage(m),
+                                  child: Icon(
+                                    Icons.delete_outline_rounded,
+                                    size: 14,
+                                    color: MobileTheme.coral,
+                                  ),
+                                ),
+                              ],
                             ],
                           ),
                           if (m.summary.isNotEmpty) ...[
@@ -1441,6 +2125,59 @@ class _A2AThreadDetailPageState extends State<_A2AThreadDetailPage> {
                               ),
                             ),
                           ],
+                          if (m.attachments.isNotEmpty) ...[
+                            const SizedBox(height: 8),
+                            Wrap(
+                              spacing: 6,
+                              runSpacing: 6,
+                              children: m.attachments.map((att) {
+                                final url = widget.api.resolveUrl(
+                                  att.url.isNotEmpty
+                                      ? att.url
+                                      : '/api/a2a/attachments/${Uri.encodeComponent(m.id)}/${Uri.encodeComponent(att.id)}',
+                                );
+                                if (att.isImage) {
+                                  return GestureDetector(
+                                    onTap: () => _openAttachment(m, att),
+                                    child: ClipRRect(
+                                      borderRadius: BorderRadius.circular(10),
+                                      child: Image.network(
+                                        url,
+                                        headers: widget.api.imageAuthHeaders,
+                                        width: 112,
+                                        height: 84,
+                                        fit: BoxFit.cover,
+                                        cacheWidth: 320,
+                                        errorBuilder: (_, _, _) => Container(
+                                          width: 112,
+                                          height: 84,
+                                          color: MobileTheme.bgSubtle,
+                                          alignment: Alignment.center,
+                                          child: Icon(
+                                            Icons.broken_image_outlined,
+                                            color: MobileTheme.textMuted,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  );
+                                }
+                                return ActionChip(
+                                  avatar: Icon(
+                                    Icons.insert_drive_file_outlined,
+                                    size: 14,
+                                    color: MobileTheme.accent,
+                                  ),
+                                  label: Text(
+                                    att.name,
+                                    style: const TextStyle(fontSize: 11.5),
+                                  ),
+                                  visualDensity: VisualDensity.compact,
+                                  onPressed: () => _openAttachment(m, att),
+                                );
+                              }).toList(),
+                            ),
+                          ],
                         ],
                       ),
                     ),
@@ -1451,86 +2188,142 @@ class _A2AThreadDetailPageState extends State<_A2AThreadDetailPage> {
             ),
           ),
 
-          // Apple Messages 胶囊回复栏
+          // Apple Messages 胶囊回复栏（支持附加图片）
           Container(
-            padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
+            padding: const EdgeInsets.fromLTRB(10, 8, 10, 10),
             decoration: BoxDecoration(
               color: MobileTheme.bgElev,
               border: Border(top: BorderSide(color: MobileTheme.border)),
             ),
             child: SafeArea(
               top: false,
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.end,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
                 children: [
-                  Expanded(
-                    child: Container(
-                      decoration: BoxDecoration(
-                        color: MobileTheme.bgSubtle,
-                        borderRadius: BorderRadius.circular(20),
-                        border: Border.all(
-                          color: MobileTheme.border,
-                          width: 0.7,
-                        ),
-                      ),
-                      child: TextField(
-                        controller: _replyCtrl,
-                        minLines: 1,
-                        maxLines: 4,
-                        style: TextStyle(fontSize: 14, color: MobileTheme.text),
-                        decoration: InputDecoration(
-                          hintText: '回复 ${widget.thread.displayPeerName}…',
-                          hintStyle: TextStyle(
-                            fontSize: 13.5,
-                            color: MobileTheme.textMuted,
-                          ),
-                          isDense: true,
-                          border: InputBorder.none,
-                          contentPadding: const EdgeInsets.symmetric(
-                            horizontal: 14,
-                            vertical: 10,
-                          ),
+                  if (_stagedReplyAtts.isNotEmpty)
+                    Container(
+                      width: double.infinity,
+                      margin: const EdgeInsets.only(bottom: 6),
+                      child: SingleChildScrollView(
+                        scrollDirection: Axis.horizontal,
+                        child: Row(
+                          children: _stagedReplyAtts
+                              .map(
+                                (att) => Padding(
+                                  padding: const EdgeInsets.only(right: 6),
+                                  child: InputChip(
+                                    label: Text(
+                                      att.name,
+                                      style: const TextStyle(fontSize: 11),
+                                    ),
+                                    visualDensity: VisualDensity.compact,
+                                    onDeleted: () => setState(
+                                      () => _stagedReplyAtts.remove(att),
+                                    ),
+                                  ),
+                                ),
+                              )
+                              .toList(),
                         ),
                       ),
                     ),
-                  ),
-                  const SizedBox(width: 8),
-                  ValueListenableBuilder<TextEditingValue>(
-                    valueListenable: _replyCtrl,
-                    builder: (_, val, _) {
-                      final canSend = val.text.trim().isNotEmpty && !_sending;
-                      return GestureDetector(
-                        onTap: canSend ? _sendReply : null,
-                        child: AnimatedContainer(
-                          duration: const Duration(milliseconds: 150),
-                          width: 36,
-                          height: 36,
-                          decoration: BoxDecoration(
-                            color: canSend
-                                ? MobileTheme.accent
-                                : MobileTheme.bgSubtle,
-                            shape: BoxShape.circle,
-                          ),
-                          alignment: Alignment.center,
-                          child: _sending
-                              ? SizedBox(
-                                  width: 16,
-                                  height: 16,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                    color: MobileTheme.onAccent,
-                                  ),
-                                )
-                              : Icon(
-                                  Icons.arrow_upward_rounded,
-                                  size: 20,
-                                  color: canSend
-                                      ? MobileTheme.onAccent
-                                      : MobileTheme.textMuted,
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: [
+                      IconButton(
+                        tooltip: '添加图片附件',
+                        visualDensity: VisualDensity.compact,
+                        onPressed:
+                            (_uploadingAtt || _sending) ? null : _pickReplyAttachment,
+                        icon: _uploadingAtt
+                            ? SizedBox(
+                                width: 16,
+                                height: 16,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 1.8,
+                                  color: MobileTheme.accent,
                                 ),
+                              )
+                            : Icon(
+                                Icons.attach_file_rounded,
+                                size: 20,
+                                color: MobileTheme.textSoft,
+                              ),
+                      ),
+                      Expanded(
+                        child: Container(
+                          decoration: BoxDecoration(
+                            color: MobileTheme.bgSubtle,
+                            borderRadius: BorderRadius.circular(20),
+                            border: Border.all(
+                              color: MobileTheme.border,
+                              width: 0.7,
+                            ),
+                          ),
+                          child: TextField(
+                            controller: _replyCtrl,
+                            minLines: 1,
+                            maxLines: 4,
+                            style: TextStyle(fontSize: 14, color: MobileTheme.text),
+                            decoration: InputDecoration(
+                              hintText: '回复 ${widget.thread.displayPeerName}…',
+                              hintStyle: TextStyle(
+                                fontSize: 13.5,
+                                color: MobileTheme.textMuted,
+                              ),
+                              isDense: true,
+                              border: InputBorder.none,
+                              contentPadding: const EdgeInsets.symmetric(
+                                horizontal: 14,
+                                vertical: 10,
+                              ),
+                            ),
+                          ),
                         ),
-                      );
-                    },
+                      ),
+                      const SizedBox(width: 8),
+                      ValueListenableBuilder<TextEditingValue>(
+                        valueListenable: _replyCtrl,
+                        builder: (_, val, _) {
+                          final canSend =
+                              (val.text.trim().isNotEmpty ||
+                                      _stagedReplyAtts.isNotEmpty) &&
+                                  !_sending &&
+                                  !_uploadingAtt;
+                          return GestureDetector(
+                            onTap: canSend ? _sendReply : null,
+                            child: AnimatedContainer(
+                              duration: const Duration(milliseconds: 150),
+                              width: 36,
+                              height: 36,
+                              decoration: BoxDecoration(
+                                color: canSend
+                                    ? MobileTheme.accent
+                                    : MobileTheme.bgSubtle,
+                                shape: BoxShape.circle,
+                              ),
+                              alignment: Alignment.center,
+                              child: _sending
+                                  ? SizedBox(
+                                      width: 16,
+                                      height: 16,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                        color: MobileTheme.onAccent,
+                                      ),
+                                    )
+                                  : Icon(
+                                      Icons.arrow_upward_rounded,
+                                      size: 20,
+                                      color: canSend
+                                          ? MobileTheme.onAccent
+                                          : MobileTheme.textMuted,
+                                    ),
+                            ),
+                          );
+                        },
+                      ),
+                    ],
                   ),
                 ],
               ),
@@ -1538,6 +2331,175 @@ class _A2AThreadDetailPageState extends State<_A2AThreadDetailPage> {
           ),
         ],
       ),
+    );
+  }
+}
+
+class _SectionSwitchBtn extends StatelessWidget {
+  const _SectionSwitchBtn({
+    required this.label,
+    required this.active,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool active;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Expanded(
+      child: GestureDetector(
+        onTap: onTap,
+        behavior: HitTestBehavior.opaque,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 150),
+          padding: const EdgeInsets.symmetric(vertical: 7),
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: active ? MobileTheme.bgCard : Colors.transparent,
+            borderRadius: BorderRadius.circular(9),
+          ),
+          child: Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 12.5,
+              fontWeight: active ? FontWeight.w700 : FontWeight.w500,
+              color: active ? MobileTheme.text : MobileTheme.textMuted,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _A2AContactDialog extends StatefulWidget {
+  const _A2AContactDialog({
+    required this.api,
+    this.existing,
+  });
+
+  final SwarmApiClient api;
+  final A2AContactItem? existing;
+
+  @override
+  State<_A2AContactDialog> createState() => _A2AContactDialogState();
+}
+
+class _A2AContactDialogState extends State<_A2AContactDialog> {
+  late final TextEditingController _addrCtrl;
+  late final TextEditingController _aliasCtrl;
+  late final TextEditingController _noteCtrl;
+  bool _saving = false;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _addrCtrl = TextEditingController(text: widget.existing?.address ?? '');
+    _aliasCtrl = TextEditingController(text: widget.existing?.alias ?? '');
+    _noteCtrl = TextEditingController(text: widget.existing?.note ?? '');
+  }
+
+  @override
+  void dispose() {
+    _addrCtrl.dispose();
+    _aliasCtrl.dispose();
+    _noteCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _save() async {
+    if (_saving) return;
+    final addr = _addrCtrl.text.trim();
+    if (widget.existing == null && addr.isEmpty) {
+      setState(() => _error = '请填写节点地址');
+      return;
+    }
+    setState(() {
+      _saving = true;
+      _error = null;
+    });
+    try {
+      if (widget.existing == null) {
+        await widget.api.createA2AContact(
+          address: addr,
+          alias: _aliasCtrl.text.trim(),
+          note: _noteCtrl.text.trim(),
+        );
+      } else {
+        await widget.api.updateA2AContact(
+          widget.existing!.key,
+          alias: _aliasCtrl.text.trim(),
+          note: _noteCtrl.text.trim(),
+        );
+      }
+      if (mounted) Navigator.of(context).pop(true);
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _saving = false;
+          _error = '$e';
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    MobileTheme.watch(context);
+    final isEdit = widget.existing != null;
+    return AlertDialog(
+      backgroundColor: MobileTheme.bgElev,
+      title: Text(isEdit ? '编辑联系人备注' : '添加节点联系人'),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(
+              controller: _addrCtrl,
+              enabled: !isEdit && !_saving,
+              decoration: const InputDecoration(
+                labelText: '节点地址',
+                hintText: '例如 swfly-pc@pupla.fun',
+              ),
+            ),
+            const SizedBox(height: 8),
+            TextField(
+              controller: _aliasCtrl,
+              enabled: !_saving,
+              decoration: const InputDecoration(labelText: '备注名称'),
+            ),
+            const SizedBox(height: 8),
+            TextField(
+              controller: _noteCtrl,
+              enabled: !_saving,
+              maxLines: 2,
+              decoration: const InputDecoration(labelText: '备注说明（可选）'),
+            ),
+            if (_error != null) ...[
+              const SizedBox(height: 8),
+              Text(
+                _error!,
+                style: TextStyle(fontSize: 12, color: MobileTheme.coral),
+              ),
+            ],
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: _saving ? null : () => Navigator.of(context).pop(false),
+          child: const Text('取消'),
+        ),
+        FilledButton(
+          onPressed: _saving ? null : _save,
+          child: Text(_saving ? '保存中…' : '保存'),
+        ),
+      ],
     );
   }
 }

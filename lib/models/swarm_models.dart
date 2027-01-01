@@ -623,6 +623,7 @@ class ChatMessage {
     this.toMode = '',
     this.title = '',
     this.detail = '',
+    this.askQuestions = const <AskQuestionItem>[],
   });
 
   final String id;
@@ -639,6 +640,7 @@ class ChatMessage {
   final String toMode;
   final String title;
   final String detail;
+  final List<AskQuestionItem> askQuestions;
 
   bool get isUser => role == 'user';
   bool get isError => role == 'error';
@@ -684,6 +686,17 @@ class ChatMessage {
       }
     }
 
+    final rawAsk = json['ask_questions'];
+    final askQuestions = <AskQuestionItem>[];
+    if (rawAsk is List) {
+      for (final q in rawAsk) {
+        if (q is Map) {
+          final parsed = AskQuestionItem.fromJson(_asStringMap(q));
+          if (parsed.question.isNotEmpty) askQuestions.add(parsed);
+        }
+      }
+    }
+
     final textValue = (json['text'] as String?) ??
         (json['content'] as String?) ??
         '';
@@ -703,6 +716,121 @@ class ChatMessage {
       toMode: (json['to_mode'] as String?)?.trim() ?? '',
       title: (json['title'] as String?)?.trim() ?? '',
       detail: (json['detail'] as String?)?.trim() ?? '',
+      askQuestions: askQuestions,
+    );
+  }
+}
+
+class AskQuestionOption {
+  const AskQuestionOption({
+    required this.label,
+    this.description = '',
+  });
+
+  final String label;
+  final String description;
+
+  factory AskQuestionOption.fromJson(Map<String, dynamic> json) {
+    return AskQuestionOption(
+      label: (json['label'] as String?)?.trim() ?? '',
+      description: (json['description'] as String?)?.trim() ?? '',
+    );
+  }
+}
+
+class AskQuestionItem {
+  const AskQuestionItem({
+    required this.id,
+    this.header = '',
+    required this.question,
+    this.isMultiSelect = false,
+    this.isOther = true,
+    this.isSecret = false,
+    this.options = const <AskQuestionOption>[],
+  });
+
+  final String id;
+  final String header;
+  final String question;
+  final bool isMultiSelect;
+  final bool isOther;
+  final bool isSecret;
+  final List<AskQuestionOption> options;
+
+  factory AskQuestionItem.fromJson(Map<String, dynamic> json) {
+    final rawOpts = json['options'];
+    final opts = <AskQuestionOption>[];
+    if (rawOpts is List) {
+      for (final o in rawOpts) {
+        if (o is Map) {
+          final parsed = AskQuestionOption.fromJson(_asStringMap(o));
+          if (parsed.label.isNotEmpty) opts.add(parsed);
+        } else if (o != null && o.toString().trim().isNotEmpty) {
+          opts.add(AskQuestionOption(label: o.toString().trim()));
+        }
+      }
+    }
+    return AskQuestionItem(
+      id: (json['id'] as String?)?.trim().isNotEmpty == true
+          ? (json['id'] as String).trim()
+          : 'q1',
+      header: (json['header'] as String?)?.trim() ?? '',
+      question: (json['question'] as String?)?.trim() ?? '',
+      isMultiSelect: json['is_multi_select'] == true,
+      isOther: json['is_other'] != false,
+      isSecret: json['is_secret'] == true,
+      options: opts,
+    );
+  }
+}
+
+class PendingAskQuestion {
+  const PendingAskQuestion({
+    required this.messageId,
+    required this.questions,
+  });
+
+  final String messageId;
+  final List<AskQuestionItem> questions;
+
+  factory PendingAskQuestion.fromJson(Map<String, dynamic> json) {
+    final rawQs = json['questions'];
+    final qs = <AskQuestionItem>[];
+    if (rawQs is List) {
+      for (final q in rawQs) {
+        if (q is Map) {
+          final parsed = AskQuestionItem.fromJson(_asStringMap(q));
+          if (parsed.question.isNotEmpty) qs.add(parsed);
+        }
+      }
+    }
+    return PendingAskQuestion(
+      messageId: (json['message_id'] as String?)?.trim() ?? 'ask',
+      questions: qs,
+    );
+  }
+}
+
+class AssistantQueuedMessage {
+  const AssistantQueuedMessage({
+    required this.id,
+    required this.content,
+    this.attachmentCount = 0,
+    this.createdAt = '',
+  });
+
+  final String id;
+  final String content;
+  final int attachmentCount;
+  final String createdAt;
+
+  factory AssistantQueuedMessage.fromJson(Map<String, dynamic> json) {
+    final rawAtts = json['attachments'];
+    return AssistantQueuedMessage(
+      id: (json['id'] as String?)?.trim() ?? '',
+      content: (json['content'] as String?)?.trim() ?? '',
+      attachmentCount: rawAtts is List ? rawAtts.length : 0,
+      createdAt: (json['created_at'] as String?) ?? '',
     );
   }
 }
@@ -739,10 +867,15 @@ class SessionMessagesPageData {
 class AssistantState {
   const AssistantState({
     this.messages = const <ChatMessage>[],
+    this.messageCount = 0,
+    this.lastMessageId = '',
     this.running = false,
     this.statusDetail = '',
     this.lastError,
     this.streamingMessage,
+    this.pendingQuestion,
+    this.queuedMessages = const <AssistantQueuedMessage>[],
+    this.slimPending = false,
     this.connected = false,
     this.engine = 'auto',
     this.effectiveEngine = 'agy',
@@ -751,15 +884,43 @@ class AssistantState {
   });
 
   final List<ChatMessage> messages;
+  final int messageCount;
+  final String lastMessageId;
   final bool running;
   final String statusDetail;
   final String? lastError;
   final ChatMessage? streamingMessage;
+  final PendingAskQuestion? pendingQuestion;
+  final List<AssistantQueuedMessage> queuedMessages;
+  final bool slimPending;
   final bool connected;
   final String engine;
   final String effectiveEngine;
   final int usedTokens;
   final int contextSize;
+
+  /// 将 `GET /api/chat?stream_only=1` 返回的增量状态无损合并到当前完整历史消息之上。
+  AssistantState mergeStreamOnly(AssistantState delta) {
+    return AssistantState(
+      messages: messages,
+      messageCount: delta.messageCount > 0 ? delta.messageCount : messageCount,
+      lastMessageId: delta.lastMessageId.isNotEmpty
+          ? delta.lastMessageId
+          : lastMessageId,
+      running: delta.running,
+      statusDetail: delta.statusDetail,
+      lastError: delta.lastError,
+      streamingMessage: delta.streamingMessage,
+      pendingQuestion: delta.pendingQuestion,
+      queuedMessages: delta.queuedMessages,
+      slimPending: delta.slimPending,
+      connected: delta.connected,
+      engine: delta.engine,
+      effectiveEngine: delta.effectiveEngine,
+      usedTokens: delta.usedTokens,
+      contextSize: delta.contextSize,
+    );
+  }
 
   factory AssistantState.fromJson(Map<String, dynamic> json) {
     final rawMsgs = json['messages'];
@@ -789,6 +950,7 @@ class AssistantState {
                 tools: parsed.tools,
                 createdAt: parsed.createdAt,
                 streaming: parsed.streaming,
+                askQuestions: parsed.askQuestions,
               ),
             );
           } else {
@@ -798,15 +960,41 @@ class AssistantState {
       }
     }
 
+    final rawQueued = json['queued_messages'];
+    final queued = <AssistantQueuedMessage>[];
+    if (rawQueued is List) {
+      for (final q in rawQueued) {
+        if (q is Map) {
+          final parsed = AssistantQueuedMessage.fromJson(_asStringMap(q));
+          if (parsed.id.isNotEmpty) queued.add(parsed);
+        }
+      }
+    }
+
+    final rawPendingQ = json['pending_question'];
+    PendingAskQuestion? pendingQuestion;
+    if (rawPendingQ is Map) {
+      final parsed = PendingAskQuestion.fromJson(_asStringMap(rawPendingQ));
+      if (parsed.questions.isNotEmpty) pendingQuestion = parsed;
+    }
+
     final streamRaw = json['streaming_message'];
+    final rawCount = (json['message_count'] as num?)?.toInt();
+    final rawLastId = (json['last_message_id'] as String?)?.trim() ?? '';
     return AssistantState(
       messages: msgs,
+      messageCount: rawCount ?? msgs.length,
+      lastMessageId:
+          rawLastId.isNotEmpty ? rawLastId : (msgs.isNotEmpty ? msgs.last.id : ''),
       running: json['running'] == true,
       statusDetail: (json['status_detail'] as String?)?.trim() ?? '',
       lastError: (json['last_error'] as String?)?.trim(),
       streamingMessage: streamRaw is Map
           ? ChatMessage.fromJson(_asStringMap(streamRaw))
           : null,
+      pendingQuestion: pendingQuestion,
+      queuedMessages: queued,
+      slimPending: json['slim_pending'] == true,
       connected: json['connected'] == true,
       engine: (json['engine'] as String?)?.trim().isNotEmpty == true
           ? (json['engine'] as String).trim()
@@ -1194,6 +1382,96 @@ class UsageOverview {
   }
 }
 
+class A2AAttachmentItem {
+  const A2AAttachmentItem({
+    required this.id,
+    required this.name,
+    this.mime = 'application/octet-stream',
+    this.size = 0,
+    this.url = '',
+    this.path = '',
+  });
+
+  final String id;
+  final String name;
+  final String mime;
+  final int size;
+  final String url;
+  final String path;
+
+  bool get isImage => mime.toLowerCase().startsWith('image/');
+
+  factory A2AAttachmentItem.fromJson(Map<String, dynamic> json) {
+    return A2AAttachmentItem(
+      id: (json['id'] as String?)?.trim() ?? '',
+      name: (json['name'] as String?)?.trim().isNotEmpty == true
+          ? (json['name'] as String).trim()
+          : '附件',
+      mime: (json['mime'] as String?)?.trim() ?? 'application/octet-stream',
+      size: (json['size'] as num?)?.toInt() ?? 0,
+      url: (json['url'] as String?)?.trim() ?? '',
+      path: (json['path'] as String?)?.trim() ?? '',
+    );
+  }
+}
+
+class A2AContactItem {
+  const A2AContactItem({
+    required this.key,
+    required this.address,
+    this.alias = '',
+    this.assistantName = '',
+    this.note = '',
+    this.replyMode = 'notify',
+    this.allowRule = 'all',
+    this.pendingCard = false,
+    this.pendingCardName = '',
+    this.pendingCardBio = '',
+  });
+
+  final String key;
+  final String address;
+  final String alias;
+  final String assistantName;
+  final String note;
+  final String replyMode;
+  final String allowRule;
+  final bool pendingCard;
+  final String pendingCardName;
+  final String pendingCardBio;
+
+  String get displayName {
+    if (alias.isNotEmpty) return alias;
+    if (assistantName.isNotEmpty) return assistantName;
+    return address.isNotEmpty ? address : key;
+  }
+
+  factory A2AContactItem.fromJson(Map<String, dynamic> json) {
+    final pendingRaw = json['pending_card'];
+    final pendingMap = pendingRaw is Map ? _asStringMap(pendingRaw) : null;
+    final key = (json['key'] as String?)?.trim() ??
+        (json['contact_key'] as String?)?.trim() ??
+        (json['address'] as String?)?.trim() ??
+        '';
+    final address = (json['address'] as String?)?.trim() ?? key;
+    return A2AContactItem(
+      key: key,
+      address: address,
+      alias: (json['alias'] as String?)?.trim() ?? '',
+      assistantName: (json['assistant_name'] as String?)?.trim() ??
+          (json['display_name'] as String?)?.trim() ??
+          '',
+      note: (json['note'] as String?)?.trim() ?? '',
+      replyMode: (json['reply_mode'] as String?)?.trim() ?? 'notify',
+      allowRule: (json['allow_rule'] as String?)?.trim() ?? 'all',
+      pendingCard: pendingMap != null && pendingMap.isNotEmpty,
+      pendingCardName:
+          (pendingMap?['display_name'] as String?)?.trim() ?? '',
+      pendingCardBio: (pendingMap?['bio'] as String?)?.trim() ?? '',
+    );
+  }
+}
+
 class A2AMessageItem {
   const A2AMessageItem({
     required this.id,
@@ -1203,6 +1481,7 @@ class A2AMessageItem {
     this.kind = 'request',
     this.time = '',
     this.read = true,
+    this.attachments = const <A2AAttachmentItem>[],
   });
 
   final String id;
@@ -1212,6 +1491,7 @@ class A2AMessageItem {
   final String kind;
   final String time;
   final bool read;
+  final List<A2AAttachmentItem> attachments;
 
   bool get isOutbound => direction == 'out';
 
@@ -1229,6 +1509,15 @@ class A2AMessageItem {
         (json['for_user'] as String?)?.trim() ??
         (env['body'] as String?)?.trim() ??
         '';
+    final rawAtts = json['attachments'] ?? env['attachments'];
+    final atts = <A2AAttachmentItem>[];
+    if (rawAtts is List) {
+      for (final a in rawAtts) {
+        if (a is Map) {
+          atts.add(A2AAttachmentItem.fromJson(_asStringMap(a)));
+        }
+      }
+    }
     return A2AMessageItem(
       id: (json['id'] as String?) ?? (env['msg_id'] as String?) ?? '',
       direction: (json['direction'] as String?) ?? 'in',
@@ -1237,6 +1526,7 @@ class A2AMessageItem {
       kind: (env['kind'] as String?) ?? (json['kind'] as String?) ?? 'request',
       time: (json['received_at'] as String?) ?? (env['ts'] as String?) ?? '',
       read: json['read'] != false,
+      attachments: atts,
     );
   }
 }
@@ -1321,7 +1611,9 @@ class A2AStateOverview {
     this.unreadCount = 0,
     this.lastSyncAt = '',
     this.lastSyncError = '',
+    this.slim = false,
     this.threads = const <A2AThreadItem>[],
+    this.contacts = const <A2AContactItem>[],
   });
 
   final bool configured;
@@ -1329,7 +1621,9 @@ class A2AStateOverview {
   final int unreadCount;
   final String lastSyncAt;
   final String lastSyncError;
+  final bool slim;
   final List<A2AThreadItem> threads;
+  final List<A2AContactItem> contacts;
 
   A2AStateOverview copyWith({
     bool? configured,
@@ -1337,7 +1631,9 @@ class A2AStateOverview {
     int? unreadCount,
     String? lastSyncAt,
     String? lastSyncError,
+    bool? slim,
     List<A2AThreadItem>? threads,
+    List<A2AContactItem>? contacts,
   }) {
     return A2AStateOverview(
       configured: configured ?? this.configured,
@@ -1345,7 +1641,9 @@ class A2AStateOverview {
       unreadCount: unreadCount ?? this.unreadCount,
       lastSyncAt: lastSyncAt ?? this.lastSyncAt,
       lastSyncError: lastSyncError ?? this.lastSyncError,
+      slim: slim ?? this.slim,
       threads: threads ?? this.threads,
+      contacts: contacts ?? this.contacts,
     );
   }
 
@@ -1359,13 +1657,34 @@ class A2AStateOverview {
         }
       }
     }
+    final rawContacts = json['contacts'];
+    final contacts = <A2AContactItem>[];
+    if (rawContacts is List) {
+      for (final c in rawContacts) {
+        if (c is Map) {
+          final parsed = A2AContactItem.fromJson(_asStringMap(c));
+          if (parsed.key.isNotEmpty) contacts.add(parsed);
+        }
+      }
+    } else if (rawContacts is Map) {
+      rawContacts.forEach((k, v) {
+        if (v is Map) {
+          final m = _asStringMap(v);
+          m.putIfAbsent('key', () => k.toString());
+          final parsed = A2AContactItem.fromJson(m);
+          if (parsed.key.isNotEmpty) contacts.add(parsed);
+        }
+      });
+    }
     return A2AStateOverview(
       configured: json['configured'] == true,
       selfNode: (json['self_node'] as String?)?.trim() ?? '',
       unreadCount: (json['unread_count'] as num?)?.toInt() ?? 0,
       lastSyncAt: (json['last_sync_at'] as String?) ?? '',
       lastSyncError: (json['last_sync_error'] as String?)?.trim() ?? '',
+      slim: json['slim'] == true,
       threads: threads,
+      contacts: contacts,
     );
   }
 }
