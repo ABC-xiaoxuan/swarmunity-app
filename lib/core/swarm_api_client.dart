@@ -894,6 +894,16 @@ class SwarmApiClient {
     return A2AStateOverview.fromJson(data);
   }
 
+  /// 轻量拉取站内信未读计数与最近入站摘要（用于前台 15 秒角标轮询，避免拉全量正文）。
+  Future<A2ASummaryOverview> fetchA2ASummary() async {
+    final data = await _requestJson(
+      'GET',
+      '/api/a2a/state?summary_only=1',
+      customTimeout: const Duration(seconds: 10),
+    );
+    return A2ASummaryOverview.fromJson(data);
+  }
+
   Future<void> syncA2A() async {
     await _requestJson('POST', '/api/a2a/sync');
   }

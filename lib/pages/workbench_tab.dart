@@ -6,6 +6,7 @@ import '../core/sse_client.dart';
 import '../core/swarm_api_client.dart';
 import '../models/collab_models.dart';
 import '../models/swarm_models.dart';
+import '../widgets/apple_badge.dart';
 import '../widgets/brand_avatar.dart';
 import '../widgets/top_toast.dart';
 
@@ -336,15 +337,10 @@ class _WorkbenchTabState extends State<WorkbenchTab> {
                     ),
                     const SizedBox(width: 7),
                   ],
-                  // ✉️ 站内信按钮（带红点）
-                  _TopIconBtn(
-                    icon: Icons.mail_outline_rounded,
-                    tooltip: '站内信',
-                    badge: widget.a2aUnreadCount > 0
-                        ? (widget.a2aUnreadCount > 99
-                            ? '99+'
-                            : '${widget.a2aUnreadCount}')
-                        : null,
+                  // ✉️ 站内信按钮（统一 Apple 红点角标）
+                  AppleMailboxButton(
+                    unreadCount: widget.a2aUnreadCount,
+                    cutoutColor: MobileTheme.bg,
                     onTap: widget.onOpenA2A,
                   ),
                   const SizedBox(width: 7),
@@ -907,13 +903,11 @@ class _SwipeActionRowState extends State<_SwipeActionRow>
 class _TopIconBtn extends StatelessWidget {
   const _TopIconBtn({
     required this.icon,
-    this.badge,
     this.tooltip,
     required this.onTap,
   });
 
   final IconData icon;
-  final String? badge;
   final String? tooltip;
   final VoidCallback onTap;
 
@@ -931,36 +925,8 @@ class _TopIconBtn extends StatelessWidget {
           borderRadius: BorderRadius.circular(9),
           border: Border.all(color: MobileTheme.border),
         ),
-        child: Stack(
-          alignment: Alignment.center,
-          clipBehavior: Clip.none,
-          children: [
-            Icon(icon, size: 18, color: MobileTheme.textSoft),
-            if (badge != null)
-              Positioned(
-                right: -4,
-                top: -4,
-                child: Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 4,
-                    vertical: 0.5,
-                  ),
-                  decoration: BoxDecoration(
-                    color: MobileTheme.coral,
-                    borderRadius: BorderRadius.circular(999),
-                  ),
-                  child: Text(
-                    badge!,
-                    style: const TextStyle(
-                      fontSize: 9,
-                      fontWeight: FontWeight.w700,
-                      color: Colors.white,
-                    ),
-                  ),
-                ),
-              ),
-          ],
-        ),
+        alignment: Alignment.center,
+        child: Icon(icon, size: 18, color: MobileTheme.textSoft),
       ),
     );
     return tooltip != null ? Tooltip(message: tooltip!, child: btn) : btn;

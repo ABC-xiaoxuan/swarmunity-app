@@ -1,9 +1,13 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../core/mobile_theme.dart';
+import '../core/notification_service.dart';
 import '../core/swarm_api_client.dart';
 import '../models/swarm_models.dart';
+import '../widgets/apple_badge.dart';
 import '../widgets/top_toast.dart';
 
 /// 原生 A2A 站内信收件箱与对话页（Apple Mail & Messages 分组风格，支持浅/深色主题动态切换）。
@@ -11,9 +15,11 @@ class A2AInboxPage extends StatefulWidget {
   const A2AInboxPage({
     super.key,
     required this.api,
+    this.onUnreadCountChanged,
   });
 
   final SwarmApiClient api;
+  final ValueChanged<int>? onUnreadCountChanged;
 
   @override
   State<A2AInboxPage> createState() => _A2AInboxPageState();
@@ -24,6 +30,7 @@ class _A2AInboxPageState extends State<A2AInboxPage> {
   A2AStateOverview? _state;
   bool _loading = true;
   bool _syncing = false;
+  bool _markingAllRead = false;
   bool _unreadOnly = false;
   String _query = '';
   String? _error;
@@ -49,12 +56,71 @@ class _A2AInboxPageState extends State<A2AInboxPage> {
         _loading = false;
         _error = null;
       });
+      widget.onUnreadCountChanged?.call(st.unreadCount);
+      if (st.unreadCount == 0) {
+        unawaited(NotificationService.clearNotificationsByTag('a2a_mail'));
+      }
     } catch (e) {
       if (!mounted) return;
       setState(() {
         _loading = false;
         _error = '$e';
       });
+    }
+  }
+
+  void _applyOptimisticThreadRead(String threadId, int clearedUnread) {
+    final cur = _state;
+    if (cur == null || clearedUnread <= 0) return;
+    final nextThreads = cur.threads
+        .map(
+          (t) => t.threadId == threadId && t.unreadCount > 0
+              ? t.copyWith(unreadCount: 0)
+              : t,
+        )
+        .toList();
+    final nextUnread = (cur.unreadCount - clearedUnread).clamp(0, 999999);
+    setState(() {
+      _state = cur.copyWith(
+        unreadCount: nextUnread,
+        threads: nextThreads,
+      );
+    });
+    widget.onUnreadCountChanged?.call(nextUnread);
+    if (nextUnread == 0) {
+      unawaited(NotificationService.clearNotificationsByTag('a2a_mail'));
+    }
+  }
+
+  Future<void> _markAllRead() async {
+    final cur = _state;
+    if (_markingAllRead || cur == null || cur.unreadCount <= 0) return;
+    final unreadIds = cur.threads
+        .where((t) => t.unreadCount > 0)
+        .map((t) => t.threadId)
+        .toList();
+    if (unreadIds.isEmpty) return;
+
+    HapticFeedback.selectionClick();
+    setState(() => _markingAllRead = true);
+    try {
+      await Future.wait<void>(
+        unreadIds.map((tid) => widget.api.markA2AThreadRead(tid)),
+      );
+      if (!mounted) return;
+      final nextThreads = cur.threads
+          .map((t) => t.unreadCount > 0 ? t.copyWith(unreadCount: 0) : t)
+          .toList();
+      setState(() {
+        _state = cur.copyWith(unreadCount: 0, threads: nextThreads);
+      });
+      widget.onUnreadCountChanged?.call(0);
+      unawaited(NotificationService.clearNotificationsByTag('a2a_mail'));
+      _showSnack('已将全部站内信标为已读');
+    } catch (e) {
+      _showSnack('标记已读失败：$e', isError: true);
+    } finally {
+      if (mounted) setState(() => _markingAllRead = false);
     }
   }
 
@@ -139,6 +205,25 @@ class _A2AInboxPageState extends State<A2AInboxPage> {
           ),
         ),
         actions: [
+          if ((st?.unreadCount ?? 0) > 0)
+            IconButton(
+              tooltip: '全部标为已读',
+              onPressed: _markingAllRead ? null : _markAllRead,
+              icon: _markingAllRead
+                  ? SizedBox(
+                      width: 17,
+                      height: 17,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: MobileTheme.accent,
+                      ),
+                    )
+                  : Icon(
+                      Icons.done_all_rounded,
+                      color: MobileTheme.accent,
+                      size: 21,
+                    ),
+            ),
           IconButton(
             tooltip: '同步信箱',
             onPressed: _syncing ? null : _syncNow,
@@ -334,16 +419,36 @@ class _A2AInboxPageState extends State<A2AInboxPage> {
                                     _A2AThreadRow(
                                       thread: filtered[i],
                                       onTap: () async {
+                                        final tapped = filtered[i];
+                                        Future<void>? markReadTask;
+                                        if (tapped.unreadCount > 0) {
+                                          _applyOptimisticThreadRead(
+                                            tapped.threadId,
+                                            tapped.unreadCount,
+                                          );
+                                          markReadTask = widget.api
+                                              .markA2AThreadRead(
+                                                tapped.threadId,
+                                              )
+                                              .catchError((_) {});
+                                        }
                                         await Navigator.of(context).push(
                                           MaterialPageRoute<void>(
                                             builder: (_) =>
                                                 _A2AThreadDetailPage(
                                               api: widget.api,
-                                              thread: filtered[i],
+                                              thread: tapped,
+                                              alreadyMarkedRead:
+                                                  markReadTask != null,
                                             ),
                                           ),
                                         );
-                                        _load();
+                                        if (markReadTask != null) {
+                                          await markReadTask;
+                                        }
+                                        if (mounted) {
+                                          await _load();
+                                        }
                                       },
                                     ),
                                   ],
@@ -592,23 +697,10 @@ class _A2AThreadRow extends StatelessWidget {
                       ),
                       const SizedBox(width: 8),
                       if (hasUnread)
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 7,
-                            vertical: 2,
-                          ),
-                          decoration: BoxDecoration(
-                            color: MobileTheme.coral,
-                            borderRadius: BorderRadius.circular(999),
-                          ),
-                          child: Text(
-                            '${thread.unreadCount}',
-                            style: const TextStyle(
-                              fontSize: 11,
-                              color: Colors.white,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
+                        AppleCountBadge(
+                          count: thread.unreadCount,
+                          size: 19,
+                          fontSize: 10.5,
                         )
                       else if (thread.messageCount > 0)
                         Text(
@@ -1023,10 +1115,12 @@ class _A2AThreadDetailPage extends StatefulWidget {
   const _A2AThreadDetailPage({
     required this.api,
     required this.thread,
+    this.alreadyMarkedRead = false,
   });
 
   final SwarmApiClient api;
   final A2AThreadItem thread;
+  final bool alreadyMarkedRead;
 
   @override
   State<_A2AThreadDetailPage> createState() => _A2AThreadDetailPageState();
@@ -1042,8 +1136,12 @@ class _A2AThreadDetailPageState extends State<_A2AThreadDetailPage> {
   void initState() {
     super.initState();
     _messages = List<A2AMessageItem>.from(widget.thread.messages);
-    if (widget.thread.unreadCount > 0) {
-      widget.api.markA2AThreadRead(widget.thread.threadId).catchError((_) {});
+    if (!widget.alreadyMarkedRead && widget.thread.unreadCount > 0) {
+      unawaited(
+        widget.api
+            .markA2AThreadRead(widget.thread.threadId)
+            .catchError((_) {}),
+      );
     }
   }
 
@@ -1064,6 +1162,13 @@ class _A2AThreadDetailPageState extends State<_A2AThreadDetailPage> {
             orElse: () => null,
           );
       if (!mounted) return;
+      if (updated != null && updated.unreadCount > 0) {
+        unawaited(
+          widget.api
+              .markA2AThreadRead(widget.thread.threadId)
+              .catchError((_) {}),
+        );
+      }
       setState(() {
         if (updated != null) {
           _messages = List<A2AMessageItem>.from(updated.messages);

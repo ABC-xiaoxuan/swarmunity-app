@@ -10,6 +10,7 @@ import '../models/node_config.dart';
 import '../models/pet_models.dart';
 import '../models/style_mirror_models.dart';
 import '../models/swarm_models.dart';
+import '../widgets/apple_badge.dart';
 
 class MoreTab extends StatelessWidget {
   const MoreTab({
@@ -535,24 +536,16 @@ class MoreTab extends StatelessWidget {
         icon: Icons.mail_rounded,
         iconBg: const Color(0xFFFF9500),
         title: '跨节点站内信',
-        subtitle: a2aUnreadCount > 0 ? '$a2aUnreadCount 条未读来信' : 'A2A 消息收件箱',
+        subtitle: a2aUnreadCount > 0
+            ? '${formatBadgeCount(a2aUnreadCount)} 条未读来信'
+            : 'A2A 消息收件箱',
         subtitleColor: a2aUnreadCount > 0 ? MobileTheme.coral : null,
         onTap: onOpenA2AInbox,
         topRight: a2aUnreadCount > 0
-            ? Container(
-                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                decoration: BoxDecoration(
-                  color: MobileTheme.coral,
-                  borderRadius: BorderRadius.circular(999),
-                ),
-                child: Text(
-                  '$a2aUnreadCount',
-                  style: const TextStyle(
-                    fontSize: 11,
-                    fontWeight: FontWeight.w700,
-                    color: Colors.white,
-                  ),
-                ),
+            ? AppleCountBadge(
+                count: a2aUnreadCount,
+                size: 20,
+                fontSize: 10.5,
               )
             : null,
       ),

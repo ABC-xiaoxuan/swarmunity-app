@@ -43,7 +43,8 @@ object SwarmunityNotificationHelper {
                 "Swarmunity 节点提醒",
                 NotificationManager.IMPORTANCE_HIGH
             ).apply {
-                description = "任务完成、待批权限、异常告警等实时系统通知"
+                description = "任务完成、待批权限、新站内信、异常告警等实时系统通知"
+                setShowBadge(true)
                 enableLights(true)
                 lightColor = Color.rgb(242, 169, 59)
                 enableVibration(true)
@@ -110,7 +111,9 @@ object SwarmunityNotificationHelper {
         title: String,
         body: String,
         dedupKey: String? = null,
-        workId: String? = null
+        workId: String? = null,
+        tag: String? = null,
+        badgeCount: Int? = null
     ): Boolean {
         if (!hasNotificationPermission(context)) return false
         val safeTitle = title.trim().ifEmpty { "Swarmunity 提醒" }
@@ -148,6 +151,10 @@ object SwarmunityNotificationHelper {
                 .setDefaults(Notification.DEFAULT_ALL)
         }
 
+        if (badgeCount != null && badgeCount > 0) {
+            builder.setNumber(badgeCount)
+        }
+
         val notification = builder
             .setSmallIcon(R.drawable.ic_stat_swarmunity)
             .setColor(ACCENT_COLOR)
@@ -163,8 +170,28 @@ object SwarmunityNotificationHelper {
             .setWhen(System.currentTimeMillis())
             .build()
 
-        manager.notify(id, notification)
+        val cleanTag = tag?.trim().orEmpty()
+        if (cleanTag.isNotEmpty()) {
+            manager.notify(cleanTag, id, notification)
+        } else {
+            manager.notify(id, notification)
+        }
         return true
+    }
+
+    fun clearNotificationsByTag(context: Context, tag: String) {
+        val cleanTag = tag.trim()
+        if (cleanTag.isEmpty()) return
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            try {
+                for (active in manager.activeNotifications) {
+                    if (active.tag == cleanTag) {
+                        manager.cancel(cleanTag, active.id)
+                    }
+                }
+            } catch (_: Exception) {}
+        }
     }
 
     fun buildMonitorNotification(

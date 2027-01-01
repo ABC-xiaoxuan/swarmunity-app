@@ -2,6 +2,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../core/mobile_theme.dart';
+import 'apple_badge.dart';
 
 /// 1:1 复刻 `MobileApp.jsx` 的 5 栏底部导航栏（会话 / 提示板 / 新建 / 助理 / 设置），
 /// 全面支持 Apple 浅色 / 宣纸暖浅 / 墨曜深色动态切换。
@@ -113,9 +114,7 @@ class MobileBottomDock extends StatelessWidget {
                 activeIcon: Icons.auto_awesome_rounded,
                 label: assistantLabel,
                 active: activeTab == 2,
-                badgeText: a2aUnreadCount > 0
-                    ? (a2aUnreadCount > 99 ? '99+' : '$a2aUnreadCount')
-                    : null,
+                badgeCount: a2aUnreadCount,
                 onTap: () => onSelectTab(2),
               ),
               _DockButton(
@@ -140,6 +139,7 @@ class _DockButton extends StatelessWidget {
     required this.label,
     required this.active,
     this.badgeText,
+    this.badgeCount = 0,
     this.badgeColor,
     required this.onTap,
   });
@@ -149,6 +149,7 @@ class _DockButton extends StatelessWidget {
   final String label;
   final bool active;
   final String? badgeText;
+  final int badgeCount;
   final Color? badgeColor;
   final VoidCallback onTap;
 
@@ -156,6 +157,11 @@ class _DockButton extends StatelessWidget {
   Widget build(BuildContext context) {
     final color = active ? MobileTheme.accent : MobileTheme.textMuted;
     final effectiveBadgeColor = badgeColor ?? MobileTheme.coral;
+    final parsedCount = badgeCount > 0
+        ? badgeCount
+        : (badgeText != null
+            ? (badgeText == '99+' ? 100 : (int.tryParse(badgeText!) ?? 0))
+            : 0);
     return Expanded(
       child: InkWell(
         onTap: () {
@@ -169,7 +175,19 @@ class _DockButton extends StatelessWidget {
               clipBehavior: Clip.none,
               children: [
                 Icon(active ? activeIcon : icon, size: 22, color: color),
-                if (badgeText != null)
+                if (parsedCount > 0)
+                  Positioned(
+                    right: parsedCount > 9 ? -13 : -9,
+                    top: -6,
+                    child: AppleCountBadge(
+                      count: parsedCount,
+                      color: effectiveBadgeColor,
+                      borderColor: MobileTheme.bgElev,
+                      size: 17,
+                      fontSize: 9.5,
+                    ),
+                  )
+                else if (badgeText != null)
                   Positioned(
                     right: -10,
                     top: -5,
@@ -181,6 +199,10 @@ class _DockButton extends StatelessWidget {
                       decoration: BoxDecoration(
                         color: effectiveBadgeColor,
                         borderRadius: BorderRadius.circular(999),
+                        border: Border.all(
+                          color: MobileTheme.bgElev,
+                          width: 1.5,
+                        ),
                       ),
                       child: Text(
                         badgeText!,

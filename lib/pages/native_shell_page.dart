@@ -97,6 +97,11 @@ class _NativeShellPageState extends State<NativeShellPage>
   StyleMirrorState? _styleMirror;
   bool _loadingUsage = false;
   int _a2aUnreadCount = 0;
+  Timer? _a2aPollTimer;
+  bool _a2aFetching = false;
+  bool _a2aInboxOpen = false;
+  bool _seededA2AInbound = false;
+  final Set<String> _seenA2AInboundIds = <String>{};
   bool _bgNotificationsEnabled = true;
 
   // 手机端本地插件功能开关
@@ -161,6 +166,7 @@ class _NativeShellPageState extends State<NativeShellPage>
     WidgetsBinding.instance.removeObserver(this);
     _petTransientTimer?.cancel();
     _bgHandoffTimer?.cancel();
+    _a2aPollTimer?.cancel();
     _workbenchScrollCtrl.dispose();
     _assistantShareNotifier.dispose();
     _petScheduler.dispose();
@@ -182,6 +188,8 @@ class _NativeShellPageState extends State<NativeShellPage>
       // 彻底消除前后台同时拉取双份 SSE 流量与双倍耗电。
       _bgHandoffTimer?.cancel();
       _bgHandoffTimer = null;
+      _a2aPollTimer?.cancel();
+      _a2aPollTimer = null;
       _sse.pause();
       if (_bgNotificationsEnabled) {
         unawaited(_syncBackgroundNotificationMonitor(true));
@@ -190,6 +198,8 @@ class _NativeShellPageState extends State<NativeShellPage>
     }
     if (state == AppLifecycleState.resumed && mounted) {
       _sse.resume();
+      _startA2APolling();
+      unawaited(_loadA2AUnread());
       // 回到前台延迟 1.5 秒等前台 SSE 稳连后再停掉原生后台连接，做到零通知空窗
       _bgHandoffTimer?.cancel();
       _bgHandoffTimer = Timer(const Duration(milliseconds: 1500), () {
@@ -308,7 +318,8 @@ class _NativeShellPageState extends State<NativeShellPage>
 
     // 4. 非首屏数据后台静默并行拉取（不卡首屏渲染）
     unawaited(_loadUsage(forceRefresh: false));
-    unawaited(_loadA2AUnread());
+    unawaited(_loadA2AUnread(notifyNew: false));
+    _startA2APolling();
     unawaited(_loadRadar());
     unawaited(_loadNodePlugins());
     unawaited(_refreshBatteryStatus());
@@ -703,20 +714,92 @@ class _NativeShellPageState extends State<NativeShellPage>
     }
   }
 
-  Future<void> _loadA2AUnread() async {
+  void _startA2APolling() {
+    _a2aPollTimer?.cancel();
+    _a2aPollTimer = Timer.periodic(
+      const Duration(seconds: 15),
+      (_) => unawaited(_loadA2AUnread()),
+    );
+  }
+
+  void _applyA2AUnreadCount(int count) {
+    final safeCount = count < 0 ? 0 : count;
+    if (safeCount == 0) {
+      unawaited(NotificationService.clearNotificationsByTag('a2a_mail'));
+    }
+    if (mounted && _a2aUnreadCount != safeCount) {
+      setState(() => _a2aUnreadCount = safeCount);
+    }
+  }
+
+  Future<void> _loadA2AUnread({bool notifyNew = true}) async {
+    if (_a2aFetching || !mounted) return;
+    _a2aFetching = true;
     try {
-      final st = await _api.fetchA2AState();
-      if (mounted) setState(() => _a2aUnreadCount = st.unreadCount);
-    } catch (_) {}
+      final summary = await _api.fetchA2ASummary();
+      if (!mounted) return;
+
+      final newlyArrived = <A2AInboundNotice>[];
+      if (!_seededA2AInbound) {
+        _seededA2AInbound = true;
+        for (final item in summary.recentInbound) {
+          _seenA2AInboundIds.add(item.id);
+        }
+      } else {
+        for (final item in summary.recentInbound) {
+          if (_seenA2AInboundIds.add(item.id)) {
+            newlyArrived.add(item);
+          }
+        }
+        if (_seenA2AInboundIds.length > 400) {
+          final keep = summary.recentInbound.map((e) => e.id).toSet();
+          _seenA2AInboundIds
+            ..clear()
+            ..addAll(keep);
+        }
+      }
+
+      _applyA2AUnreadCount(summary.unreadCount);
+
+      if (notifyNew && newlyArrived.isNotEmpty && !_a2aInboxOpen && mounted) {
+        final latest = newlyArrived.last;
+        final countTag = newlyArrived.length > 1
+            ? '（共 ${newlyArrived.length} 封）'
+            : '';
+        final preview = latest.preview.isNotEmpty ? latest.preview : '收到新站内信';
+        _showSnack('来自 ${latest.peerName} 的新站内信$countTag：$preview');
+        unawaited(
+          NotificationService.showSystemNotification(
+            title: '${latest.peerName} 发来新站内信$countTag',
+            body: preview,
+            dedupKey: 'a2a_${latest.id}',
+            tag: 'a2a_mail',
+            badgeCount: summary.unreadCount,
+          ),
+        );
+      }
+    } catch (_) {
+    } finally {
+      _a2aFetching = false;
+    }
   }
 
   Future<void> _openA2AInbox() async {
-    await _pushSubRoute<void>(
-      MaterialPageRoute<void>(
-        builder: (_) => A2AInboxPage(api: _api),
-      ),
-    );
-    _loadA2AUnread();
+    _a2aInboxOpen = true;
+    unawaited(NotificationService.clearNotificationsByTag('a2a_mail'));
+    try {
+      await _pushSubRoute<void>(
+        MaterialPageRoute<void>(
+          builder: (_) => A2AInboxPage(
+            api: _api,
+            onUnreadCountChanged: _applyA2AUnreadCount,
+          ),
+        ),
+      );
+    } finally {
+      _a2aInboxOpen = false;
+    }
+    unawaited(_loadA2AUnread(notifyNew: false));
   }
 
   void _openUsageOrReceiptModal({int initialTab = 0}) {

@@ -11,6 +11,7 @@ import '../core/node_storage.dart';
 import '../core/swarm_api_client.dart';
 import '../core/system_bridge_service.dart';
 import '../models/swarm_models.dart';
+import '../widgets/apple_badge.dart';
 import '../widgets/brand_avatar.dart';
 import '../widgets/markdown_bubble.dart';
 import '../widgets/top_toast.dart';
@@ -761,57 +762,10 @@ class _AssistantTabState extends State<AssistantTab> {
                     ),
                   ),
                   const SizedBox(width: 7),
-                  InkWell(
+                  AppleMailboxButton(
+                    unreadCount: widget.a2aUnreadCount,
+                    cutoutColor: MobileTheme.bg,
                     onTap: widget.onOpenA2A,
-                    borderRadius: BorderRadius.circular(10),
-                    child: Container(
-                      width: 34,
-                      height: 34,
-                      decoration: BoxDecoration(
-                        color: MobileTheme.bgCard,
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(
-                          color: MobileTheme.border.withValues(alpha: 0.7),
-                          width: 0.8,
-                        ),
-                      ),
-                      child: Stack(
-                        alignment: Alignment.center,
-                        clipBehavior: Clip.none,
-                        children: [
-                          Icon(
-                            Icons.mail_outline_rounded,
-                            size: 18,
-                            color: MobileTheme.textSoft,
-                          ),
-                          if (widget.a2aUnreadCount > 0)
-                            Positioned(
-                              right: -4,
-                              top: -4,
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 4.5,
-                                  vertical: 0.5,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: MobileTheme.coral,
-                                  borderRadius: BorderRadius.circular(999),
-                                ),
-                                child: Text(
-                                  widget.a2aUnreadCount > 99
-                                      ? '99+'
-                                      : '${widget.a2aUnreadCount}',
-                                  style: const TextStyle(
-                                    fontSize: 9,
-                                    fontWeight: FontWeight.w700,
-                                    color: Colors.white,
-                                  ),
-                                ),
-                              ),
-                            ),
-                        ],
-                      ),
-                    ),
                   ),
                 ],
               ),

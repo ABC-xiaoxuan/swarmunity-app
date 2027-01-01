@@ -307,14 +307,24 @@ class MainActivity : FlutterActivity() {
                         val body = call.argument<String>("body") ?: ""
                         val dedupKey = call.argument<String>("dedupKey")
                         val workId = call.argument<String>("workId")
+                        val tag = call.argument<String>("tag")
+                        val badgeCount = call.argument<Int>("badgeCount")
                         val shown = SwarmunityNotificationHelper.showAlertNotification(
                             context = applicationContext,
                             title = title,
                             body = body,
                             dedupKey = dedupKey,
-                            workId = workId
+                            workId = workId,
+                            tag = tag,
+                            badgeCount = badgeCount
                         )
                         result.success(shown)
+                    }
+
+                    "clearNotificationsByTag" -> {
+                        val tag = call.argument<String>("tag") ?: ""
+                        SwarmunityNotificationHelper.clearNotificationsByTag(applicationContext, tag)
+                        result.success(true)
                     }
 
                     "consumePendingNotificationWorkId" -> {

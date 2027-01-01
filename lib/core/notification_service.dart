@@ -72,12 +72,14 @@ class NotificationService {
     }
   }
 
-  /// 触发一条高优先级安卓系统通知（原生层内置 15 秒去重窗口，支持携带 workId 点击直达）。
+  /// 触发一条高优先级安卓系统通知（原生层内置 15 秒去重窗口，支持携带 workId 点击直达与桌面角标计数）。
   static Future<bool> showSystemNotification({
     required String title,
     required String body,
     String? dedupKey,
     String? workId,
+    String? tag,
+    int? badgeCount,
   }) async {
     try {
       final granted = await ensurePermission();
@@ -89,12 +91,25 @@ class NotificationService {
           'body': body,
           'dedupKey': dedupKey,
           'workId': workId,
+          if (tag != null && tag.isNotEmpty) 'tag': tag,
+          if (badgeCount != null && badgeCount > 0) 'badgeCount': badgeCount,
         },
       );
       return res ?? false;
     } catch (_) {
       return false;
     }
+  }
+
+  /// 按标签清除已读提醒通知（如进入站内信清空未读后同步消掉桌面通知角标）。
+  static Future<void> clearNotificationsByTag(String tag) async {
+    if (tag.trim().isEmpty) return;
+    try {
+      await _channel.invokeMethod<bool>(
+        'clearNotificationsByTag',
+        <String, dynamic>{'tag': tag.trim()},
+      );
+    } catch (_) {}
   }
 
   /// 启动或更新原生后台 SSE 监听前台服务（支持锁屏与切后台收通知）。

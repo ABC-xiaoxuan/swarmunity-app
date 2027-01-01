@@ -1270,6 +1270,26 @@ class A2AThreadItem {
     return peerAddress.isNotEmpty ? peerAddress : '未知节点';
   }
 
+  A2AThreadItem copyWith({
+    int? unreadCount,
+    int? messageCount,
+    String? lastAt,
+    String? lastPreview,
+    List<A2AMessageItem>? messages,
+  }) {
+    return A2AThreadItem(
+      threadId: threadId,
+      peerAddress: peerAddress,
+      peerAlias: peerAlias,
+      peerAssistantName: peerAssistantName,
+      unreadCount: unreadCount ?? this.unreadCount,
+      messageCount: messageCount ?? this.messageCount,
+      lastAt: lastAt ?? this.lastAt,
+      lastPreview: lastPreview ?? this.lastPreview,
+      messages: messages ?? this.messages,
+    );
+  }
+
   factory A2AThreadItem.fromJson(Map<String, dynamic> json) {
     final rawMsgs = json['messages'];
     final msgs = <A2AMessageItem>[];
@@ -1311,6 +1331,24 @@ class A2AStateOverview {
   final String lastSyncError;
   final List<A2AThreadItem> threads;
 
+  A2AStateOverview copyWith({
+    bool? configured,
+    String? selfNode,
+    int? unreadCount,
+    String? lastSyncAt,
+    String? lastSyncError,
+    List<A2AThreadItem>? threads,
+  }) {
+    return A2AStateOverview(
+      configured: configured ?? this.configured,
+      selfNode: selfNode ?? this.selfNode,
+      unreadCount: unreadCount ?? this.unreadCount,
+      lastSyncAt: lastSyncAt ?? this.lastSyncAt,
+      lastSyncError: lastSyncError ?? this.lastSyncError,
+      threads: threads ?? this.threads,
+    );
+  }
+
   factory A2AStateOverview.fromJson(Map<String, dynamic> json) {
     final rawThreads = json['threads'];
     final threads = <A2AThreadItem>[];
@@ -1328,6 +1366,65 @@ class A2AStateOverview {
       lastSyncAt: (json['last_sync_at'] as String?) ?? '',
       lastSyncError: (json['last_sync_error'] as String?)?.trim() ?? '',
       threads: threads,
+    );
+  }
+}
+
+class A2AInboundNotice {
+  const A2AInboundNotice({
+    required this.id,
+    this.threadId = '',
+    this.peerName = '外部节点',
+    this.preview = '',
+  });
+
+  final String id;
+  final String threadId;
+  final String peerName;
+  final String preview;
+
+  factory A2AInboundNotice.fromJson(Map<String, dynamic> json) {
+    return A2AInboundNotice(
+      id: (json['id'] as String?)?.trim() ?? '',
+      threadId: (json['thread_id'] as String?)?.trim() ?? '',
+      peerName: ((json['peer_name'] as String?)?.trim().isNotEmpty == true)
+          ? (json['peer_name'] as String).trim()
+          : '外部节点',
+      preview: (json['preview'] as String?)?.trim() ?? '',
+    );
+  }
+}
+
+/// `/api/a2a/state?summary_only=1` 轻量摘要响应（仅未读计数与最近入站提醒，省流量低耗电）。
+class A2ASummaryOverview {
+  const A2ASummaryOverview({
+    this.configured = false,
+    this.unreadCount = 0,
+    this.lastSyncAt = '',
+    this.recentInbound = const <A2AInboundNotice>[],
+  });
+
+  final bool configured;
+  final int unreadCount;
+  final String lastSyncAt;
+  final List<A2AInboundNotice> recentInbound;
+
+  factory A2ASummaryOverview.fromJson(Map<String, dynamic> json) {
+    final rawInbound = json['recent_inbound'];
+    final notices = <A2AInboundNotice>[];
+    if (rawInbound is List) {
+      for (final item in rawInbound) {
+        if (item is Map) {
+          final parsed = A2AInboundNotice.fromJson(_asStringMap(item));
+          if (parsed.id.isNotEmpty) notices.add(parsed);
+        }
+      }
+    }
+    return A2ASummaryOverview(
+      configured: json['configured'] == true,
+      unreadCount: (json['unread_count'] as num?)?.toInt() ?? 0,
+      lastSyncAt: (json['last_sync_at'] as String?) ?? '',
+      recentInbound: notices,
     );
   }
 }
