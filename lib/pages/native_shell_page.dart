@@ -506,6 +506,49 @@ class _NativeShellPageState extends State<NativeShellPage>
     } catch (_) {}
   }
 
+  Future<bool?> _togglePinPlugin(PluginRecord plugin) async {
+    final next = _pluginPrefs.togglePinned(
+      plugin.id,
+      maxCount: NodeStorage.maxPinnedPlugins,
+    );
+    if (next == null) {
+      _showSnack(
+        '最多置顶 ${NodeStorage.maxPinnedPlugins} 个插件到工作台，请先取消一个',
+        isError: true,
+      );
+      return null;
+    }
+    await _applyPluginPrefs(next);
+    final pinned = next.isPinned(plugin.id);
+    _showSnack(
+      pinned ? '已置顶「${plugin.name}」到工作台' : '已从工作台取消置顶「${plugin.name}」',
+    );
+    return pinned;
+  }
+
+  Future<void> _usePluginWithAssistant(
+    PluginRecord plugin, {
+    String? customPrompt,
+  }) async {
+    if (!mounted) return;
+    setState(() {
+      _mountedTabs.add(2);
+      _tabIndex = 2;
+    });
+    final trimmed = customPrompt?.trim() ?? '';
+    final hint = plugin.assistantSummary.isNotEmpty
+        ? plugin.assistantSummary
+        : plugin.description;
+    final text = trimmed.isNotEmpty
+        ? trimmed
+        : '帮我使用插件「${plugin.name}」${hint.isNotEmpty ? '（$hint）' : ''}：';
+    _assistantShareNotifier.value = SharedPayload(text: text);
+    TopToast.show(
+      context,
+      '已切换到${_brand.assistantName}，可直接发指令调用「${plugin.name}」',
+    );
+  }
+
   Future<void> _openStandalonePlugin(PluginRecord plugin) async {
     if (_activeNode.requiresAuth) {
       await _api.syncCookiesToWebView();
@@ -519,9 +562,24 @@ class _NativeShellPageState extends State<NativeShellPage>
         builder: (_) => PluginStandalonePage(
           plugin: plugin,
           api: _api,
+          assistantName: _brand.assistantName,
+          isPinned: _pluginPrefs.isPinned(plugin.id),
+          onTogglePin: () => _togglePinPlugin(plugin),
+          onUseWithAssistant: (prompt) =>
+              _usePluginWithAssistant(plugin, customPrompt: prompt),
+          onOpenSessionById: (workId) => _openSessionById(workId),
+          onOpenFullWeb: _openWebFallback,
         ),
       ),
     );
+  }
+
+  void _openPinnedPlugin(PluginRecord plugin) {
+    if (plugin.hasFrontend) {
+      unawaited(_openStandalonePlugin(plugin));
+    } else {
+      unawaited(_usePluginWithAssistant(plugin));
+    }
   }
 
   Future<void> _openPluginManager() async {
@@ -569,21 +627,7 @@ class _NativeShellPageState extends State<NativeShellPage>
             if (Navigator.of(routeCtx).canPop()) {
               Navigator.of(routeCtx).pop();
             }
-            if (!mounted) return;
-            setState(() {
-              _mountedTabs.add(2);
-              _tabIndex = 2;
-            });
-            final hint = plugin.assistantSummary.isNotEmpty
-                ? plugin.assistantSummary
-                : plugin.description;
-            _assistantShareNotifier.value = SharedPayload(
-              text: '帮我使用插件「${plugin.name}」${hint.isNotEmpty ? '（$hint）' : ''}：',
-            );
-            TopToast.show(
-              context,
-              '已切换到${_brand.assistantName}，可直接发指令调用「${plugin.name}」',
-            );
+            await _usePluginWithAssistant(plugin);
           },
         ),
       ),
@@ -1728,6 +1772,15 @@ class _NativeShellPageState extends State<NativeShellPage>
     final attentionCount = (_snapshot?.items ?? const <ManagedWorkItem>[])
         .where((i) => i.isAttentionRequired)
         .length;
+    final enabledPluginById = <String, PluginRecord>{
+      for (final p in _nodePlugins)
+        if (p.enabled && !p.hasNativeMobileSupport && (p.hasFrontend || p.hasAssistant))
+          p.id: p,
+    };
+    final pinnedPlugins = <PluginRecord>[
+      for (final id in _pluginPrefs.pinnedPluginIds)
+        if (enabledPluginById.containsKey(id)) enabledPluginById[id]!,
+    ];
 
     return PopScope(
       canPop: false,
@@ -1767,6 +1820,7 @@ class _NativeShellPageState extends State<NativeShellPage>
                     collabMap: _collabMap,
                     joinedCollabRooms: _joinedCollabRooms,
                     chatgroupRooms: _chatgroupRooms,
+                    pinnedPlugins: pinnedPlugins,
                     onRefresh: () async {
                       await Future.wait<void>([
                         _refreshSnapshot(),
@@ -1783,6 +1837,7 @@ class _NativeShellPageState extends State<NativeShellPage>
                     onOpenJoinedCollab: _openJoinedCollabRoom,
                     onRemoveJoinedCollab: _removeJoinedCollabRoom,
                     onOpenChatgroupRoom: _openChatgroupRoom,
+                    onOpenPinnedPlugin: _openPinnedPlugin,
                     onOpenA2A: _openA2AInbox,
                     onOpenUsage: () => _openUsageOrReceiptModal(initialTab: 0),
                     onOpenStyleMirror: _pluginPrefs.styleMirrorEnabled

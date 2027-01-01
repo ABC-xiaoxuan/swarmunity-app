@@ -16,9 +16,11 @@ Swarmunity 原生自带优秀的 Web 移动端界面，但在手机浏览器里�
 
 ---
 
-## 核心特性（v1.15.0）
+## 核心特性（v1.16.0）
 
 | 模块 | 能力说明 |
+| --- | --- |
+| **通用第三方插件宿主与工作台置顶** | 零侵入通吃任意社区开发者插件：单插件独立容器（`PluginStandalonePage`）自动注入手机自适应样式并支持顶栏一键 **「适配 / 缩放」** 互切；内置无感原生桥（`PluginHostBridge`）自动接管 `blob:` / `data:` 导出直存手机下载目录、拦截本地路径改用原生文件查看器、转发网页通知到 Android 系统通知、补齐剪贴板并暴露标准 `window.SwarmunityApp`；支持把常用插件手动 **「⭐ 置顶到工作台」**（最多 6 个）、双用插件顶栏一键 **「找清禾」** 与非弹窗型插件完整网页兜底 |
 | --- | --- |
 | **原生助理语音通话（锁屏 + 蓝牙）** | 零第三方重型依赖打造的 100% 原生全屏语音通话页（`VoiceCallPage` + Kotlin `NativeVoiceCallEngine` + `SwarmunityVoiceCallService`），直连电脑端 `/api/voice/*` 专线：原生 16kHz 硬件回声消除/降噪收音、支持「**车载点按**」大盲操区与「**智能免提**」自适应底噪 VAD（带 384ms 预录防吞首字）、流式按句并行语音合成与原生队列播报、**Android 14+ 麦克风前台服务锁屏保活**、**蓝牙耳机/线控按键一键起说/发送/打断**、随时 0ms 打断、双端同步音色试听与语速设置，挂断自动生成一段话小结 |
 | **交互问答卡、消息排队插话与一键压缩** | 1:1 对齐电脑端交互能力：助理与托管会话原生渲染 **单选/多选交互问答卡片（`AskQuestionCard`）**（带推荐项高亮与补充说明，一键提交结构化答案）；助理运行期间支持**继续输入排队**、查看待发队列条并一键 **「⚡ 插话」或「移出」**；快捷工具栏支持 **「🗜 压缩」**一键瘦身长对话上下文；结合 `ETag / 304` 零字节轮询与 `stream_only=1` 流式增量拉取显著省电省流量 |
@@ -50,7 +52,7 @@ Swarmunity 原生自带优秀的 Web 移动端界面，但在手机浏览器里�
 - 上游服务端仓库：**[https://github.com/swfly/Swarmunity](https://github.com/swfly/Swarmunity)**
 
 ### 2. 下载并安装 Android 客户端
-前往本仓库 **[Releases](https://github.com/ABC-xiaoxuan/swarmunity-app/releases)** 下载最新正式签名的 `swarmunity-v1.15.0-arm64.apk`（arm64 瘦身包，约 10 MB）安装到 Android 7.0+ 手机：
+前往本仓库 **[Releases](https://github.com/ABC-xiaoxuan/swarmunity-app/releases)** 下载最新正式签名的 `swarmunity-v1.16.0-arm64.apk`（arm64 瘦身包，约 10.4 MB）安装到 Android 7.0+ 手机：
 1. 首次安装按系统提示允许「安装未知来源应用」；
 2. 打开 App → 点击右上角 **「添加节点」**：
    - **☁️ Swarmunity Plus 模式**：填写 `smucloud.com` 官网用户名/邮箱与密码即可自动免登进入云端工作台；

@@ -30,6 +30,8 @@ class NodeStorage {
   static const String _pluginPetKey = 'swarmunity_plugin_pet_enabled_v1';
   static const String _pluginReceiptKey = 'swarmunity_plugin_receipt_enabled_v1';
   static const String _pluginStyleKey = 'swarmunity_plugin_style_enabled_v1';
+  static const String _pinnedPluginsKey = 'swarmunity_pinned_plugins_v1';
+  static const int maxPinnedPlugins = 6;
   static const String _collabNickKey = 'swarmunity_collab_nick_v1';
   static const String _draftsPrefix = 'swarmunity_input_drafts_v1_';
   static const int _maxDraftEntriesPerNode = 60;
@@ -182,10 +184,20 @@ class NodeStorage {
 
   Future<MobilePluginPrefs> getMobilePluginPrefs() async {
     final prefs = await SharedPreferences.getInstance();
+    final rawPinned = prefs.getStringList(_pinnedPluginsKey) ?? const <String>[];
+    final cleanPinned = <String>[];
+    for (final id in rawPinned) {
+      final trimmed = id.trim();
+      if (trimmed.isNotEmpty && !cleanPinned.contains(trimmed)) {
+        cleanPinned.add(trimmed);
+        if (cleanPinned.length >= maxPinnedPlugins) break;
+      }
+    }
     return MobilePluginPrefs(
       petEnabled: prefs.getBool(_pluginPetKey) ?? true,
       tokenReceiptEnabled: prefs.getBool(_pluginReceiptKey) ?? true,
       styleMirrorEnabled: prefs.getBool(_pluginStyleKey) ?? true,
+      pinnedPluginIds: cleanPinned,
     );
   }
 
@@ -194,6 +206,15 @@ class NodeStorage {
     await prefs.setBool(_pluginPetKey, value.petEnabled);
     await prefs.setBool(_pluginReceiptKey, value.tokenReceiptEnabled);
     await prefs.setBool(_pluginStyleKey, value.styleMirrorEnabled);
+    final cleanPinned = <String>[];
+    for (final id in value.pinnedPluginIds) {
+      final trimmed = id.trim();
+      if (trimmed.isNotEmpty && !cleanPinned.contains(trimmed)) {
+        cleanPinned.add(trimmed);
+        if (cleanPinned.length >= maxPinnedPlugins) break;
+      }
+    }
+    await prefs.setStringList(_pinnedPluginsKey, cleanPinned);
   }
 
   Future<String> getCollabNickname() async {
@@ -272,32 +293,54 @@ class NodeStorage {
   }
 }
 
-/// 手机端本地插件功能总开关（互不影响电脑网页端配置）。
+/// 手机端本地插件功能总开关与工作台置顶列表（互不影响电脑网页端配置）。
 class MobilePluginPrefs {
   const MobilePluginPrefs({
     this.petEnabled = true,
     this.tokenReceiptEnabled = true,
     this.styleMirrorEnabled = true,
+    this.pinnedPluginIds = const <String>[],
   });
 
   final bool petEnabled;
   final bool tokenReceiptEnabled;
   final bool styleMirrorEnabled;
+  final List<String> pinnedPluginIds;
 
   int get enabledCount =>
       (petEnabled ? 1 : 0) +
       (tokenReceiptEnabled ? 1 : 0) +
       (styleMirrorEnabled ? 1 : 0);
 
+  bool isPinned(String pluginId) => pinnedPluginIds.contains(pluginId.trim());
+
+  /// 切换指定插件的置顶状态；超过上限（6 个）时返回 `null` 由调用方提示。
+  MobilePluginPrefs? togglePinned(String pluginId, {int maxCount = 6}) {
+    final id = pluginId.trim();
+    if (id.isEmpty) return this;
+    final next = List<String>.from(pinnedPluginIds);
+    if (next.contains(id)) {
+      next.remove(id);
+      return copyWith(pinnedPluginIds: next);
+    }
+    if (next.length >= maxCount) {
+      return null;
+    }
+    next.add(id);
+    return copyWith(pinnedPluginIds: next);
+  }
+
   MobilePluginPrefs copyWith({
     bool? petEnabled,
     bool? tokenReceiptEnabled,
     bool? styleMirrorEnabled,
+    List<String>? pinnedPluginIds,
   }) {
     return MobilePluginPrefs(
       petEnabled: petEnabled ?? this.petEnabled,
       tokenReceiptEnabled: tokenReceiptEnabled ?? this.tokenReceiptEnabled,
       styleMirrorEnabled: styleMirrorEnabled ?? this.styleMirrorEnabled,
+      pinnedPluginIds: pinnedPluginIds ?? this.pinnedPluginIds,
     );
   }
 }

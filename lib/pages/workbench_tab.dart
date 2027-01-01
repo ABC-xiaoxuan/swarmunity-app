@@ -28,11 +28,13 @@ class WorkbenchTab extends StatefulWidget {
     this.collabMap = const <String, CollabSessionInfo>{},
     this.joinedCollabRooms = const <JoinedCollabRoom>[],
     this.chatgroupRooms = const <ChatgroupRoom>[],
+    this.pinnedPlugins = const <PluginRecord>[],
     required this.onRefresh,
     required this.onOpenSession,
     this.onOpenJoinedCollab,
     this.onRemoveJoinedCollab,
     this.onOpenChatgroupRoom,
+    this.onOpenPinnedPlugin,
     required this.onOpenA2A,
     required this.onOpenUsage,
     this.onOpenStyleMirror,
@@ -53,11 +55,13 @@ class WorkbenchTab extends StatefulWidget {
   final Map<String, CollabSessionInfo> collabMap;
   final List<JoinedCollabRoom> joinedCollabRooms;
   final List<ChatgroupRoom> chatgroupRooms;
+  final List<PluginRecord> pinnedPlugins;
   final Future<void> Function() onRefresh;
   final void Function(ManagedWorkItem item) onOpenSession;
   final void Function(JoinedCollabRoom room)? onOpenJoinedCollab;
   final Future<void> Function(String token)? onRemoveJoinedCollab;
   final void Function(ChatgroupRoom room)? onOpenChatgroupRoom;
+  final void Function(PluginRecord plugin)? onOpenPinnedPlugin;
   final VoidCallback onOpenA2A;
   final VoidCallback onOpenUsage;
   final VoidCallback? onOpenStyleMirror;
@@ -529,6 +533,71 @@ class _WorkbenchTabState extends State<WorkbenchTab> {
                 ],
               ),
             ),
+
+            // 仅当用户手动置顶了社区/节点插件时才展示的紧凑单行快捷胶囊条
+            if (widget.pinnedPlugins.isNotEmpty &&
+                widget.onOpenPinnedPlugin != null)
+              SizedBox(
+                height: 36,
+                child: ListView.separated(
+                  scrollDirection: Axis.horizontal,
+                  padding: const EdgeInsets.fromLTRB(16, 2, 16, 6),
+                  itemCount: widget.pinnedPlugins.length,
+                  separatorBuilder: (_, _) => const SizedBox(width: 7),
+                  itemBuilder: (_, idx) {
+                    final p = widget.pinnedPlugins[idx];
+                    final isSkillOnly = !p.hasFrontend && p.hasAssistant;
+                    return Material(
+                      color: MobileTheme.bgCard,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(999),
+                        side: BorderSide(
+                          color: MobileTheme.border,
+                          width: 0.7,
+                        ),
+                      ),
+                      clipBehavior: Clip.antiAlias,
+                      child: InkWell(
+                        onTap: () {
+                          HapticFeedback.selectionClick();
+                          widget.onOpenPinnedPlugin!(p);
+                        },
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 4,
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                isSkillOnly
+                                    ? Icons.auto_awesome_rounded
+                                    : Icons.extension_rounded,
+                                size: 13.5,
+                                color: isSkillOnly
+                                    ? MobileTheme.jade
+                                    : MobileTheme.accent,
+                              ),
+                              const SizedBox(width: 5),
+                              Text(
+                                p.name,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                  color: MobileTheme.text,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ),
 
             // 1:1 复刻 m-inbox-list
             Expanded(

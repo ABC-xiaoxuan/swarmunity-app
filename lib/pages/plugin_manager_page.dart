@@ -807,11 +807,16 @@ class _PluginManagerPageState extends State<PluginManagerPage> {
     final hasErr = p.backendError.isNotEmpty || p.manifestError.isNotEmpty;
     final hasUpdate = marketMatch != null &&
         marketMatch.statusAgainst(p) == MarketPluginStatus.updateAvailable;
-    final canOpenStandalone = p.supportsStandaloneView &&
+    final canOpenStandalone = p.enabled &&
+        p.hasFrontend &&
         !p.hasNativeMobileSupport &&
         widget.onOpenPluginInWeb != null;
     final canUseWithAssistant =
-        p.isAssistantOnly && widget.onUsePluginWithAssistant != null;
+        p.enabled && p.hasAssistant && widget.onUsePluginWithAssistant != null;
+    final canPin = p.enabled &&
+        !p.hasNativeMobileSupport &&
+        (p.hasFrontend || p.hasAssistant);
+    final isPinned = _prefs.isPinned(p.id);
 
     return InkWell(
       onTap: busy
@@ -993,10 +998,45 @@ class _PluginManagerPageState extends State<PluginManagerPage> {
                         if (canOpenStandalone)
                           _PluginTinyAction(
                             icon: Icons.open_in_full_rounded,
-                            label: '打开',
+                            label: p.isDesktopOnly ? '缩放预览' : '打开',
                             bg: MobileTheme.accentBg,
                             fg: MobileTheme.accent,
                             onTap: () => widget.onOpenPluginInWeb!(p),
+                          ),
+                        if (canPin)
+                          _PluginTinyAction(
+                            icon: isPinned
+                                ? Icons.star_rounded
+                                : Icons.star_outline_rounded,
+                            label: isPinned ? '已置顶' : '置顶',
+                            bg: isPinned
+                                ? MobileTheme.amberBg
+                                : MobileTheme.bgSubtle,
+                            fg: isPinned
+                                ? MobileTheme.amber
+                                : MobileTheme.textSoft,
+                            onTap: () {
+                              final next = _prefs.togglePinned(
+                                p.id,
+                                maxCount: NodeStorage.maxPinnedPlugins,
+                              );
+                              if (next == null) {
+                                TopToast.show(
+                                  context,
+                                  '最多置顶 ${NodeStorage.maxPinnedPlugins} 个插件到工作台，请先取消一个',
+                                  isError: true,
+                                );
+                                return;
+                              }
+                              unawaited(
+                                _updateLocalPrefs(
+                                  next,
+                                  next.isPinned(p.id)
+                                      ? '已置顶「${p.name}」到工作台'
+                                      : '已从工作台取消置顶「${p.name}」',
+                                ),
+                              );
+                            },
                           ),
                         if (canUseWithAssistant)
                           _PluginTinyAction(

@@ -105,8 +105,8 @@ class OtaUpdateService {
       MethodChannel('com.swarmunity.swarmunity_app/ota');
 
   static const AppVersionInfo fallbackVersion = AppVersionInfo(
-    versionName: '1.15.0',
-    versionCode: 39,
+    versionName: '1.16.0',
+    versionCode: 40,
   );
 
   static const String sampleManifestJson = '''{
