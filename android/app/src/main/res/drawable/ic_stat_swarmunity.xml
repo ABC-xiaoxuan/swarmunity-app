@@ -2,32 +2,40 @@
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp"
     android:height="24dp"
-    android:viewportWidth="24"
-    android:viewportHeight="24">
-    <!-- 单色磨砂星群剪影（用于状态栏通知小图标与 Android 13+ 主题单色图标） -->
-    <path
-        android:fillColor="#00000000"
-        android:pathData="M5.4,12.2 C6.0,8.2 10.6,6.4 14.8,6.2 C16.0,9.8 14.6,13.6 10.8,14.8 C7.8,15.6 5.0,14.2 5.4,12.2 Z"
-        android:strokeColor="#FFFFFFFF"
-        android:strokeWidth="1.25" />
-    <path
-        android:fillColor="#00000000"
-        android:pathData="M11.6,14.8 C12.4,17.2 15.2,18.2 17.6,17.2 C17.8,14.4 16.0,11.8 13.8,10.8"
-        android:strokeColor="#FFFFFFFF"
-        android:strokeLineCap="round"
-        android:strokeWidth="1.25" />
-    <!-- 中心主星核 -->
-    <path
-        android:fillColor="#FFFFFFFF"
-        android:pathData="M12.0,8.6 A3.4,3.4 0 1,0 12.0,15.4 A3.4,3.4 0 1,0 12.0,8.6 Z" />
-    <!-- 三个卫星节点 -->
-    <path
-        android:fillColor="#FFFFFFFF"
-        android:pathData="M15.4,4.2 A1.9,1.9 0 1,0 15.4,8.0 A1.9,1.9 0 1,0 15.4,4.2 Z" />
-    <path
-        android:fillColor="#FFFFFFFF"
-        android:pathData="M5.2,10.3 A1.9,1.9 0 1,0 5.2,14.1 A1.9,1.9 0 1,0 5.2,10.3 Z" />
-    <path
-        android:fillColor="#FFFFFFFF"
-        android:pathData="M17.2,15.6 A1.9,1.9 0 1,0 17.2,19.4 A1.9,1.9 0 1,0 17.2,15.6 Z" />
+    android:viewportWidth="100"
+    android:viewportHeight="100">
+    <!-- Swarmunity 官网同款 Orbit 徽标单色版（状态栏通知小图标） -->
+    <group
+        android:scaleX="0.82"
+        android:scaleY="0.82"
+        android:translateX="11.5"
+        android:translateY="9.4">
+        <group
+            android:pivotX="50"
+            android:pivotY="50"
+            android:rotation="0">
+            <path
+                android:fillColor="#FFFFFFFF"
+                android:pathData="M25,5 H73 A14.5,14.5 0 0,1 73,34 H41.74 Z" />
+        </group>
+        <group
+            android:pivotX="50"
+            android:pivotY="50"
+            android:rotation="120">
+            <path
+                android:fillColor="#FFFFFFFF"
+                android:pathData="M25,5 H73 A14.5,14.5 0 0,1 73,34 H41.74 Z" />
+        </group>
+        <group
+            android:pivotX="50"
+            android:pivotY="50"
+            android:rotation="240">
+            <path
+                android:fillColor="#FFFFFFFF"
+                android:pathData="M25,5 H73 A14.5,14.5 0 0,1 73,34 H41.74 Z" />
+        </group>
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M50,41.25 A8.75,8.75 0 1,0 50,58.75 A8.75,8.75 0 1,0 50,41.25 Z" />
+    </group>
 </vector>
