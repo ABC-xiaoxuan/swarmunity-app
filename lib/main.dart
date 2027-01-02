@@ -1,3 +1,7 @@
+// ignore: deprecated_member_use
+import 'package:flutter/material.dart'
+    as legacy_material
+    show DefaultMaterialLocalizations;
 import 'package:material_ui/material_ui.dart';
 
 import 'core/mobile_theme.dart';
@@ -60,6 +64,11 @@ class _SwarmunityAppState extends State<SwarmunityApp>
         return MaterialApp(
           title: 'Swarmunity',
           debugShowCheckedModeBanner: false,
+          // 兼容仍引用旧版 flutter/material.dart 的第三方插件（如 flutter_markdown_plus），
+          // 防止文本选择菜单等浮层找不到旧版 MaterialLocalizations 而渲染出全屏灰白报错蒙层。
+          localizationsDelegates: const <LocalizationsDelegate<dynamic>>[
+            legacy_material.DefaultMaterialLocalizations.delegate,
+          ],
           theme: MobileTheme.buildMaterialTheme(),
           home: NodeListPage(
             storage: _storage,

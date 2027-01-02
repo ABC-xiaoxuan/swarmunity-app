@@ -998,6 +998,10 @@ class _MemoryPageEditorPageState extends State<_MemoryPageEditorPage> {
                     child: MarkdownBody(
                       data: _bodyCtrl.text.isEmpty ? '*暂无内容*' : _bodyCtrl.text,
                       selectable: true,
+                      contextMenuBuilder: (context, editableTextState) =>
+                          AdaptiveTextSelectionToolbar.editableText(
+                        editableTextState: editableTextState,
+                      ),
                     ),
                   )
                 else

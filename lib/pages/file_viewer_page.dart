@@ -948,6 +948,10 @@ class _FileViewerPageState extends State<FileViewerPage> {
         child: MarkdownBody(
           data: text,
           selectable: true,
+          contextMenuBuilder: (context, editableTextState) =>
+              AdaptiveTextSelectionToolbar.editableText(
+            editableTextState: editableTextState,
+          ),
           softLineBreak: true,
           styleSheet: MarkdownStyleSheet(
             p: TextStyle(

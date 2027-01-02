@@ -34,6 +34,17 @@ class ChatMessageBubble extends StatelessWidget {
   final ValueChanged<String>? onQuote;
   final ValueChanged<ChatMessage>? onRollback;
 
+  /// 为 `flutter_markdown_plus` 提供新版 `material_ui` 文本选择菜单，
+  /// 避免调用旧版 `flutter/material.dart` 菜单缺少本地化而触发全屏灰蒙层报错。
+  static Widget markdownContextMenuBuilder(
+    BuildContext context,
+    EditableTextState editableTextState,
+  ) {
+    return AdaptiveTextSelectionToolbar.editableText(
+      editableTextState: editableTextState,
+    );
+  }
+
   static const Map<String, String> _latexSymbols = <String, String>{
     r'\alpha': 'α',
     r'\beta': 'β',
@@ -1047,6 +1058,7 @@ class _CachedMarkdownBodyState extends State<_CachedMarkdownBody> {
       _cached = MarkdownBody(
         data: ChatMessageBubble.preprocessMarkdown(widget.data),
         selectable: widget.selectable,
+        contextMenuBuilder: ChatMessageBubble.markdownContextMenuBuilder,
         softLineBreak: true,
         builders: <String, MarkdownElementBuilder>{
           'pre': _CodeBlockBuilder(onCopy: widget.onCopyCode),

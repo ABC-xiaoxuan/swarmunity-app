@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart' as crypto;
+import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:swarmunity_app/core/mobile_theme.dart';
@@ -748,6 +749,47 @@ $$
       expect(find.text('一键全部压缩'), findsOneWidget);
       expect(find.text('一键批量接力'), findsOneWidget);
       expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('v1.18.1 安卓长按选中 AI Markdown 气泡文字正常弹出复制菜单且无全屏报错灰蒙层',
+        (tester) async {
+      configure390(tester);
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      MobileTheme.setMode(AppThemeMode.appleLight);
+      final api = _FakeV1180Api();
+      addTearDown(api.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: MobileTheme.buildMaterialTheme(),
+          home: Scaffold(
+            body: ListView(
+              children: [
+                ChatMessageBubble(
+                  message: const ChatMessage(
+                    id: 'a_select_1',
+                    role: 'assistant',
+                    text: 'Selectable markdown reply for Android copy test',
+                  ),
+                  api: api,
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.longPress(
+        find.text('Selectable markdown reply for Android copy test'),
+      );
+      await tester.pumpAndSettle();
+
+      expect(tester.takeException(), isNull);
+      expect(find.byType(ErrorWidget), findsNothing);
+      expect(find.byType(AdaptiveTextSelectionToolbar), findsOneWidget);
+      expect(find.text('Copy'), findsOneWidget);
     });
   });
 }
