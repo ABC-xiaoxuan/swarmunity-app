@@ -178,12 +178,16 @@ class FileViewerPage extends StatefulWidget {
     required this.targetPath,
     this.titleHint,
     this.baseDir,
+    this.fallbackDirectUrl,
+    this.fallbackMime,
   });
 
   final SwarmApiClient api;
   final String targetPath;
   final String? titleHint;
   final String? baseDir;
+  final String? fallbackDirectUrl;
+  final String? fallbackMime;
 
   /// 判断一个 Markdown 链接是否应由 App 内文件查看器接管（而非跳转外部浏览器）。
   static bool shouldOpenInApp(String rawHref, SwarmApiClient api) {
@@ -199,16 +203,17 @@ class FileViewerPage extends StatefulWidget {
       return false;
     }
 
-    // 1. file:// 本地文件链接
-    if (lower.startsWith('file:')) return true;
+    // 1. file:// 本地文件链接 或 a2a:// 站内信附件链接
+    if (lower.startsWith('file:') || lower.startsWith('a2a://')) return true;
 
-    // 2. 外部 http/https 链接：若指向当前 Swarmunity 节点的 /api/media 或 /api/uploads 则 App 内接管，否则走外部浏览器
+    // 2. 外部 http/https 链接：若指向当前 Swarmunity 节点的 /api/media、/api/uploads、/api/a2a/attachments 则 App 内接管
     if (lower.startsWith('http://') || lower.startsWith('https://')) {
       final base = api.baseUrl.toLowerCase();
       if (lower.startsWith(base)) {
         final rest = lower.substring(base.length);
         if (rest.startsWith('/api/media/') ||
             rest.startsWith('/api/uploads/') ||
+            rest.startsWith('/api/a2a/attachments/') ||
             rest.startsWith('/api/site/')) {
           return true;
         }
@@ -252,6 +257,7 @@ class FileViewerPage extends StatefulWidget {
     if (s.isEmpty) return s;
     final lower = s.toLowerCase();
     if (lower.startsWith('file:') ||
+        lower.startsWith('a2a://') ||
         lower.startsWith('http://') ||
         lower.startsWith('https://') ||
         s.startsWith('/') ||
@@ -288,12 +294,18 @@ class FileViewerPage extends StatefulWidget {
     return s;
   }
 
-  /// 判断是否为直接通过 HTTP URL 展示的节点上传附件（如 `/api/uploads/xxx.png`）。
+  /// 判断是否为直接通过 HTTP URL 展示的节点上传附件（如 `/api/uploads/xxx.png` 或 `/api/a2a/attachments/...`）。
   static bool isDirectNodeAssetUrl(String rawHref, SwarmApiClient api) {
     final lower = rawHref.trim().toLowerCase();
-    if (lower.startsWith('/api/uploads/')) return true;
+    if (lower.startsWith('/api/uploads/') ||
+        lower.startsWith('/api/a2a/attachments/')) {
+      return true;
+    }
     final base = api.baseUrl.toLowerCase();
-    if (lower.startsWith('$base/api/uploads/')) return true;
+    if (lower.startsWith('$base/api/uploads/') ||
+        lower.startsWith('$base/api/a2a/attachments/')) {
+      return true;
+    }
     return false;
   }
 
@@ -440,31 +452,13 @@ class _FileViewerPageState extends State<FileViewerPage> {
       _textContent = null;
     });
 
-    // 特例：`/api/uploads/...` 直接当附件展示，不走 `/api/media/inspect`
+    // 特例：`/api/uploads/...` 或 `/api/a2a/attachments/...` 直接按直链附件展示
     if (FileViewerPage.isDirectNodeAssetUrl(_currentRawTarget, widget.api)) {
-      final resolved = widget.api.resolveUrl(_currentRawTarget);
-      final name = Uri.tryParse(resolved)?.pathSegments.lastOrNull ?? '附件';
-      final isImg = RegExp(
-        r'\.(png|jpe?g|webp|gif|bmp)$',
-        caseSensitive: false,
-      ).hasMatch(name);
-      if (!mounted) return;
-      setState(() {
-        _info = MediaInspectInfo(
-          path: resolved,
-          name: name,
-          parent: '',
-          kind: isImg ? 'upload_image' : 'upload_file',
-          size: 0,
-          siteUrl: resolved,
-          width: null,
-          height: null,
-          siblings: const <MediaSiblingItem>[],
-          dirs: const <MediaDirEntry>[],
-          files: const <MediaDirEntry>[],
-        );
-        _loading = false;
-      });
+      await _loadDirectNodeAsset(
+        _currentRawTarget,
+        hintName: widget.titleHint,
+        hintMime: widget.fallbackMime,
+      );
       return;
     }
 
@@ -508,6 +502,94 @@ class _FileViewerPageState extends State<FileViewerPage> {
         });
       }
     } catch (e) {
+      // 旧版服务端尚不支持 `a2a://` URI 时自动回退到直链附件预览（图片/Markdown/代码/PDF/HTML/视频全兼容）
+      final fb = widget.fallbackDirectUrl?.trim() ?? '';
+      if (_currentRawTarget.toLowerCase().startsWith('a2a://') &&
+          fb.isNotEmpty) {
+        await _loadDirectNodeAsset(
+          fb,
+          hintName: widget.titleHint,
+          hintMime: widget.fallbackMime,
+        );
+        return;
+      }
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _error = e.toString();
+      });
+    }
+  }
+
+  Future<void> _loadDirectNodeAsset(
+    String rawUrl, {
+    String? hintName,
+    String? hintMime,
+  }) async {
+    final resolved = widget.api.resolveUrl(rawUrl);
+    final name = (hintName != null && hintName.trim().isNotEmpty)
+        ? hintName.trim()
+        : (Uri.tryParse(resolved)?.pathSegments.lastOrNull ?? '附件');
+    final lowerName = name.toLowerCase();
+    final lowerMime = (hintMime ?? '').trim().toLowerCase();
+
+    final isImg = lowerMime.startsWith('image/') && !lowerMime.contains('svg') ||
+        RegExp(r'\.(png|jpe?g|webp|gif|bmp|tiff?)$').hasMatch(lowerName);
+    final isSvg = lowerMime.contains('svg') || lowerName.endsWith('.svg');
+    final isHtml =
+        lowerMime.contains('html') || RegExp(r'\.html?$').hasMatch(lowerName);
+    final isPdf = lowerMime == 'application/pdf' || lowerName.endsWith('.pdf');
+    final isVideo = lowerMime.startsWith('video/') ||
+        RegExp(r'\.(mp4|webm|mov|m4v)$').hasMatch(lowerName);
+    final isText = lowerMime.startsWith('text/') ||
+        lowerMime == 'application/json' ||
+        RegExp(
+          r'\.(txt|log|md|markdown|json|jsonl|csv|tsv|ya?ml|toml|ini|cfg|py|jsx?|tsx?|dart|go|rs|java|kt|swift|css|scss|c|cc|cpp|cxx|h|hpp|sh|ps1|bat|xml|sql)$',
+        ).hasMatch(lowerName);
+
+    try {
+      String? text;
+      String kind = 'upload_file';
+      if (isImg) {
+        kind = 'upload_image';
+      } else if (isText) {
+        kind = 'text';
+        text = await widget.api.fetchDirectText(resolved);
+      } else if (isHtml || isPdf || isVideo || isSvg) {
+        kind = isHtml
+            ? 'html'
+            : isPdf
+                ? 'pdf'
+                : isVideo
+                    ? 'video'
+                    : 'svg';
+        await widget.api.syncCookiesToWebView();
+      }
+      if (!mounted) return;
+      setState(() {
+        _info = MediaInspectInfo(
+          path: resolved,
+          name: name,
+          parent: '',
+          kind: kind,
+          size: 0,
+          siteUrl: (kind == 'html' ||
+                  kind == 'pdf' ||
+                  kind == 'video' ||
+                  kind == 'svg')
+              ? resolved
+              : '',
+          width: null,
+          height: null,
+          siblings: const <MediaSiblingItem>[],
+          dirs: const <MediaDirEntry>[],
+          files: const <MediaDirEntry>[],
+        );
+        _textContent = text;
+        _loading = false;
+        _error = null;
+      });
+    } catch (e) {
       if (!mounted) return;
       setState(() {
         _loading = false;
@@ -521,8 +603,14 @@ class _FileViewerPageState extends State<FileViewerPage> {
     if (info == null || _downloading) return;
     setState(() => _downloading = true);
     try {
-      final url = (info.kind == 'upload_image' || info.kind == 'upload_file')
-          ? info.path
+      final isDirectHttp = info.kind == 'upload_image' ||
+          info.kind == 'upload_file' ||
+          info.path.startsWith('http://') ||
+          info.path.startsWith('https://');
+      final url = isDirectHttp
+          ? (info.path.contains('?')
+              ? '${info.path}&download=1'
+              : '${info.path}?download=1')
           : widget.api.mediaRawUrl(info.path, download: true);
       final res = await DownloadService.downloadHttpUrl(
         url: url,
@@ -1354,7 +1442,7 @@ class _FileViewerPageState extends State<FileViewerPage> {
   }
 
   Widget _buildEmbeddedWebPreview(MediaInspectInfo info) {
-    final targetUrl = (info.kind == 'html' && info.siteUrl.isNotEmpty)
+    final targetUrl = info.siteUrl.isNotEmpty
         ? widget.api.resolveUrl(info.siteUrl)
         : widget.api.mediaRawUrl(info.path);
     final headers = widget.api.imageAuthHeaders;

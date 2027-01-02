@@ -11,6 +11,7 @@ import '../core/node_storage.dart';
 import '../core/swarm_api_client.dart';
 import '../core/system_bridge_service.dart';
 import '../models/swarm_models.dart';
+import '../models/v170_models.dart';
 import '../widgets/apple_badge.dart';
 import '../widgets/ask_question_card.dart';
 import '../widgets/brand_avatar.dart';
@@ -44,6 +45,10 @@ class AssistantTab extends StatefulWidget {
     this.storage,
     this.incomingShareNotifier,
     this.isActive = true,
+    this.snapshot,
+    this.onOpenRoutines,
+    this.activeRoutinesCount,
+    this.routinesPausedAll = false,
     this.onOpenStyleMirror,
     this.onRefreshBrand,
   });
@@ -57,6 +62,10 @@ class AssistantTab extends StatefulWidget {
   final NodeStorage? storage;
   final ValueNotifier<SharedPayload?>? incomingShareNotifier;
   final bool isActive;
+  final DashboardSnapshot? snapshot;
+  final VoidCallback? onOpenRoutines;
+  final int? activeRoutinesCount;
+  final bool routinesPausedAll;
   final VoidCallback? onOpenStyleMirror;
   final Future<void> Function()? onRefreshBrand;
 
@@ -87,6 +96,9 @@ class _AssistantTabState extends State<AssistantTab> {
   final Set<String> _steeringQueueIds = <String>{};
   String? _dismissedAskMsgId;
   bool _draftDirty = false;
+  List<WatcherItem> _watchers = const <WatcherItem>[];
+  final Set<String> _cancellingWatcherIds = <String>{};
+  DateTime? _lastWatchersFetchAt;
 
   static const String _draftKey = 'assistant_main';
 
@@ -99,6 +111,41 @@ class _AssistantTabState extends State<AssistantTab> {
     _restoreDraft();
     _onIncomingShareChanged();
     _loadState(scrollToBottom: true);
+    unawaited(_loadWatchers(force: true));
+  }
+
+  Future<void> _loadWatchers({bool force = false}) async {
+    final now = DateTime.now();
+    if (!force &&
+        _lastWatchersFetchAt != null &&
+        now.difference(_lastWatchersFetchAt!) < const Duration(seconds: 8)) {
+      return;
+    }
+    _lastWatchersFetchAt = now;
+    try {
+      final list = await widget.api.fetchWatchers(includeDone: false);
+      if (!mounted) return;
+      setState(() => _watchers = list);
+    } catch (_) {}
+  }
+
+  Future<void> _cancelWatcher(WatcherItem w) async {
+    if (_cancellingWatcherIds.contains(w.id)) return;
+    HapticFeedback.selectionClick();
+    setState(() => _cancellingWatcherIds.add(w.id));
+    try {
+      await widget.api.cancelWatcher(w.id);
+      if (!mounted) return;
+      setState(() {
+        _watchers = _watchers.where((x) => x.id != w.id).toList();
+        _cancellingWatcherIds.remove(w.id);
+      });
+      _showSnack('已取消盯盘监听「${w.displaySource}」');
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _cancellingWatcherIds.remove(w.id));
+      _showSnack('取消监听失败：$e', isError: true);
+    }
   }
 
   void _onDraftTextChanged() {
@@ -198,11 +245,30 @@ class _AssistantTabState extends State<AssistantTab> {
 
   Future<void> _showEnginePickerSheet(String currentResolvedLabel) async {
     HapticFeedback.selectionClick();
+    final dynEngines =
+        widget.snapshot?.assistantEngines() ?? const <EngineRegistryEntry>[];
     final options = <(String, String, String)>[
       ('auto', '自动 ($currentResolvedLabel)', '跟随节点默认推荐引擎'),
-      ('agy', '🐝 agy', 'Antigravity 托管助理引擎'),
-      ('codex', '⚡ Codex', 'OpenAI Codex 引擎'),
-      ('opencode', '🧩 OpenCode', 'OpenCode 多模型引擎'),
+      if (dynEngines.isNotEmpty)
+        for (final e in dynEngines)
+          (
+            e.id,
+            '${switch (e.id) {
+              'agy' => '🐝 ',
+              'codex' => '⚡ ',
+              'opencode' => '🧩 ',
+              'claude' => '💻 ',
+              'gemini' => '✨ ',
+              'qwen' => '🌐 ',
+              _ => '🔌 ',
+            }}${e.name}',
+            e.descZh.isNotEmpty ? e.descZh : '${e.name} 对话引擎',
+          )
+      else ...const [
+        ('agy', '🐝 agy', 'Antigravity 托管助理引擎'),
+        ('codex', '⚡ Codex', 'OpenAI Codex 引擎'),
+        ('opencode', '🧩 OpenCode', 'OpenCode 多模型引擎'),
+      ],
     ];
     final picked = await showModalBottomSheet<String>(
       context: context,
@@ -358,13 +424,15 @@ class _AssistantTabState extends State<AssistantTab> {
       final prevLen = prev?.messages.length ?? 0;
       setState(() {
         _state = next;
-        if (next!.engine.isNotEmpty &&
-            const {'auto', 'agy', 'codex', 'opencode'}.contains(next.engine)) {
+        if (next!.engine.isNotEmpty) {
           _selectedEngine = next.engine;
         }
         _loading = false;
         _error = null;
       });
+      if (widget.isActive) {
+        unawaited(_loadWatchers(force: false));
+      }
       _syncPolling(next.running);
       if (scrollToBottom || next.messages.length > prevLen || next.running) {
         _scrollToBottomSoon();
@@ -894,15 +962,30 @@ class _AssistantTabState extends State<AssistantTab> {
                 padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 5),
                 children: [
                   _QuickChip(
-                    label: switch (_selectedEngine) {
-                      'agy' => '🐝 agy ▾',
-                      'codex' => '⚡ Codex ▾',
-                      'opencode' => '🧩 OpenCode ▾',
-                      _ => '自动 ($engLabel) ▾',
-                    },
+                    label: _selectedEngine == 'auto'
+                        ? '自动 ($engLabel) ▾'
+                        : '${switch (_selectedEngine) {
+                            'agy' => '🐝 ',
+                            'codex' => '⚡ ',
+                            'opencode' => '🧩 ',
+                            'claude' => '💻 ',
+                            'gemini' => '✨ ',
+                            'qwen' => '🌐 ',
+                            _ => '🔌 ',
+                          }}${widget.snapshot?.engineDisplayName(_selectedEngine) ?? EngineRegistryEntry.fallbackName(_selectedEngine)} ▾',
                     highlighted: true,
                     onTap: () => _showEnginePickerSheet(engLabel),
                   ),
+                  if (widget.onOpenRoutines != null)
+                    _QuickChip(
+                      label: widget.routinesPausedAll
+                          ? '⏰ 定时(暂停)'
+                          : (widget.activeRoutinesCount != null &&
+                                  widget.activeRoutinesCount! > 0
+                              ? '⏰ 定时 (${widget.activeRoutinesCount})'
+                              : '⏰ 定时'),
+                      onTap: widget.onOpenRoutines!,
+                    ),
                   _QuickChip(
                     label: '✨ 巡检简报',
                     disabled: isRunning,
@@ -942,6 +1025,74 @@ class _AssistantTabState extends State<AssistantTab> {
                 ],
               ),
             ),
+
+            // 活跃任务完成监听条（WatchersStrip）
+            if (_watchers.isNotEmpty)
+              Container(
+                width: double.infinity,
+                margin: const EdgeInsets.fromLTRB(12, 2, 12, 4),
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                decoration: BoxDecoration(
+                  color: MobileTheme.indigoBg,
+                  borderRadius: BorderRadius.circular(11),
+                  border: Border.all(color: MobileTheme.indigoBorder),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    for (var i = 0; i < _watchers.length; i++) ...[
+                      if (i > 0)
+                        Divider(
+                          height: 8,
+                          color: MobileTheme.indigoBorder.withValues(alpha: 0.5),
+                        ),
+                      Row(
+                        children: [
+                          Icon(
+                            Icons.visibility_rounded,
+                            size: 14,
+                            color: MobileTheme.indigo,
+                          ),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              '盯盘中：${_watchers[i].displaySource} · ${_watchers[i].actionSummary}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                                color: MobileTheme.text,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 4),
+                          InkWell(
+                            borderRadius: BorderRadius.circular(999),
+                            onTap: _cancellingWatcherIds.contains(_watchers[i].id)
+                                ? null
+                                : () => _cancelWatcher(_watchers[i]),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 6, vertical: 2),
+                              child: Text(
+                                _cancellingWatcherIds.contains(_watchers[i].id)
+                                    ? '…'
+                                    : '取消',
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: MobileTheme.coral,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ],
+                ),
+              ),
 
             // 倒序防白屏消息列表
             Expanded(

@@ -1739,11 +1739,8 @@ class _NewOrAdoptSheetState extends State<_NewOrAdoptSheet> {
     }
 
     final modes = _modesFor(eng);
-    final preferredMode = switch (eng) {
-      'opencode' => 'build',
-      'kiro' => 'vibe',
-      _ => 'auto',
-    };
+    final preferredMode = _snap?.defaultModeForEngine(eng) ??
+        EngineRegistryEntry.fallbackDefaultMode(eng);
     if (modes.any((m) => m.id == preferredMode)) {
       _selectedMode = preferredMode;
     } else if (modes.isNotEmpty) {
@@ -1752,13 +1749,19 @@ class _NewOrAdoptSheetState extends State<_NewOrAdoptSheet> {
       _selectedMode = preferredMode;
     }
 
-    if (eng == 'codex') {
+    final efforts = _effortsFor(eng);
+    if (efforts.isNotEmpty) {
       final activeModelObj = models
-          .where((m) => m.id == _selectedModel)
-          .firstOrNull ??
+              .where((m) => m.id == _selectedModel)
+              .firstOrNull ??
           (models.isNotEmpty ? models.first : null);
       final defEffort = activeModelObj?.defaultEffort ?? '';
-      _selectedEffort = defEffort.isNotEmpty ? defEffort : 'medium';
+      if (defEffort.isNotEmpty && efforts.contains(defEffort)) {
+        _selectedEffort = defEffort;
+      } else if (!efforts.contains(_selectedEffort)) {
+        _selectedEffort =
+            efforts.contains('medium') ? 'medium' : efforts.first;
+      }
     }
   }
 
@@ -1838,11 +1841,9 @@ class _NewOrAdoptSheetState extends State<_NewOrAdoptSheet> {
     if (picked != null && mounted) {
       setState(() {
         _selectedModel = picked;
-        if (_engine == 'codex') {
-          final obj = latestModels.where((m) => m.id == picked).firstOrNull;
-          if (obj != null && obj.defaultEffort.isNotEmpty) {
-            _selectedEffort = obj.defaultEffort;
-          }
+        final obj = latestModels.where((m) => m.id == picked).firstOrNull;
+        if (obj != null && obj.defaultEffort.isNotEmpty) {
+          _selectedEffort = obj.defaultEffort;
         }
       });
     }
@@ -1852,13 +1853,14 @@ class _NewOrAdoptSheetState extends State<_NewOrAdoptSheet> {
     if (_submitting) return;
     setState(() => _submitting = true);
     try {
+      final efforts = _effortsFor(_engine);
       final workId = await widget.api.createManagedSession(
         engine: _engine,
         cwd: _cwdCtrl.text.trim(),
         title: _titleCtrl.text.trim(),
         model: _selectedModel.isNotEmpty ? _selectedModel : null,
         mode: _selectedMode,
-        reasoningEffort: _engine == 'codex' ? _selectedEffort : null,
+        reasoningEffort: efforts.isNotEmpty ? _selectedEffort : null,
         prompt: _promptCtrl.text.trim(),
         autoApprove: _autoApprove,
       );
@@ -1883,28 +1885,39 @@ class _NewOrAdoptSheetState extends State<_NewOrAdoptSheet> {
     }
   }
 
-  String _engineName(String eng) => switch (eng) {
-        'codex' => 'Codex',
-        'opencode' => 'OpenCode',
-        'kiro' => 'Kiro',
-        _ => 'agy',
-      };
+  String _engineName(String eng) =>
+      _snap?.engineDisplayName(eng) ?? EngineRegistryEntry.fallbackName(eng);
 
-  bool _engineAlive(String eng) => switch (eng) {
-        'codex' => _snap?.codexAlive ?? false,
-        'opencode' => _snap?.opencodeAlive ?? false,
-        'kiro' => _snap?.kiroAlive ?? false,
-        _ => _snap?.acpAlive ?? false,
-      };
+  bool _engineAlive(String eng) {
+    final reg = _snap?.engines[eng.toLowerCase()];
+    if (reg != null) return reg.alive;
+    return switch (eng.toLowerCase()) {
+      'codex' => _snap?.codexAlive ?? false,
+      'opencode' => _snap?.opencodeAlive ?? false,
+      'kiro' => _snap?.kiroAlive ?? false,
+      'agy' => _snap?.acpAlive ?? false,
+      _ => false,
+    };
+  }
 
-  List<String> _codexEfforts() {
-    final models = _modelsFor('codex');
-    final active = models.where((m) => m.id == _selectedModel).firstOrNull ??
-        (models.isNotEmpty ? models.first : null);
-    if (active != null && active.efforts.isNotEmpty) {
-      return active.efforts;
+  List<String> _effortsFor(String eng) {
+    final snapEfforts = _snap?.effortsForEngine(
+      eng,
+      modelId: _selectedModel.isNotEmpty ? _selectedModel : null,
+    );
+    if (snapEfforts != null && snapEfforts.isNotEmpty) {
+      return snapEfforts.map((e) => e.id).toList(growable: false);
     }
-    return const <String>['low', 'medium', 'high', 'xhigh'];
+    if (eng == 'codex') {
+      final models = _modelsFor('codex');
+      final active = models.where((m) => m.id == _selectedModel).firstOrNull ??
+          (models.isNotEmpty ? models.first : null);
+      if (active != null && active.efforts.isNotEmpty) {
+        return active.efforts;
+      }
+      return const <String>['low', 'medium', 'high', 'xhigh'];
+    }
+    return const <String>[];
   }
 
   String _shortModeLabel(CatalogOption m) {
@@ -1937,9 +1950,17 @@ class _NewOrAdoptSheetState extends State<_NewOrAdoptSheet> {
   Widget build(BuildContext context) {
     MobileTheme.watch(context);
     final bottomInset = MediaQuery.of(context).viewInsets.bottom;
-    final engines = <String>['agy', 'codex', 'opencode'];
-    if (_snap?.kiroAvailable == true || _snap?.kiroAlive == true) {
-      engines.add('kiro');
+    final dynamicEngines = _snap?.workSessionEngines() ?? const <EngineRegistryEntry>[];
+    final engines = dynamicEngines.isNotEmpty
+        ? dynamicEngines.map((e) => e.id).toList(growable: false)
+        : <String>[
+            'agy',
+            'codex',
+            'opencode',
+            if (_snap?.kiroAvailable == true || _snap?.kiroAlive == true) 'kiro',
+          ];
+    if (!engines.contains(_engine) && engines.isNotEmpty) {
+      _engine = engines.first;
     }
 
     final models = _modelsFor(_engine);
@@ -2106,85 +2127,64 @@ class _NewOrAdoptSheetState extends State<_NewOrAdoptSheet> {
     required List<CatalogOption> modes,
     required String selectedModelDisplay,
   }) {
-    final efforts = _engine == 'codex' ? _codexEfforts() : const <String>[];
+    final efforts = _effortsFor(_engine);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        // 1. 选择引擎（一行等宽卡片）
+        // 1. 选择引擎（自适应多引擎宫格卡片，支持动态注册的 Claude / Gemini / Qwen 等）
         _FormSectionLabel(title: '选择引擎'),
-        Row(
+        Wrap(
+          spacing: 7,
+          runSpacing: 7,
           children: engines.map((eng) {
             final selected = _engine == eng;
             final alive = _engineAlive(eng);
-            return Expanded(
-              child: Padding(
-                padding: EdgeInsets.only(
-                  right: eng == engines.last ? 0 : 7,
+            return GestureDetector(
+              onTap: () {
+                if (_engine == eng) return;
+                setState(() {
+                  _engine = eng;
+                  _syncDefaultsForEngine(eng, keepModelIfValid: false);
+                });
+              },
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 160),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 9.5,
                 ),
-                child: GestureDetector(
-                  onTap: () {
-                    if (_engine == eng) return;
-                    setState(() {
-                      _engine = eng;
-                      _syncDefaultsForEngine(eng, keepModelIfValid: false);
-                    });
-                  },
-                  child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 160),
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 6,
-                      vertical: 10,
-                    ),
-                    decoration: BoxDecoration(
-                      color: selected ? MobileTheme.accentBg : MobileTheme.bgCard,
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(
-                        color: selected
-                            ? MobileTheme.accent
-                            : MobileTheme.border,
-                        width: selected ? 1.6 : 0.9,
+                decoration: BoxDecoration(
+                  color: selected ? MobileTheme.accentBg : MobileTheme.bgCard,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(
+                    color: selected ? MobileTheme.accent : MobileTheme.border,
+                    width: selected ? 1.6 : 0.9,
+                  ),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Container(
+                      width: 6.5,
+                      height: 6.5,
+                      decoration: BoxDecoration(
+                        color: alive
+                            ? MobileTheme.jade
+                            : MobileTheme.textMuted.withValues(alpha: 0.45),
+                        shape: BoxShape.circle,
                       ),
                     ),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Container(
-                              width: 6,
-                              height: 6,
-                              decoration: BoxDecoration(
-                                color: alive
-                                    ? MobileTheme.jade
-                                    : MobileTheme.textMuted
-                                        .withValues(alpha: 0.45),
-                                shape: BoxShape.circle,
-                              ),
-                            ),
-                            const SizedBox(width: 4),
-                            Flexible(
-                              child: Text(
-                                _engineName(eng),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontSize: 12.5,
-                                  fontWeight: selected
-                                      ? FontWeight.w700
-                                      : FontWeight.w600,
-                                  color: selected
-                                      ? MobileTheme.accent
-                                      : MobileTheme.text,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ],
+                    const SizedBox(width: 5.5),
+                    Text(
+                      _engineName(eng),
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight:
+                            selected ? FontWeight.w700 : FontWeight.w600,
+                        color: selected ? MobileTheme.accent : MobileTheme.text,
+                      ),
                     ),
-                  ),
+                  ],
                 ),
               ),
             );
@@ -2319,8 +2319,8 @@ class _NewOrAdoptSheetState extends State<_NewOrAdoptSheet> {
               ),
             ),
 
-            // Codex 推理力度行
-            if (_engine == 'codex' && efforts.isNotEmpty) ...[
+            // 推理力度行（支持 Codex / agy / Claude 等任意提供 efforts 的引擎）
+            if (efforts.isNotEmpty) ...[
               Divider(
                 height: 0.6,
                 thickness: 0.6,

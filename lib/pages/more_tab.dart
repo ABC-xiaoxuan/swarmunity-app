@@ -10,6 +10,7 @@ import '../models/node_config.dart';
 import '../models/pet_models.dart';
 import '../models/style_mirror_models.dart';
 import '../models/swarm_models.dart';
+import '../models/v170_models.dart';
 import '../widgets/apple_badge.dart';
 
 class MoreTab extends StatelessWidget {
@@ -36,6 +37,12 @@ class MoreTab extends StatelessWidget {
     this.nodePlugins = const <PluginRecord>[],
     this.onOpenPluginManager,
     this.onOpenStandalonePlugin,
+    this.onOpenEngineSettings,
+    this.onOpenServerOps,
+    this.onOpenRoutines,
+    this.daemonDrain,
+    this.activeRoutinesCount,
+    this.routinesPausedAll = false,
     this.batteryExempt,
     this.onOpenBatteryGuide,
     this.cacheSizeLabel,
@@ -75,6 +82,12 @@ class MoreTab extends StatelessWidget {
   final List<PluginRecord> nodePlugins;
   final VoidCallback? onOpenPluginManager;
   final void Function(PluginRecord plugin)? onOpenStandalonePlugin;
+  final VoidCallback? onOpenEngineSettings;
+  final VoidCallback? onOpenServerOps;
+  final VoidCallback? onOpenRoutines;
+  final DaemonDrainState? daemonDrain;
+  final int? activeRoutinesCount;
+  final bool routinesPausedAll;
   final bool? batteryExempt;
   final VoidCallback? onOpenBatteryGuide;
   final String? cacheSizeLabel;
@@ -168,6 +181,26 @@ class MoreTab extends StatelessWidget {
       return '节点 $enabledNode 个运行 · 市场';
     }
     return '本地 ${pluginPrefs.enabledCount}/3 · 官方市场';
+  }
+
+  String _enginesSummaryLine() {
+    final list = snapshot?.allEngines ?? const <EngineRegistryEntry>[];
+    if (list.isEmpty) return '开关各对话引擎与 OpenCode 自定义接口商';
+    final alive = list.where((e) => e.alive).length;
+    final enabled = list.where((e) => e.enabled).length;
+    return '已启用 $enabled/${list.length} 个引擎 · $alive 个常驻运行';
+  }
+
+  String _serverOpsSummaryLine() {
+    final dr = daemonDrain;
+    if (dr?.isRestarting == true) return '3722 后台正在重启中…';
+    if (dr?.isCountdown == true) {
+      return '全员空闲，${dr!.remainingCountdownSec}s 后自动重启 3722';
+    }
+    if (dr?.armed == true) {
+      return '已预约重启 · 等待 ${dr!.busyCount} 个运行中任务';
+    }
+    return '服务端更新、热重载 3721、预约重启与会话瘦身';
   }
 
   @override
@@ -278,6 +311,64 @@ class MoreTab extends StatelessWidget {
           if (onOpenStandalonePlugin != null && quickPlugins.isNotEmpty) ...[
             const SizedBox(height: 16),
             _buildQuickPluginsCard(quickPlugins),
+          ],
+
+          // ── 分组 0：办公机引擎、定时提醒与服务维护（v1.17.0 原生控制台）──
+          if (onOpenEngineSettings != null ||
+              onOpenRoutines != null ||
+              onOpenServerOps != null) ...[
+            const SizedBox(height: 20),
+            const _SectionHeader(title: '办公机与自动化'),
+            _InsetGroup(
+              children: [
+                if (onOpenEngineSettings != null) ...[
+                  _SettingsRow(
+                    icon: Icons.memory_rounded,
+                    iconBg: const Color(0xFF007AFF),
+                    title: '引擎与模型管理',
+                    subtitle: _enginesSummaryLine(),
+                    onTap: onOpenEngineSettings,
+                  ),
+                ],
+                if (onOpenRoutines != null) ...[
+                  if (onOpenEngineSettings != null) _InsetDivider(),
+                  _SettingsRow(
+                    icon: Icons.alarm_rounded,
+                    iconBg: const Color(0xFFFF9500),
+                    title: '定时提醒与巡检',
+                    subtitle: routinesPausedAll
+                        ? '已全局暂停全部定时计划'
+                        : '管理办公机一次性提醒与周期例程',
+                    trailingValue: routinesPausedAll
+                        ? '已暂停'
+                        : (activeRoutinesCount != null
+                            ? '$activeRoutinesCount 启用'
+                            : null),
+                    trailingValueColor: routinesPausedAll
+                        ? MobileTheme.amber
+                        : MobileTheme.jade,
+                    onTap: onOpenRoutines,
+                  ),
+                ],
+                if (onOpenServerOps != null) ...[
+                  if (onOpenEngineSettings != null || onOpenRoutines != null)
+                    _InsetDivider(),
+                  _SettingsRow(
+                    icon: Icons.dns_rounded,
+                    iconBg: const Color(0xFF5856D6),
+                    title: '电脑端服务维护',
+                    subtitle: _serverOpsSummaryLine(),
+                    trailingValue: daemonDrain?.isRestarting == true
+                        ? '重启中'
+                        : daemonDrain?.armed == true
+                            ? '已预约重启'
+                            : null,
+                    trailingValueColor: MobileTheme.amber,
+                    onTap: onOpenServerOps,
+                  ),
+                ],
+              ],
+            ),
           ],
 
           const SizedBox(height: 20),

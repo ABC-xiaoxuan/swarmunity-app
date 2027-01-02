@@ -414,6 +414,9 @@ class MobileTheme {
       'codex' => jade,
       'opencode' => openCode,
       'kiro' => indigo,
+      'claude' => const Color(0xFFD97706),
+      'gemini' => const Color(0xFF0284C7),
+      'qwen' => const Color(0xFF9333EA),
       'manual' => textSoft,
       _ => amber,
     };
@@ -424,6 +427,9 @@ class MobileTheme {
       'codex' => jadeBg,
       'opencode' => openCodeBg,
       'kiro' => indigoBg,
+      'claude' => const Color(0xFFD97706).withValues(alpha: 0.13),
+      'gemini' => const Color(0xFF0284C7).withValues(alpha: 0.13),
+      'qwen' => const Color(0xFF9333EA).withValues(alpha: 0.13),
       'manual' => bgSubtle,
       _ => amberBg,
     };

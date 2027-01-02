@@ -21,6 +21,7 @@ import '../models/node_config.dart';
 import '../models/pet_models.dart';
 import '../models/style_mirror_models.dart';
 import '../models/swarm_models.dart';
+import '../models/v170_models.dart';
 import '../widgets/floating_spirit_pet.dart';
 import '../widgets/mobile_bottom_dock.dart';
 import '../widgets/ota_update_sheet.dart';
@@ -28,11 +29,14 @@ import '../widgets/top_toast.dart';
 import 'a2a_inbox_page.dart';
 import 'assistant_tab.dart';
 import 'collab_room_page.dart';
+import 'engine_settings_page.dart';
 import 'more_tab.dart';
 import 'pet_weather_sheet.dart';
 import 'plugin_manager_page.dart';
 import 'plugin_standalone_page.dart';
 import 'radar_tab.dart';
+import 'routines_page.dart';
+import 'server_ops_page.dart';
 import 'session_detail_page.dart';
 import 'style_mirror_page.dart';
 import 'usage_receipt_sheet.dart';
@@ -123,6 +127,12 @@ class _NativeShellPageState extends State<NativeShellPage>
   bool _otaAutoCheck = true;
   bool _checkingOta = false;
 
+  // v1.17.0：预约排空重启（3722）与定时提醒轻量摘要
+  DaemonDrainState? _daemonDrain;
+  Timer? _drainPollTimer;
+  int? _activeRoutinesCount;
+  bool _routinesPausedAll = false;
+
   bool _seededInitialAlerts = false;
   final Set<String> _seenAlertIds = <String>{};
   String? _activeDetailWorkId;
@@ -167,6 +177,7 @@ class _NativeShellPageState extends State<NativeShellPage>
     _petTransientTimer?.cancel();
     _bgHandoffTimer?.cancel();
     _a2aPollTimer?.cancel();
+    _drainPollTimer?.cancel();
     _workbenchScrollCtrl.dispose();
     _assistantShareNotifier.dispose();
     _petScheduler.dispose();
@@ -322,6 +333,8 @@ class _NativeShellPageState extends State<NativeShellPage>
     _startA2APolling();
     unawaited(_loadRadar());
     unawaited(_loadNodePlugins());
+    unawaited(_loadDaemonDrain());
+    unawaited(_loadRoutinesSummary());
     unawaited(_refreshBatteryStatus());
     unawaited(_refreshCacheStats());
     if (pluginPrefs.styleMirrorEnabled) {
@@ -1691,6 +1704,14 @@ class _NativeShellPageState extends State<NativeShellPage>
             if (mounted) setState(() => _predictions = map);
           },
           initialCollabInfo: _collabMap[workId],
+          onOpenSessionById: (nextWorkId) {
+            unawaited(
+              Future<void>.delayed(
+                Duration.zero,
+                () => _openSessionById(nextWorkId),
+              ),
+            );
+          },
           onCollabUpdated: (info) {
             if (!mounted) return;
             setState(() {
@@ -1709,6 +1730,170 @@ class _NativeShellPageState extends State<NativeShellPage>
     if (_activeDetailWorkId == workId) {
       _activeDetailWorkId = null;
     }
+  }
+
+  Future<void> _loadDaemonDrain() async {
+    try {
+      final dr = await _api.fetchDaemonDrain();
+      if (!mounted) return;
+      _applyDaemonDrain(dr);
+    } catch (_) {}
+  }
+
+  void _applyDaemonDrain(DaemonDrainState dr) {
+    setState(() => _daemonDrain = dr);
+    if (dr.isActive) {
+      _drainPollTimer ??= Timer.periodic(const Duration(seconds: 3), (_) {
+        unawaited(_loadDaemonDrain());
+      });
+    } else {
+      _drainPollTimer?.cancel();
+      _drainPollTimer = null;
+    }
+  }
+
+  Future<void> _cancelDrainQuick() async {
+    try {
+      final next = await _api.cancelDaemonDrain();
+      if (!mounted) return;
+      _applyDaemonDrain(next);
+      _showSnack('已取消预约重启 3722');
+    } catch (e) {
+      _showSnack('取消失败：$e', isError: true);
+    }
+  }
+
+  Future<void> _loadRoutinesSummary() async {
+    try {
+      final st = await _api.fetchRoutines(includeDone: false);
+      if (!mounted) return;
+      setState(() {
+        _activeRoutinesCount = st.activeCount;
+        _routinesPausedAll = st.pausedAll;
+      });
+    } catch (_) {}
+  }
+
+  Future<void> _openEngineSettings() async {
+    await _pushSubRoute<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => EngineSettingsPage(
+          api: _api,
+          snapshot: _snapshot,
+          onJumpToAssistant: () {
+            if (!mounted) return;
+            setState(() {
+              _mountedTabs.add(2);
+              _tabIndex = 2;
+            });
+          },
+          onEngineChanged: () => unawaited(_refreshSnapshot()),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _openServerOps() async {
+    await _pushSubRoute<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => ServerOpsPage(
+          api: _api,
+          initialDrain: _daemonDrain,
+          onDrainChanged: (dr) {
+            if (mounted) _applyDaemonDrain(dr);
+          },
+          onOpenSession: (wid) {
+            unawaited(
+              Future<void>.delayed(
+                Duration.zero,
+                () => _openSessionById(wid),
+              ),
+            );
+          },
+        ),
+      ),
+    );
+  }
+
+  Future<void> _openRoutines() async {
+    await _pushSubRoute<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => RoutinesPage(
+          api: _api,
+          onStateChanged: (st) {
+            if (!mounted) return;
+            setState(() {
+              _activeRoutinesCount = st.activeCount;
+              _routinesPausedAll = st.pausedAll;
+            });
+          },
+        ),
+      ),
+    );
+  }
+
+  Widget _buildDrainStatusBanner(DaemonDrainState dr) {
+    final text = dr.isRestarting
+        ? '3722 正在自动重启，请稍候恢复连接…'
+        : dr.isCountdown
+            ? '全员空闲，${dr.remainingCountdownSec}s 后自动重启 3722…'
+            : '已预约跑完重启 · 等 ${dr.busyCount} 个任务${dr.queuedCount > 0 ? ' + ${dr.queuedCount} 排队' : ''}';
+    return Material(
+      color: MobileTheme.amberBg,
+      child: SafeArea(
+        bottom: false,
+        child: Container(
+          width: double.infinity,
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+          decoration: BoxDecoration(
+            border: Border(
+              bottom: BorderSide(color: MobileTheme.amberBorder),
+            ),
+          ),
+          child: Row(
+            children: [
+              Icon(
+                dr.isRestarting
+                    ? Icons.autorenew_rounded
+                    : Icons.schedule_rounded,
+                size: 15,
+                color: MobileTheme.amber,
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  text,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                    color: MobileTheme.amber,
+                  ),
+                ),
+              ),
+              if (!dr.isRestarting)
+                InkWell(
+                  borderRadius: BorderRadius.circular(999),
+                  onTap: _cancelDrainQuick,
+                  child: Padding(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                    child: Text(
+                      '取消预约',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w700,
+                        color: MobileTheme.coral,
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 
   Future<VoiceCallResult?> _openVoiceCall() {
@@ -1800,9 +1985,14 @@ class _NativeShellPageState extends State<NativeShellPage>
         ),
         child: Scaffold(
           backgroundColor: MobileTheme.bg,
-          body: Stack(
+          body: Column(
             children: [
-              IndexedStack(
+              if (_daemonDrain?.isActive == true)
+                _buildDrainStatusBanner(_daemonDrain!),
+              Expanded(
+                child: Stack(
+                  children: [
+                    IndexedStack(
                 index: _tabIndex,
                 children: [
                   WorkbenchTab(
@@ -1866,6 +2056,10 @@ class _NativeShellPageState extends State<NativeShellPage>
                           storage: widget.storage,
                           incomingShareNotifier: _assistantShareNotifier,
                           isActive: _tabIndex == 2 && _activeSubRoutes == 0,
+                          snapshot: _snapshot,
+                          onOpenRoutines: _openRoutines,
+                          activeRoutinesCount: _activeRoutinesCount,
+                          routinesPausedAll: _routinesPausedAll,
                           onOpenStyleMirror: _pluginPrefs.styleMirrorEnabled
                               ? _openStyleMirror
                               : null,
@@ -1903,6 +2097,12 @@ class _NativeShellPageState extends State<NativeShellPage>
                           nodePlugins: _nodePlugins,
                           onOpenPluginManager: _openPluginManager,
                           onOpenStandalonePlugin: _openStandalonePlugin,
+                          onOpenEngineSettings: _openEngineSettings,
+                          onOpenServerOps: _openServerOps,
+                          onOpenRoutines: _openRoutines,
+                          daemonDrain: _daemonDrain,
+                          activeRoutinesCount: _activeRoutinesCount,
+                          routinesPausedAll: _routinesPausedAll,
                           batteryExempt: _batteryExempt,
                           onOpenBatteryGuide: _openBatteryKeepAliveSheet,
                           cacheSizeLabel: _cacheStats != null
@@ -1952,6 +2152,9 @@ class _NativeShellPageState extends State<NativeShellPage>
                   onTapOpenSheet: _openPetSheet,
                   onDoubleTapPat: _patPetQuick,
                 ),
+            ],
+          ),
+              ),
             ],
           ),
           bottomNavigationBar: MobileBottomDock(

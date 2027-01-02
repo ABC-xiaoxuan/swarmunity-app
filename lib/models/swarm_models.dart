@@ -71,6 +71,218 @@ class IdeaItem {
   }
 }
 
+class EngineCapabilities {
+  const EngineCapabilities({
+    this.supportsFork = false,
+    this.supportsRollback = false,
+    this.supportsSteer = false,
+    this.supportsGoal = false,
+    this.supportsEffort = false,
+    this.supportsAutoApprove = true,
+  });
+
+  final bool supportsFork;
+  final bool supportsRollback;
+  final bool supportsSteer;
+  final bool supportsGoal;
+  final bool supportsEffort;
+  final bool supportsAutoApprove;
+
+  factory EngineCapabilities.fromJson(
+    Map<String, dynamic> json, {
+    String engineId = '',
+  }) {
+    final e = engineId.toLowerCase();
+    return EngineCapabilities(
+      supportsFork: json['supports_fork'] == true ||
+          json['fork'] == true ||
+          (json.isEmpty && (e == 'codex' || e == 'agy')),
+      supportsRollback: json['supports_rollback'] == true ||
+          json['rollback'] == true ||
+          (json.isEmpty && (e == 'codex' || e == 'agy')),
+      supportsSteer: json['supports_steer'] == true ||
+          json['steer'] == true ||
+          json['supports_queue_steer'] == true ||
+          (json.isEmpty && e != 'manual'),
+      supportsGoal: json['supports_goal'] == true ||
+          json['goal'] == true ||
+          (json.isEmpty && e == 'codex'),
+      supportsEffort: json['supports_effort'] == true ||
+          json['reasoning_effort'] == true ||
+          (json.isEmpty && (e == 'codex' || e == 'agy' || e == 'claude')),
+      supportsAutoApprove: json['supports_auto_approve'] != false,
+    );
+  }
+}
+
+class EngineRegistryEntry {
+  const EngineRegistryEntry({
+    required this.id,
+    required this.name,
+    this.protocol = 'acp',
+    this.enabled = true,
+    this.installed = false,
+    this.available = false,
+    this.alive = false,
+    this.pid,
+    this.error = '',
+    this.defaultMode = 'auto',
+    this.icon = 'plug',
+    this.descZh = '',
+    this.supportsWorkSession = true,
+    this.supportsAssistant = false,
+    this.supportsUsageMonitor = false,
+    this.requiresInstalledForPicker = false,
+    this.models = const <CatalogOption>[],
+    this.modes = const <CatalogOption>[],
+    this.efforts = const <CatalogOption>[],
+    this.capabilities = const EngineCapabilities(),
+    this.totalSessions = 0,
+    this.activeSessions = 0,
+    this.runningSessions = 0,
+  });
+
+  final String id;
+  final String name;
+  final String protocol;
+  final bool enabled;
+  final bool installed;
+  final bool available;
+  final bool alive;
+  final int? pid;
+  final String error;
+  final String defaultMode;
+  final String icon;
+  final String descZh;
+  final bool supportsWorkSession;
+  final bool supportsAssistant;
+  final bool supportsUsageMonitor;
+  final bool requiresInstalledForPicker;
+  final List<CatalogOption> models;
+  final List<CatalogOption> modes;
+  final List<CatalogOption> efforts;
+  final EngineCapabilities capabilities;
+  final int totalSessions;
+  final int activeSessions;
+  final int runningSessions;
+
+  bool get visibleInWorkPicker =>
+      supportsWorkSession &&
+      enabled &&
+      (!requiresInstalledForPicker || installed || alive || totalSessions > 0);
+
+  static String fallbackName(String engine) => switch (engine.toLowerCase()) {
+        'agy' => 'agy',
+        'codex' => 'Codex',
+        'opencode' => 'OpenCode',
+        'kiro' => 'Kiro',
+        'claude' => 'Claude Code',
+        'gemini' => 'Gemini CLI',
+        'qwen' => 'Qwen Code',
+        'manual' => '手动卡',
+        _ => engine,
+      };
+
+  static String fallbackDefaultMode(String engine) =>
+      switch (engine.toLowerCase()) {
+        'opencode' => 'build',
+        'kiro' => 'vibe',
+        'gemini' => 'default',
+        'qwen' => 'default',
+        _ => 'auto',
+      };
+
+  factory EngineRegistryEntry.fromJson(String key, Map<String, dynamic> json) {
+    final id = ((json['id'] as String?)?.trim().isNotEmpty == true)
+        ? (json['id'] as String).trim().toLowerCase()
+        : key.trim().toLowerCase();
+    final sessions = json['sessions'] is Map
+        ? _asStringMap(json['sessions'] as Map)
+        : const <String, dynamic>{};
+    final capMap = json['capabilities'] is Map
+        ? _asStringMap(json['capabilities'] as Map)
+        : const <String, dynamic>{};
+    return EngineRegistryEntry(
+      id: id,
+      name: ((json['name'] as String?)?.trim().isNotEmpty == true)
+          ? (json['name'] as String).trim()
+          : fallbackName(id),
+      protocol: (json['protocol'] as String?)?.trim() ?? 'acp',
+      enabled: json['enabled'] != false,
+      installed: json['installed'] == true,
+      available: json['available'] == true,
+      alive: json['alive'] == true,
+      pid: (json['pid'] as num?)?.toInt(),
+      error: (json['error'] as String?)?.trim() ?? '',
+      defaultMode: ((json['default_mode'] as String?)?.trim().isNotEmpty == true)
+          ? (json['default_mode'] as String).trim()
+          : fallbackDefaultMode(id),
+      icon: (json['icon'] as String?)?.trim() ?? 'plug',
+      descZh: (json['desc_zh'] as String?)?.trim() ?? '',
+      supportsWorkSession: json['supports_work_session'] != false,
+      supportsAssistant: json['supports_assistant'] == true,
+      supportsUsageMonitor: json['supports_usage_monitor'] == true,
+      requiresInstalledForPicker: json['requires_installed_for_picker'] == true,
+      models: _parseCatalog(json['models']),
+      modes: _parseCatalog(json['modes']),
+      efforts: _parseCatalog(json['efforts']),
+      capabilities: EngineCapabilities.fromJson(capMap, engineId: id),
+      totalSessions: (sessions['total'] as num?)?.toInt() ?? 0,
+      activeSessions: (sessions['active'] as num?)?.toInt() ?? 0,
+      runningSessions: (sessions['running'] as num?)?.toInt() ?? 0,
+    );
+  }
+}
+
+class CodexGoalState {
+  const CodexGoalState({
+    required this.objective,
+    this.status = 'active',
+    this.tokenBudget,
+    this.tokensUsed = 0,
+    this.timeUsedSeconds = 0,
+  });
+
+  final String objective;
+  final String status; // active | paused | completed | cancelled
+  final int? tokenBudget;
+  final int tokensUsed;
+  final int timeUsedSeconds;
+
+  double? get progressRatio {
+    final b = tokenBudget;
+    if (b == null || b <= 0) return null;
+    return (tokensUsed / b).clamp(0.0, 1.0);
+  }
+
+  String get statusLabel => switch (status) {
+        'active' => '进行中',
+        'paused' => '已暂停',
+        'completed' => '已完成',
+        'cancelled' => '已取消',
+        _ => status,
+      };
+
+  factory CodexGoalState.fromJson(Map<String, dynamic> json) {
+    final rawBudget = json['token_budget'] ?? json['tokenBudget'];
+    final parsedBudget =
+        rawBudget is num && rawBudget > 0 ? rawBudget.toInt() : null;
+    return CodexGoalState(
+      objective: (json['objective'] as String?)?.trim() ?? '',
+      status: (json['status'] as String?)?.trim().isNotEmpty == true
+          ? (json['status'] as String).trim()
+          : 'active',
+      tokenBudget: parsedBudget,
+      tokensUsed:
+          ((json['tokens_used'] ?? json['tokensUsed']) as num?)?.toInt() ?? 0,
+      timeUsedSeconds: ((json['time_used_seconds'] ??
+                  json['timeUsedSeconds']) as num?)
+              ?.toInt() ??
+          0,
+    );
+  }
+}
+
 class DashboardSnapshot {
   const DashboardSnapshot({
     required this.generatedAt,
@@ -85,12 +297,17 @@ class DashboardSnapshot {
     this.kiroAvailable = false,
     this.availableModels = const <CatalogOption>[],
     this.availableModes = const <CatalogOption>[],
+    this.availableEfforts = const <CatalogOption>[],
     this.codexModels = const <CatalogOption>[],
     this.codexModes = const <CatalogOption>[],
     this.opencodeModels = const <CatalogOption>[],
     this.opencodeModes = const <CatalogOption>[],
+    this.opencodeEfforts = const <CatalogOption>[],
     this.kiroModels = const <CatalogOption>[],
     this.kiroModes = const <CatalogOption>[],
+    this.kiroEfforts = const <CatalogOption>[],
+    this.engines = const <String, EngineRegistryEntry>{},
+    this.engineCapabilities = const <String, EngineCapabilities>{},
     this.counts = const <String, int>{},
     this.items = const <ManagedWorkItem>[],
     this.projects = const <String>[],
@@ -109,32 +326,217 @@ class DashboardSnapshot {
   final bool kiroAvailable;
   final List<CatalogOption> availableModels;
   final List<CatalogOption> availableModes;
+  final List<CatalogOption> availableEfforts;
   final List<CatalogOption> codexModels;
   final List<CatalogOption> codexModes;
   final List<CatalogOption> opencodeModels;
   final List<CatalogOption> opencodeModes;
+  final List<CatalogOption> opencodeEfforts;
   final List<CatalogOption> kiroModels;
   final List<CatalogOption> kiroModes;
+  final List<CatalogOption> kiroEfforts;
+  final Map<String, EngineRegistryEntry> engines;
+  final Map<String, EngineCapabilities> engineCapabilities;
   final Map<String, int> counts;
   final List<ManagedWorkItem> items;
   final List<String> projects;
   final List<AlertEvent> recentAlerts;
 
+  static const List<String> _preferredOrder = <String>[
+    'agy',
+    'codex',
+    'claude',
+    'opencode',
+    'gemini',
+    'qwen',
+    'kiro',
+  ];
+
+  /// 兼容新旧服务端：优先读取 `snapshot.engines`，旧服务端回退到 4 引擎平铺字段。
+  List<EngineRegistryEntry> get allEngines {
+    if (engines.isNotEmpty) {
+      final out = <EngineRegistryEntry>[];
+      for (final id in _preferredOrder) {
+        final e = engines[id];
+        if (e != null) out.add(e);
+      }
+      final extra = engines.keys.where((k) => !_preferredOrder.contains(k)).toList()
+        ..sort();
+      for (final id in extra) {
+        out.add(engines[id]!);
+      }
+      return out;
+    }
+    return <EngineRegistryEntry>[
+      EngineRegistryEntry(
+        id: 'agy',
+        name: 'agy',
+        enabled: true,
+        installed: true,
+        available: true,
+        alive: acpAlive,
+        pid: acpPid,
+        defaultMode: 'auto',
+        supportsAssistant: true,
+        supportsUsageMonitor: true,
+        models: availableModels,
+        modes: availableModes,
+        efforts: availableEfforts,
+        capabilities: EngineCapabilities.fromJson(const {}, engineId: 'agy'),
+      ),
+      EngineRegistryEntry(
+        id: 'codex',
+        name: 'Codex',
+        protocol: 'codex_app_server',
+        enabled: true,
+        installed: true,
+        available: true,
+        alive: codexAlive,
+        pid: codexPid,
+        defaultMode: 'auto',
+        supportsAssistant: true,
+        supportsUsageMonitor: true,
+        models: codexModels,
+        modes: codexModes,
+        capabilities: EngineCapabilities.fromJson(const {}, engineId: 'codex'),
+      ),
+      EngineRegistryEntry(
+        id: 'opencode',
+        name: 'OpenCode',
+        enabled: true,
+        installed: true,
+        available: true,
+        alive: opencodeAlive,
+        pid: opencodePid,
+        defaultMode: 'build',
+        supportsAssistant: true,
+        models: opencodeModels,
+        modes: opencodeModes,
+        efforts: opencodeEfforts,
+        capabilities:
+            EngineCapabilities.fromJson(const {}, engineId: 'opencode'),
+      ),
+      EngineRegistryEntry(
+        id: 'kiro',
+        name: 'Kiro',
+        enabled: kiroAvailable || kiroAlive,
+        installed: kiroAvailable || kiroAlive,
+        available: kiroAvailable || kiroAlive,
+        alive: kiroAlive,
+        pid: kiroPid,
+        defaultMode: 'vibe',
+        requiresInstalledForPicker: true,
+        models: kiroModels,
+        modes: kiroModes,
+        efforts: kiroEfforts,
+        capabilities: EngineCapabilities.fromJson(const {}, engineId: 'kiro'),
+      ),
+    ];
+  }
+
+  List<EngineRegistryEntry> workSessionEngines() {
+    final list = allEngines.where((e) => e.visibleInWorkPicker).toList();
+    if (list.isNotEmpty) return list;
+    return allEngines.where((e) => e.supportsWorkSession).toList();
+  }
+
+  List<EngineRegistryEntry> assistantEngines() {
+    final list = allEngines
+        .where((e) => e.supportsAssistant && e.enabled)
+        .toList();
+    if (list.isNotEmpty) return list;
+    return allEngines
+        .where((e) => e.id == 'agy' || e.id == 'codex' || e.id == 'opencode')
+        .toList();
+  }
+
+  String engineDisplayName(String engine) {
+    final key = engine.trim().toLowerCase();
+    if (key.isEmpty) return 'agy';
+    final entry = engines[key];
+    if (entry != null && entry.name.isNotEmpty) return entry.name;
+    return EngineRegistryEntry.fallbackName(key);
+  }
+
+  String defaultModeForEngine(String engine) {
+    final key = engine.trim().toLowerCase();
+    final entry = engines[key];
+    if (entry != null && entry.defaultMode.isNotEmpty) return entry.defaultMode;
+    return EngineRegistryEntry.fallbackDefaultMode(key);
+  }
+
+  EngineCapabilities capabilitiesForEngine(String engine) {
+    final key = engine.trim().toLowerCase();
+    final entry = engines[key];
+    if (entry != null) return entry.capabilities;
+    final cap = engineCapabilities[key];
+    if (cap != null) return cap;
+    return EngineCapabilities.fromJson(const {}, engineId: key);
+  }
+
+  String pickAlternativeEngine(String currentEngine) {
+    final cur = currentEngine.trim().toLowerCase();
+    final candidates = workSessionEngines().where((e) => e.id != cur).toList();
+    for (final c in candidates) {
+      if (c.alive || c.available) return c.id;
+    }
+    if (candidates.isNotEmpty) return candidates.first.id;
+    return cur == 'codex' ? 'agy' : 'codex';
+  }
+
   List<CatalogOption> modelsForEngine(String engine) {
-    return switch (engine.toLowerCase()) {
+    final key = engine.trim().toLowerCase();
+    final reg = engines[key];
+    if (reg != null && reg.models.isNotEmpty) return reg.models;
+    return switch (key) {
       'codex' => codexModels,
       'opencode' => opencodeModels,
       'kiro' => kiroModels,
-      _ => availableModels,
+      'agy' => availableModels,
+      _ => const <CatalogOption>[],
     };
   }
 
   List<CatalogOption> modesForEngine(String engine) {
-    return switch (engine.toLowerCase()) {
+    final key = engine.trim().toLowerCase();
+    final reg = engines[key];
+    if (reg != null && reg.modes.isNotEmpty) return reg.modes;
+    return switch (key) {
       'codex' => codexModes,
       'opencode' => opencodeModes,
       'kiro' => kiroModes,
-      _ => availableModes,
+      'agy' => availableModes,
+      _ => const <CatalogOption>[],
+    };
+  }
+
+  List<CatalogOption> effortsForEngine(
+    String engine, {
+    String? modelId,
+    SwarmWorkerState? worker,
+  }) {
+    if (worker != null && worker.availableEfforts.isNotEmpty) {
+      return worker.availableEfforts;
+    }
+    final key = engine.trim().toLowerCase();
+    // Codex 等引擎常把 efforts 挂在每个模型条目上
+    final models = modelsForEngine(key);
+    if (modelId != null && modelId.trim().isNotEmpty) {
+      for (final m in models) {
+        if (m.id == modelId && m.efforts.isNotEmpty) {
+          return m.efforts
+              .map((e) => CatalogOption(id: e, label: e))
+              .toList(growable: false);
+        }
+      }
+    }
+    final reg = engines[key];
+    if (reg != null && reg.efforts.isNotEmpty) return reg.efforts;
+    return switch (key) {
+      'agy' => availableEfforts,
+      'opencode' => opencodeEfforts,
+      'kiro' => kiroEfforts,
+      _ => const <CatalogOption>[],
     };
   }
 
@@ -176,6 +578,30 @@ class DashboardSnapshot {
       }
     }
 
+    final enginesMap = <String, EngineRegistryEntry>{};
+    final rawEngines = json['engines'];
+    if (rawEngines is Map) {
+      rawEngines.forEach((k, v) {
+        if (v is Map) {
+          final entry =
+              EngineRegistryEntry.fromJson(k.toString(), _asStringMap(v));
+          if (entry.id.isNotEmpty) enginesMap[entry.id] = entry;
+        }
+      });
+    }
+
+    final capsMap = <String, EngineCapabilities>{};
+    final rawCaps = json['engine_capabilities'];
+    if (rawCaps is Map) {
+      rawCaps.forEach((k, v) {
+        if (v is Map) {
+          final key = k.toString().trim().toLowerCase();
+          capsMap[key] =
+              EngineCapabilities.fromJson(_asStringMap(v), engineId: key);
+        }
+      });
+    }
+
     return DashboardSnapshot(
       generatedAt: (json['generated_at'] as String?) ?? '',
       acpAlive: json['acp_alive'] == true,
@@ -189,12 +615,17 @@ class DashboardSnapshot {
       kiroAvailable: json['kiro_available'] == true,
       availableModels: _parseCatalog(json['available_models']),
       availableModes: _parseCatalog(json['available_modes']),
+      availableEfforts: _parseCatalog(json['available_efforts']),
       codexModels: _parseCatalog(json['codex_models']),
       codexModes: _parseCatalog(json['codex_modes']),
       opencodeModels: _parseCatalog(json['opencode_models']),
       opencodeModes: _parseCatalog(json['opencode_modes']),
+      opencodeEfforts: _parseCatalog(json['opencode_efforts']),
       kiroModels: _parseCatalog(json['kiro_models']),
       kiroModes: _parseCatalog(json['kiro_modes']),
+      kiroEfforts: _parseCatalog(json['kiro_efforts']),
+      engines: enginesMap,
+      engineCapabilities: capsMap,
       counts: counts,
       items: items,
       projects: projects,
@@ -319,13 +750,13 @@ class ManagedWorkItem {
 
   String get displayState => isHibernated ? 'hibernated' : state;
 
-  String get engineLabel => switch (sourceType.toLowerCase()) {
-        'codex' => 'Codex',
-        'opencode' => 'OpenCode',
-        'kiro' => 'Kiro',
-        'manual' => '手动卡',
-        _ => 'agy',
-      };
+  String get engineLabel => EngineRegistryEntry.fallbackName(sourceType);
+
+  String engineDisplayLabel(DashboardSnapshot? snap) {
+    if (isManual) return '手动卡';
+    if (snap != null) return snap.engineDisplayName(sourceType);
+    return engineLabel;
+  }
 
   String get stateLabel => switch (state) {
         'waiting_approval' => '等你批准',
@@ -426,12 +857,15 @@ class SwarmWorkerState {
     this.autoApprove = true,
     this.model,
     this.mode = 'auto',
+    this.reasoningEffort = '',
     this.availableModels = const <CatalogOption>[],
     this.availableModes = const <CatalogOption>[],
+    this.availableEfforts = const <CatalogOption>[],
     this.usedTokens = 0,
     this.contextSize = 0,
     this.lastError,
     this.pendingPermission,
+    this.goal,
     this.streamingMessage,
   });
 
@@ -444,17 +878,26 @@ class SwarmWorkerState {
   final bool autoApprove;
   final String? model;
   final String mode;
+  final String reasoningEffort;
   final List<CatalogOption> availableModels;
   final List<CatalogOption> availableModes;
+  final List<CatalogOption> availableEfforts;
   final int usedTokens;
   final int contextSize;
   final String? lastError;
   final PendingPermission? pendingPermission;
+  final CodexGoalState? goal;
   final ChatMessage? streamingMessage;
 
   factory SwarmWorkerState.fromJson(Map<String, dynamic> json) {
     final permRaw = json['pending_permission'];
     final streamRaw = json['streaming_message'];
+    final goalRaw = json['goal'];
+    CodexGoalState? parsedGoal;
+    if (goalRaw is Map) {
+      final g = CodexGoalState.fromJson(_asStringMap(goalRaw));
+      if (g.objective.isNotEmpty) parsedGoal = g;
+    }
     return SwarmWorkerState(
       sessionId: (json['session_id'] as String?) ?? '',
       engine: (json['engine'] as String?) ?? 'agy',
@@ -465,14 +908,17 @@ class SwarmWorkerState {
       autoApprove: json['auto_approve'] != false,
       model: json['model'] as String?,
       mode: (json['mode'] as String?) ?? 'auto',
+      reasoningEffort: (json['reasoning_effort'] as String?)?.trim() ?? '',
       availableModels: _parseCatalog(json['available_models']),
       availableModes: _parseCatalog(json['available_modes']),
+      availableEfforts: _parseCatalog(json['available_efforts']),
       usedTokens: (json['used_tokens'] as num?)?.toInt() ?? 0,
       contextSize: (json['context_size'] as num?)?.toInt() ?? 0,
       lastError: (json['last_error'] as String?)?.trim(),
       pendingPermission: permRaw is Map
           ? PendingPermission.fromJson(_asStringMap(permRaw))
           : null,
+      goal: parsedGoal,
       streamingMessage: streamRaw is Map
           ? ChatMessage.fromJson(_asStringMap(streamRaw))
           : null,
@@ -623,6 +1069,7 @@ class ChatMessage {
     this.toMode = '',
     this.title = '',
     this.detail = '',
+    this.turnId = '',
     this.askQuestions = const <AskQuestionItem>[],
   });
 
@@ -640,6 +1087,7 @@ class ChatMessage {
   final String toMode;
   final String title;
   final String detail;
+  final String turnId;
   final List<AskQuestionItem> askQuestions;
 
   bool get isUser => role == 'user';
@@ -716,6 +1164,7 @@ class ChatMessage {
       toMode: (json['to_mode'] as String?)?.trim() ?? '',
       title: (json['title'] as String?)?.trim() ?? '',
       detail: (json['detail'] as String?)?.trim() ?? '',
+      turnId: (json['turn_id'] as String?)?.trim() ?? '',
       askQuestions: askQuestions,
     );
   }
@@ -1399,7 +1848,50 @@ class A2AAttachmentItem {
   final String url;
   final String path;
 
+  static final RegExp _previewableExtRe = RegExp(
+    r'\.(exr|hdr|pfm|png|jpe?g|webp|bmp|gif|tiff?|svg|pdf|html?|mp4|webm|mov|m4v|txt|log|md|markdown|json|jsonl|csv|tsv|ya?ml|toml|ini|cfg|py|jsx?|tsx?|dart|go|rs|java|kt|swift|css|scss|c|cc|cpp|cxx|h|hpp|cu|cuh|glsl|hlsl|wgsl|slang|sh|ps1|bat|xml|sql)$',
+    caseSensitive: false,
+  );
+
   bool get isImage => mime.toLowerCase().startsWith('image/');
+
+  bool get isPreviewable {
+    if (_previewableExtRe.hasMatch(name.trim())) return true;
+    final m = mime.trim().toLowerCase();
+    return m.startsWith('image/') ||
+        m.startsWith('video/') ||
+        m.startsWith('text/') ||
+        m == 'application/pdf' ||
+        m == 'application/json';
+  }
+
+  String get badgeTag {
+    final lower = name.trim().toLowerCase();
+    if (RegExp(r'\.(exr|hdr|pfm)$').hasMatch(lower)) return 'EXR';
+    if (lower.endsWith('.pdf')) return 'PDF';
+    if (RegExp(r'\.html?$').hasMatch(lower)) return 'HTML';
+    if (RegExp(r'\.(md|markdown)$').hasMatch(lower)) return 'MD';
+    if (RegExp(r'\.(mp4|webm|mov|m4v)$').hasMatch(lower)) return 'VIDEO';
+    if (lower.endsWith('.svg')) return 'SVG';
+    if (RegExp(r'\.(json|jsonl|ya?ml|toml|xml|csv)$').hasMatch(lower)) {
+      return 'DATA';
+    }
+    if (RegExp(r'\.(py|jsx?|tsx?|dart|go|rs|java|kt|swift|c|cc|cpp|h|hpp|sh|sql|css)$')
+        .hasMatch(lower)) {
+      return 'CODE';
+    }
+    if (RegExp(r'\.(txt|log|ini|cfg)$').hasMatch(lower)) return 'TXT';
+    return '';
+  }
+
+  String mediaUri(String msgId) {
+    final mid = msgId.trim();
+    final aid = id.trim();
+    if (mid.isNotEmpty && aid.isNotEmpty) {
+      return 'a2a://${Uri.encodeComponent(mid)}/${Uri.encodeComponent(aid)}';
+    }
+    return path.trim();
+  }
 
   factory A2AAttachmentItem.fromJson(Map<String, dynamic> json) {
     return A2AAttachmentItem(
@@ -1410,7 +1902,9 @@ class A2AAttachmentItem {
       mime: (json['mime'] as String?)?.trim() ?? 'application/octet-stream',
       size: (json['size'] as num?)?.toInt() ?? 0,
       url: (json['url'] as String?)?.trim() ?? '',
-      path: (json['path'] as String?)?.trim() ?? '',
+      path: (json['path'] as String?)?.trim() ??
+          (json['local_path'] as String?)?.trim() ??
+          '',
     );
   }
 }
@@ -1427,6 +1921,8 @@ class A2AContactItem {
     this.pendingCard = false,
     this.pendingCardName = '',
     this.pendingCardBio = '',
+    this.hasAvatar = false,
+    this.avatarUrl = '',
   });
 
   final String key;
@@ -1439,6 +1935,8 @@ class A2AContactItem {
   final bool pendingCard;
   final String pendingCardName;
   final String pendingCardBio;
+  final bool hasAvatar;
+  final String avatarUrl;
 
   String get displayName {
     if (alias.isNotEmpty) return alias;
@@ -1468,6 +1966,8 @@ class A2AContactItem {
       pendingCardName:
           (pendingMap?['display_name'] as String?)?.trim() ?? '',
       pendingCardBio: (pendingMap?['bio'] as String?)?.trim() ?? '',
+      hasAvatar: json['has_avatar'] == true,
+      avatarUrl: (json['avatar_url'] as String?)?.trim() ?? '',
     );
   }
 }

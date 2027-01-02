@@ -9,6 +9,7 @@ import '../core/mobile_theme.dart';
 import '../core/notification_service.dart';
 import '../core/swarm_api_client.dart';
 import '../models/swarm_models.dart';
+import '../models/v170_models.dart';
 import '../widgets/apple_badge.dart';
 import '../widgets/top_toast.dart';
 import 'file_viewer_page.dart';
@@ -141,6 +142,33 @@ class _A2AInboxPageState extends State<A2AInboxPage> {
       _showSnack('同步失败：$e', isError: true);
     } finally {
       if (mounted) setState(() => _syncing = false);
+    }
+  }
+
+  Future<void> _openProfileSheet() async {
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: MobileTheme.bg,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (_) => _A2AProfileSheet(api: widget.api),
+    );
+  }
+
+  Future<void> _openStorageCleanupSheet() async {
+    final cleaned = await showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: MobileTheme.bg,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (_) => _A2AStorageCleanupSheet(api: widget.api),
+    );
+    if (cleaned == true && mounted) {
+      await _load();
     }
   }
 
@@ -334,6 +362,44 @@ class _A2AInboxPageState extends State<A2AInboxPage> {
                   )
                 : Icon(Icons.sync_rounded, color: MobileTheme.accent, size: 21),
           ),
+          if (st?.configured == true)
+            PopupMenuButton<String>(
+              tooltip: '邮箱名片与空间清理',
+              icon: Icon(
+                Icons.tune_rounded,
+                color: MobileTheme.accent,
+                size: 20,
+              ),
+              onSelected: (choice) {
+                if (choice == 'profile') {
+                  _openProfileSheet();
+                } else if (choice == 'storage') {
+                  _openStorageCleanupSheet();
+                }
+              },
+              itemBuilder: (_) => const [
+                PopupMenuItem<String>(
+                  value: 'profile',
+                  child: Row(
+                    children: [
+                      Icon(Icons.badge_outlined, size: 18),
+                      SizedBox(width: 8),
+                      Text('我的发信名片'),
+                    ],
+                  ),
+                ),
+                PopupMenuItem<String>(
+                  value: 'storage',
+                  child: Row(
+                    children: [
+                      Icon(Icons.cleaning_services_outlined, size: 18),
+                      SizedBox(width: 8),
+                      Text('邮箱空间与清理'),
+                    ],
+                  ),
+                ),
+              ],
+            ),
           if (st?.configured == true)
             Padding(
               padding: const EdgeInsets.only(right: 12),
@@ -1829,17 +1895,24 @@ class _A2AThreadDetailPageState extends State<_A2AThreadDetailPage> {
     }
   }
 
-  Future<void> _openAttachment(A2AMessageItem m, A2AAttachmentItem att) async {
+  Future<void> _openAttachment(
+    A2AMessageItem m,
+    A2AAttachmentItem att, {
+    bool forceDownload = false,
+  }) async {
     final relUrl = att.url.isNotEmpty
         ? att.url
         : '/api/a2a/attachments/${Uri.encodeComponent(m.id)}/${Uri.encodeComponent(att.id)}';
-    if (att.isImage) {
+    if (!forceDownload && att.isPreviewable) {
+      final mediaUri = att.mediaUri(m.id);
       await Navigator.of(context).push<void>(
         MaterialPageRoute<void>(
           builder: (_) => FileViewerPage(
             api: widget.api,
-            targetPath: relUrl,
+            targetPath: mediaUri.isNotEmpty ? mediaUri : relUrl,
             titleHint: att.name,
+            fallbackDirectUrl: relUrl,
+            fallbackMime: att.mime,
           ),
         ),
       );
@@ -2162,18 +2235,118 @@ class _A2AThreadDetailPageState extends State<_A2AThreadDetailPage> {
                                     ),
                                   );
                                 }
-                                return ActionChip(
-                                  avatar: Icon(
-                                    Icons.insert_drive_file_outlined,
-                                    size: 14,
-                                    color: MobileTheme.accent,
+                                final tag = att.badgeTag;
+                                return Container(
+                                  decoration: BoxDecoration(
+                                    color: MobileTheme.bgSubtle,
+                                    borderRadius: BorderRadius.circular(10),
+                                    border: Border.all(
+                                      color: att.isPreviewable
+                                          ? MobileTheme.accentBorder
+                                          : MobileTheme.border,
+                                    ),
                                   ),
-                                  label: Text(
-                                    att.name,
-                                    style: const TextStyle(fontSize: 11.5),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      InkWell(
+                                        borderRadius:
+                                            const BorderRadius.horizontal(
+                                          left: Radius.circular(10),
+                                        ),
+                                        onTap: () => _openAttachment(m, att),
+                                        child: Padding(
+                                          padding: const EdgeInsets.fromLTRB(
+                                            8,
+                                            6,
+                                            6,
+                                            6,
+                                          ),
+                                          child: Row(
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
+                                              if (tag.isNotEmpty)
+                                                Container(
+                                                  padding: const EdgeInsets
+                                                      .symmetric(
+                                                    horizontal: 5,
+                                                    vertical: 1,
+                                                  ),
+                                                  margin: const EdgeInsets.only(
+                                                      right: 5),
+                                                  decoration: BoxDecoration(
+                                                    color: MobileTheme.accentBg,
+                                                    borderRadius:
+                                                        BorderRadius.circular(
+                                                            4),
+                                                  ),
+                                                  child: Text(
+                                                    tag,
+                                                    style: TextStyle(
+                                                      fontSize: 9.5,
+                                                      fontWeight:
+                                                          FontWeight.w800,
+                                                      color: MobileTheme.accent,
+                                                    ),
+                                                  ),
+                                                )
+                                              else
+                                                Padding(
+                                                  padding:
+                                                      const EdgeInsets.only(
+                                                          right: 5),
+                                                  child: Icon(
+                                                    Icons
+                                                        .insert_drive_file_outlined,
+                                                    size: 14,
+                                                    color: MobileTheme.accent,
+                                                  ),
+                                                ),
+                                              ConstrainedBox(
+                                                constraints:
+                                                    const BoxConstraints(
+                                                        maxWidth: 165),
+                                                child: Text(
+                                                  att.name,
+                                                  maxLines: 1,
+                                                  overflow:
+                                                      TextOverflow.ellipsis,
+                                                  style: TextStyle(
+                                                    fontSize: 11.5,
+                                                    fontWeight: FontWeight.w600,
+                                                    color: MobileTheme.text,
+                                                  ),
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                      ),
+                                      if (att.isPreviewable)
+                                        InkWell(
+                                          borderRadius:
+                                              const BorderRadius.horizontal(
+                                            right: Radius.circular(10),
+                                          ),
+                                          onTap: () => _openAttachment(
+                                            m,
+                                            att,
+                                            forceDownload: true,
+                                          ),
+                                          child: Padding(
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 7,
+                                              vertical: 6,
+                                            ),
+                                            child: Icon(
+                                              Icons.download_rounded,
+                                              size: 14.5,
+                                              color: MobileTheme.textMuted,
+                                            ),
+                                          ),
+                                        ),
+                                    ],
                                   ),
-                                  visualDensity: VisualDensity.compact,
-                                  onPressed: () => _openAttachment(m, att),
                                 );
                               }).toList(),
                             ),
@@ -2522,4 +2695,660 @@ String _formatA2ATime(String iso) {
   final mo = dt.month.toString().padLeft(2, '0');
   final da = dt.day.toString().padLeft(2, '0');
   return '$mo-$da';
+}
+
+String _fmtBytes(int bytes) {
+  if (bytes <= 0) return '0 B';
+  if (bytes >= 1024 * 1024) {
+    return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+  }
+  if (bytes >= 1024) return '${(bytes / 1024).toStringAsFixed(1)} KB';
+  return '$bytes B';
+}
+
+/// 站内信个人发信名片设置抽屉（昵称、简介、相册上传/复用助理头像/移除头像）。
+class _A2AProfileSheet extends StatefulWidget {
+  const _A2AProfileSheet({required this.api});
+
+  final SwarmApiClient api;
+
+  @override
+  State<_A2AProfileSheet> createState() => _A2AProfileSheetState();
+}
+
+class _A2AProfileSheetState extends State<_A2AProfileSheet> {
+  final TextEditingController _nameCtrl = TextEditingController();
+  final TextEditingController _bioCtrl = TextEditingController();
+  final ImagePicker _picker = ImagePicker();
+  A2AProfileInfo? _profile;
+  bool _loading = true;
+  bool _busy = false;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  @override
+  void dispose() {
+    _nameCtrl.dispose();
+    _bioCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _load() async {
+    try {
+      final p = await widget.api.fetchA2AProfile();
+      if (!mounted) return;
+      _nameCtrl.text = p.displayName;
+      _bioCtrl.text = p.bio;
+      setState(() {
+        _profile = p;
+        _loading = false;
+        _error = null;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _error = e.toString();
+      });
+    }
+  }
+
+  Future<void> _saveProfile() async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    try {
+      final updated = await widget.api.patchA2AProfile(
+        displayName: _nameCtrl.text.trim(),
+        bio: _bioCtrl.text.trim(),
+      );
+      if (!mounted) return;
+      setState(() {
+        _profile = updated;
+        _busy = false;
+      });
+      TopToast.show(context, '已保存发信名片');
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _busy = false);
+      TopToast.show(context, '保存失败：$e', isError: true);
+    }
+  }
+
+  Future<void> _pickAndUploadAvatar() async {
+    if (_busy) return;
+    final picked = await _picker.pickImage(
+      source: ImageSource.gallery,
+      maxWidth: 512,
+      maxHeight: 512,
+      imageQuality: 85,
+    );
+    if (picked == null) return;
+    setState(() => _busy = true);
+    try {
+      final bytes = await picked.readAsBytes();
+      final lower = picked.name.toLowerCase();
+      final mime = lower.endsWith('.png')
+          ? 'image/png'
+          : lower.endsWith('.webp')
+              ? 'image/webp'
+              : 'image/jpeg';
+      final updated = await widget.api.uploadA2AProfileAvatar(
+        bytes: bytes,
+        mimeType: mime,
+      );
+      if (!mounted) return;
+      setState(() {
+        _profile = updated;
+        _busy = false;
+      });
+      TopToast.show(context, '已更新发信头像');
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _busy = false);
+      TopToast.show(context, '上传头像失败：$e', isError: true);
+    }
+  }
+
+  Future<void> _useAssistantAvatar() async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    try {
+      final updated = await widget.api.useAssistantAvatarForA2AProfile();
+      if (!mounted) return;
+      setState(() {
+        _profile = updated;
+        _busy = false;
+      });
+      TopToast.show(context, '已复用助理品牌头像');
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _busy = false);
+      TopToast.show(context, '复用失败：$e', isError: true);
+    }
+  }
+
+  Future<void> _clearAvatar() async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    try {
+      final updated = await widget.api.clearA2AProfileAvatar();
+      if (!mounted) return;
+      setState(() {
+        _profile = updated;
+        _busy = false;
+      });
+      TopToast.show(context, '已清除自定义头像');
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _busy = false);
+      TopToast.show(context, '清除失败：$e', isError: true);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final bottomInset = MediaQuery.of(context).viewInsets.bottom;
+    final p = _profile;
+
+    return SafeArea(
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(16, 12, 16, 16 + bottomInset),
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Center(
+                child: Container(
+                  width: 36,
+                  height: 4,
+                  decoration: BoxDecoration(
+                    color: MobileTheme.textMuted.withValues(alpha: 0.35),
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 12),
+              Text(
+                '我的发信名片',
+                style: TextStyle(
+                  fontSize: 16.5,
+                  fontWeight: FontWeight.w800,
+                  color: MobileTheme.text,
+                ),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                '发送跨节点站内信时可附带名片信息，方便对方一键认领备注与头像。',
+                style: TextStyle(fontSize: 12, color: MobileTheme.textMuted),
+              ),
+              const SizedBox(height: 14),
+              if (_loading)
+                const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 28),
+                  child: Center(child: CircularProgressIndicator()),
+                )
+              else if (_error != null && p == null)
+                Text(_error!, style: TextStyle(color: MobileTheme.coral))
+              else ...[
+                Row(
+                  children: [
+                    CircleAvatar(
+                      radius: 28,
+                      backgroundColor: MobileTheme.accentBg,
+                      backgroundImage: (p?.hasAvatar == true &&
+                              p!.avatarUrl.isNotEmpty)
+                          ? NetworkImage(
+                              widget.api.resolveUrl(p.avatarUrl),
+                              headers: widget.api.imageAuthHeaders,
+                            )
+                          : null,
+                      child: (p?.hasAvatar != true)
+                          ? Icon(
+                              Icons.person_rounded,
+                              size: 28,
+                              color: MobileTheme.accent,
+                            )
+                          : null,
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: [
+                          OutlinedButton(
+                            onPressed: _busy ? null : _pickAndUploadAvatar,
+                            style: OutlinedButton.styleFrom(
+                              visualDensity: VisualDensity.compact,
+                            ),
+                            child: const Text('相册换头像'),
+                          ),
+                          OutlinedButton(
+                            onPressed: _busy ? null : _useAssistantAvatar,
+                            style: OutlinedButton.styleFrom(
+                              visualDensity: VisualDensity.compact,
+                            ),
+                            child: const Text('用助理头像'),
+                          ),
+                          if (p?.hasAvatar == true)
+                            TextButton(
+                              onPressed: _busy ? null : _clearAvatar,
+                              style: TextButton.styleFrom(
+                                visualDensity: VisualDensity.compact,
+                                foregroundColor: MobileTheme.coral,
+                              ),
+                              child: const Text('移除'),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 14),
+                TextField(
+                  controller: _nameCtrl,
+                  maxLength: 48,
+                  decoration: const InputDecoration(
+                    labelText: '名片昵称',
+                    border: OutlineInputBorder(),
+                    isDense: true,
+                    counterText: '',
+                  ),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: _bioCtrl,
+                  maxLength: 120,
+                  maxLines: 2,
+                  decoration: const InputDecoration(
+                    labelText: '个人签名 / 简介（可选）',
+                    border: OutlineInputBorder(),
+                    isDense: true,
+                    counterText: '',
+                  ),
+                ),
+                const SizedBox(height: 14),
+                FilledButton(
+                  onPressed: _busy ? null : _saveProfile,
+                  child: Text(_busy ? '保存中…' : '保存名片'),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 站内信空间统计、自动保留策略与试算清理抽屉（默认清理 30 天前已读，强制先试算再确认）。
+class _A2AStorageCleanupSheet extends StatefulWidget {
+  const _A2AStorageCleanupSheet({required this.api});
+
+  final SwarmApiClient api;
+
+  @override
+  State<_A2AStorageCleanupSheet> createState() =>
+      _A2AStorageCleanupSheetState();
+}
+
+class _A2AStorageCleanupSheetState extends State<_A2AStorageCleanupSheet> {
+  A2AStorageStats? _stats;
+  A2ACleanupResult? _preview;
+  bool _loading = true;
+  bool _busy = false;
+  String? _error;
+
+  String _mode = 'old_read';
+  final TextEditingController _daysCtrl = TextEditingController(text: '30');
+  final TextEditingController _autoDaysCtrl = TextEditingController(text: '30');
+  final TextEditingController _attDaysCtrl = TextEditingController(text: '0');
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  @override
+  void dispose() {
+    _daysCtrl.dispose();
+    _autoDaysCtrl.dispose();
+    _attDaysCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _load() async {
+    try {
+      final st = await widget.api.fetchA2AStorage();
+      if (!mounted) return;
+      _autoDaysCtrl.text = '${st.autoCleanupDays}';
+      _attDaysCtrl.text = '${st.attachmentRetentionDays}';
+      setState(() {
+        _stats = st;
+        _loading = false;
+        _error = null;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _error = e.toString();
+      });
+    }
+  }
+
+  Future<void> _saveRetention() async {
+    final autoDays = int.tryParse(_autoDaysCtrl.text.trim());
+    final attDays = int.tryParse(_attDaysCtrl.text.trim());
+    if (autoDays == null || attDays == null || autoDays < 0 || attDays < 0) {
+      TopToast.show(context, '请填写非负整数天数（0 表示关闭）', isError: true);
+      return;
+    }
+    setState(() => _busy = true);
+    try {
+      await widget.api.patchA2ARetention(
+        autoCleanupDays: autoDays,
+        attachmentRetentionDays: attDays,
+      );
+      if (!mounted) return;
+      TopToast.show(context, '已保存自动清理保留策略');
+      await _load();
+    } catch (e) {
+      if (!mounted) return;
+      TopToast.show(context, '保存策略失败：$e', isError: true);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _runDryRunPreview() async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    try {
+      final days = int.tryParse(_daysCtrl.text.trim());
+      final res = await widget.api.cleanupA2AMail(
+        mode: _mode,
+        olderThanDays: (_mode == 'old_read' || _mode == 'attachments_only')
+            ? (days ?? 30)
+            : null,
+        includeUnread: false,
+        dryRun: true,
+      );
+      if (!mounted) return;
+      setState(() {
+        _preview = res;
+        _busy = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _busy = false);
+      TopToast.show(context, '试算失败：$e', isError: true);
+    }
+  }
+
+  Future<void> _executeCleanup() async {
+    final pre = _preview;
+    if (pre == null || _busy) return;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: MobileTheme.bgCard,
+        title: const Text('确认清理站内信？'),
+        content: Text(
+          '将删除 ${pre.deletedMessages} 封邮件、${pre.deletedActivity} 条活动日志、${pre.freedFiles} 个附件文件（预计释放 ${_fmtBytes(pre.freedBytes)}），受保护与未读邮件会自动跳过。',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: MobileTheme.coral),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('确认清理'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    setState(() => _busy = true);
+    try {
+      final days = int.tryParse(_daysCtrl.text.trim());
+      final res = await widget.api.cleanupA2AMail(
+        mode: _mode,
+        olderThanDays: (_mode == 'old_read' || _mode == 'attachments_only')
+            ? (days ?? 30)
+            : null,
+        includeUnread: false,
+        dryRun: false,
+      );
+      if (!mounted) return;
+      TopToast.show(
+        context,
+        '清理完成：删 ${res.deletedMessages} 封，释放 ${_fmtBytes(res.freedBytes)}',
+      );
+      Navigator.of(context).pop(true);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _busy = false);
+      TopToast.show(context, '清理失败：$e', isError: true);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final bottomInset = MediaQuery.of(context).viewInsets.bottom;
+    final st = _stats;
+    final pre = _preview;
+
+    return SafeArea(
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(16, 12, 16, 16 + bottomInset),
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Center(
+                child: Container(
+                  width: 36,
+                  height: 4,
+                  decoration: BoxDecoration(
+                    color: MobileTheme.textMuted.withValues(alpha: 0.35),
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 12),
+              Text(
+                '邮箱空间统计与清理',
+                style: TextStyle(
+                  fontSize: 16.5,
+                  fontWeight: FontWeight.w800,
+                  color: MobileTheme.text,
+                ),
+              ),
+              const SizedBox(height: 10),
+              if (_loading)
+                const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 28),
+                  child: Center(child: CircularProgressIndicator()),
+                )
+              else if (_error != null && st == null)
+                Text(_error!, style: TextStyle(color: MobileTheme.coral))
+              else if (st != null) ...[
+                Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: MobileTheme.bgCard,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: MobileTheme.border),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        '总占用：${_fmtBytes(st.totalBytes)} · ${st.messageCount} 封信（${st.threadCount} 会话，${st.unreadCount} 未读）',
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w700,
+                          color: MobileTheme.text,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        '附件 ${st.attachmentFiles} 个（${_fmtBytes(st.attachmentBytes)}） · 孤立文件 ${st.orphanAttachmentFiles} 个 · 活动日志 ${st.activityCount} 条',
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: MobileTheme.textMuted,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 14),
+                Text(
+                  '自动保留策略（天，0 表示关闭）',
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w700,
+                    color: MobileTheme.textSoft,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: _autoDaysCtrl,
+                        keyboardType: TextInputType.number,
+                        decoration: const InputDecoration(
+                          labelText: '已读自动清理',
+                          border: OutlineInputBorder(),
+                          isDense: true,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: TextField(
+                        controller: _attDaysCtrl,
+                        keyboardType: TextInputType.number,
+                        decoration: const InputDecoration(
+                          labelText: '附件单独保留',
+                          border: OutlineInputBorder(),
+                          isDense: true,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    OutlinedButton(
+                      onPressed: _busy ? null : _saveRetention,
+                      child: const Text('保存'),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 14),
+                Text(
+                  '手动清理（先试算预览，跳过未读）',
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w700,
+                    color: MobileTheme.textSoft,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: const [
+                    ('old_read', '过期已读'),
+                    ('all_read', '全部已读'),
+                    ('attachments_only', '仅清旧附件'),
+                    ('orphans_only', '清孤立文件'),
+                    ('activity_log', '清活动日志'),
+                  ].map((pair) {
+                    return ChoiceChip(
+                      label: Text(pair.$2, style: const TextStyle(fontSize: 12)),
+                      selected: _mode == pair.$1,
+                      onSelected: (_) => setState(() {
+                        _mode = pair.$1;
+                        _preview = null;
+                      }),
+                    );
+                  }).toList(growable: false),
+                ),
+                if (_mode == 'old_read' || _mode == 'attachments_only') ...[
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: _daysCtrl,
+                    keyboardType: TextInputType.number,
+                    onChanged: (_) => setState(() => _preview = null),
+                    decoration: const InputDecoration(
+                      labelText: '清理多少天之前的记录（默认 30 天）',
+                      border: OutlineInputBorder(),
+                      isDense: true,
+                    ),
+                  ),
+                ],
+                if (pre != null) ...[
+                  const SizedBox(height: 10),
+                  Container(
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: MobileTheme.amberBg,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: MobileTheme.amberBorder),
+                    ),
+                    child: Text(
+                      '试算结果：可删 ${pre.deletedMessages} 封邮件、${pre.deletedActivity} 条日志、${pre.freedFiles} 个文件，预计释放 ${_fmtBytes(pre.freedBytes)}${pre.skippedProtected > 0 ? '（自动保护 ${pre.skippedProtected} 封）' : ''}。',
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                        color: MobileTheme.amber,
+                      ),
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton(
+                        onPressed: _busy ? null : _runDryRunPreview,
+                        child: Text(_busy ? '试算中…' : '试算影响范围'),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: FilledButton(
+                        style: FilledButton.styleFrom(
+                          backgroundColor: MobileTheme.coral,
+                        ),
+                        onPressed: (_busy ||
+                                pre == null ||
+                                (pre.deletedMessages == 0 &&
+                                    pre.deletedActivity == 0 &&
+                                    pre.freedFiles == 0))
+                            ? null
+                            : _executeCleanup,
+                        child: const Text('确认执行清理'),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
 }

@@ -22,6 +22,7 @@ class ChatMessageBubble extends StatelessWidget {
     this.assistantLabel = 'Agent',
     this.baseDir,
     this.onQuote,
+    this.onRollback,
   });
 
   final ChatMessage message;
@@ -29,6 +30,7 @@ class ChatMessageBubble extends StatelessWidget {
   final String assistantLabel;
   final String? baseDir;
   final ValueChanged<String>? onQuote;
+  final ValueChanged<ChatMessage>? onRollback;
 
   @override
   Widget build(BuildContext context) {
@@ -102,7 +104,7 @@ class ChatMessageBubble extends StatelessWidget {
       child: Align(
         alignment: isUser ? Alignment.centerRight : Alignment.centerLeft,
         child: GestureDetector(
-          onLongPress: message.text.trim().isEmpty
+          onLongPress: (message.text.trim().isEmpty && onRollback == null)
               ? null
               : () => _showBubbleMenu(context),
           child: Container(
@@ -381,15 +383,16 @@ class ChatMessageBubble extends StatelessWidget {
               ),
             ),
             const SizedBox(height: 6),
-            ListTile(
-              leading: Icon(Icons.copy_rounded, color: MobileTheme.accent),
-              title: const Text('复制消息全文'),
-              onTap: () {
-                Navigator.of(ctx).pop();
-                _copyText(context, message.text, '已复制消息全文');
-              },
-            ),
-            if (onQuote != null)
+            if (message.text.trim().isNotEmpty)
+              ListTile(
+                leading: Icon(Icons.copy_rounded, color: MobileTheme.accent),
+                title: const Text('复制消息全文'),
+                onTap: () {
+                  Navigator.of(ctx).pop();
+                  _copyText(context, message.text, '已复制消息全文');
+                },
+              ),
+            if (onQuote != null && message.text.trim().isNotEmpty)
               ListTile(
                 leading: Icon(
                   Icons.format_quote_rounded,
@@ -399,6 +402,19 @@ class ChatMessageBubble extends StatelessWidget {
                 onTap: () {
                   Navigator.of(ctx).pop();
                   onQuote!(message.text);
+                },
+              ),
+            if (onRollback != null && !message.streaming)
+              ListTile(
+                leading: Icon(Icons.history_rounded, color: MobileTheme.amber),
+                title: const Text('回滚到此处'),
+                subtitle: Text(
+                  '撤回并回填输入框，或保留本条并删后续',
+                  style: TextStyle(fontSize: 12, color: MobileTheme.textMuted),
+                ),
+                onTap: () {
+                  Navigator.of(ctx).pop();
+                  onRollback!(message);
                 },
               ),
             const SizedBox(height: 6),

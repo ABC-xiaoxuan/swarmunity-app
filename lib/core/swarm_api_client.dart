@@ -9,6 +9,7 @@ import '../models/pet_models.dart';
 import '../models/style_mirror_models.dart';
 import '../models/swarm_models.dart';
 import '../models/token_receipt_models.dart';
+import '../models/v170_models.dart';
 import '../models/voice_call_models.dart';
 import 'cookie_parser.dart';
 import 'json_decode_helper.dart';
@@ -1736,6 +1737,588 @@ class SwarmApiClient {
       return att.map((k, v) => MapEntry(k.toString(), v));
     }
     throw const SwarmApiException('服务端未返回附件信息');
+  }
+
+  // ── v1.17.0 新增：多引擎设置 & OpenCode 自定义接口商 ────────────────────
+
+  Future<EngineSettingsOverview> fetchEngineSettings({
+    bool probe = false,
+  }) async {
+    final q = probe ? '?probe=1' : '';
+    final data = await _requestJson(
+      'GET',
+      '/api/engines/settings$q',
+      customTimeout: const Duration(seconds: 25),
+    );
+    return EngineSettingsOverview.fromJson(data);
+  }
+
+  Future<EngineSettingsOverview> patchEngineSettings(
+    Map<String, dynamic> enginesPatch,
+  ) async {
+    final data = await _requestJson(
+      'PATCH',
+      '/api/engines/settings',
+      body: <String, dynamic>{'engines': enginesPatch},
+      customTimeout: const Duration(seconds: 25),
+    );
+    return EngineSettingsOverview.fromJson(data);
+  }
+
+  Future<Map<String, dynamic>> dispatchEngineInstallAssist(
+    String engineId,
+  ) async {
+    return _requestJson(
+      'POST',
+      '/api/engines/install-assist',
+      body: <String, dynamic>{
+        'engine_id': engineId.trim().toLowerCase(),
+        'lang': 'zh',
+        'confirm': true,
+      },
+    );
+  }
+
+  Future<OpenCodeProvidersOverview> fetchOpenCodeProviders() async {
+    final data = await _requestJson('GET', '/api/engines/opencode/providers');
+    return OpenCodeProvidersOverview.fromJson(data);
+  }
+
+  Future<Map<String, dynamic>> upsertOpenCodeProvider(
+    Map<String, dynamic> payload,
+  ) async {
+    return _requestJson(
+      'POST',
+      '/api/engines/opencode/providers',
+      body: payload,
+      customTimeout: const Duration(seconds: 30),
+    );
+  }
+
+  Future<Map<String, dynamic>> patchOpenCodeProvider(
+    String providerId,
+    Map<String, dynamic> patch,
+  ) async {
+    return _requestJson(
+      'PATCH',
+      '/api/engines/opencode/providers/${Uri.encodeComponent(providerId)}',
+      body: patch,
+      customTimeout: const Duration(seconds: 30),
+    );
+  }
+
+  Future<Map<String, dynamic>> deleteOpenCodeProvider(
+    String providerId,
+  ) async {
+    return _requestJson(
+      'DELETE',
+      '/api/engines/opencode/providers/${Uri.encodeComponent(providerId)}',
+      customTimeout: const Duration(seconds: 25),
+    );
+  }
+
+  Future<OpenCodeProviderTestResult> testOpenCodeProvider(
+    Map<String, dynamic> payload,
+  ) async {
+    final data = await _requestJson(
+      'POST',
+      '/api/engines/opencode/providers/test',
+      body: payload,
+      customTimeout: const Duration(seconds: 25),
+    );
+    return OpenCodeProviderTestResult.fromJson(data);
+  }
+
+  Future<Map<String, dynamic>> reloadOpenCodeProviders() async {
+    return _requestJson(
+      'POST',
+      '/api/engines/opencode/providers/reload',
+      body: const <String, dynamic>{},
+      customTimeout: const Duration(seconds: 30),
+    );
+  }
+
+  // ── v1.17.0 新增：会话进阶控制（Fork / Handoff / Rollback / Steer / Goal）──
+
+  Future<String> forkManagedSession({
+    required String sessionId,
+    required String engine,
+    String cwd = '',
+    String title = '',
+    String project = '',
+    String mode = 'auto',
+    bool autoApprove = true,
+  }) async {
+    final data = await _requestJson(
+      'POST',
+      '/api/managed/fork',
+      body: <String, dynamic>{
+        'session_id': sessionId,
+        'engine': engine,
+        if (cwd.isNotEmpty) 'cwd': cwd,
+        if (title.isNotEmpty) 'title': title,
+        if (project.isNotEmpty) 'project': project,
+        'mode': mode,
+        'auto_approve': autoApprove,
+      },
+      customTimeout: const Duration(seconds: 30),
+    );
+    return (data['work_id'] as String?)?.trim() ?? '';
+  }
+
+  Future<HandoffJobState> startManagedHandoff({
+    required String workId,
+    String nextFocus = '',
+    String newTitle = '',
+    bool hibernateOld = true,
+    String targetEngine = '',
+    String targetModel = '',
+    String targetEffort = '',
+    bool directFallback = false,
+  }) async {
+    final data = await _requestJson(
+      'POST',
+      '/api/managed/${Uri.encodeComponent(workId)}/handoff',
+      body: <String, dynamic>{
+        'next_focus': nextFocus,
+        'new_title': newTitle,
+        'hibernate_old': hibernateOld,
+        'target_engine': targetEngine,
+        'target_model': targetModel,
+        if (targetEffort.isNotEmpty) 'target_effort': targetEffort,
+        'direct_fallback': directFallback,
+      },
+      customTimeout: const Duration(seconds: 30),
+    );
+    return HandoffJobState.fromJson(data);
+  }
+
+  Future<HandoffJobState> fetchHandoffJob(String jobId) async {
+    final data = await _requestJson(
+      'GET',
+      '/api/handoff/jobs/${Uri.encodeComponent(jobId)}',
+    );
+    return HandoffJobState.fromJson(data);
+  }
+
+  Future<Map<String, dynamic>> rollbackManagedSession({
+    required String workId,
+    String messageId = '',
+    String turnId = '',
+    String mode = 'before',
+    bool inPlace = true,
+    String title = '',
+  }) async {
+    return _requestJson(
+      'POST',
+      '/api/managed/${Uri.encodeComponent(workId)}/rollback',
+      body: <String, dynamic>{
+        'message_id': messageId,
+        'turn_id': turnId,
+        'mode': mode,
+        'in_place': inPlace,
+        if (title.isNotEmpty) 'title': title,
+      },
+      customTimeout: const Duration(seconds: 30),
+    );
+  }
+
+  Future<void> steerManagedSession({
+    required String workId,
+    String? ideaId,
+    String prompt = '',
+  }) async {
+    await _requestJson(
+      'POST',
+      '/api/managed/${Uri.encodeComponent(workId)}/steer',
+      body: <String, dynamic>{
+        if (ideaId != null && ideaId.isNotEmpty) 'idea_id': ideaId,
+        'prompt': prompt,
+      },
+      customTimeout: const Duration(seconds: 25),
+    );
+  }
+
+  Future<CodexGoalState?> fetchManagedGoal(String workId) async {
+    final data = await _requestJson(
+      'GET',
+      '/api/managed/${Uri.encodeComponent(workId)}/goal',
+    );
+    final raw = data['goal'];
+    if (raw is Map) {
+      final g = CodexGoalState.fromJson(
+        raw.map((k, v) => MapEntry(k.toString(), v)),
+      );
+      if (g.objective.isNotEmpty) return g;
+    }
+    return null;
+  }
+
+  Future<CodexGoalState?> setManagedGoal({
+    required String workId,
+    String? objective,
+    String? status,
+    int? tokenBudget,
+    bool clearTokenBudget = false,
+  }) async {
+    final body = <String, dynamic>{
+      'objective': ?objective,
+      'status': ?status,
+      'token_budget': ?tokenBudget,
+      if (clearTokenBudget) 'clear_token_budget': true,
+    };
+    final data = await _requestJson(
+      'POST',
+      '/api/managed/${Uri.encodeComponent(workId)}/goal',
+      body: body,
+    );
+    final raw = data['goal'];
+    if (raw is Map) {
+      final g = CodexGoalState.fromJson(
+        raw.map((k, v) => MapEntry(k.toString(), v)),
+      );
+      if (g.objective.isNotEmpty) return g;
+    }
+    return null;
+  }
+
+  Future<void> deleteManagedGoal(String workId) async {
+    await _requestJson(
+      'DELETE',
+      '/api/managed/${Uri.encodeComponent(workId)}/goal',
+    );
+  }
+
+  // ── v1.17.0 新增：电脑端服务运维（OTA / Drain / UI 重载 / 会话瘦身）──────
+
+  Future<ServerUpdateStatus> fetchServerUpdateStatus() async {
+    final data = await _requestJson('GET', '/api/update/status');
+    return ServerUpdateStatus.fromJson(data);
+  }
+
+  Future<ServerUpdateStatus> checkServerUpdate() async {
+    final data = await _requestJson(
+      'POST',
+      '/api/update/check',
+      body: const <String, dynamic>{},
+      customTimeout: const Duration(seconds: 25),
+    );
+    return ServerUpdateStatus.fromJson(data);
+  }
+
+  Future<Map<String, dynamic>> applyServerUpdate({bool force = false}) async {
+    return _requestJson(
+      'POST',
+      '/api/update/apply',
+      body: <String, dynamic>{'force': force},
+      customTimeout: const Duration(seconds: 60),
+    );
+  }
+
+  Future<Map<String, dynamic>> reloadServerUi() async {
+    return _requestJson(
+      'POST',
+      '/api/ui/reload',
+      body: const <String, dynamic>{},
+    );
+  }
+
+  Future<DaemonDrainState> fetchDaemonDrain() async {
+    final data = await _requestJson('GET', '/api/daemon/drain');
+    return DaemonDrainState.fromJson(data);
+  }
+
+  Future<DaemonDrainState> armDaemonDrain({double? quietWindowSec}) async {
+    final data = await _requestJson(
+      'POST',
+      '/api/daemon/drain/arm',
+      body: <String, dynamic>{
+        'quiet_window_sec': ?quietWindowSec,
+      },
+    );
+    return DaemonDrainState.fromJson(data);
+  }
+
+  Future<DaemonDrainState> cancelDaemonDrain() async {
+    final data = await _requestJson(
+      'POST',
+      '/api/daemon/drain/cancel',
+      body: const <String, dynamic>{},
+    );
+    return DaemonDrainState.fromJson(data);
+  }
+
+  Future<BloatedScanReport> scanBloatedSessions({
+    bool includeHibernated = false,
+  }) async {
+    final q = includeHibernated ? '?include_hibernated=1' : '';
+    final data = await _requestJson(
+      'GET',
+      '/api/sessions/bloated$q',
+      customTimeout: const Duration(seconds: 30),
+    );
+    return BloatedScanReport.fromJson(data);
+  }
+
+  Future<BatchCompactJobState> startBatchCompact({
+    List<String>? workIds,
+  }) async {
+    final data = await _requestJson(
+      'POST',
+      '/api/sessions/compact-batch',
+      body: <String, dynamic>{
+        if (workIds != null && workIds.isNotEmpty) 'work_ids': workIds,
+      },
+      customTimeout: const Duration(seconds: 30),
+    );
+    return BatchCompactJobState.fromJson(data);
+  }
+
+  Future<BatchCompactJobState> fetchCompactBatchJob(String batchId) async {
+    final data = await _requestJson(
+      'GET',
+      '/api/sessions/compact-batch/${Uri.encodeComponent(batchId)}',
+    );
+    return BatchCompactJobState.fromJson(data);
+  }
+
+  // ── v1.17.0 新增：定时提醒（Routines）& 任务完成监听（Watchers）──────────
+
+  Future<RoutinesState> fetchRoutines({bool includeDone = true}) async {
+    final q = includeDone ? '?include_done=1' : '?include_done=0';
+    final data = await _requestJson('GET', '/api/routines$q');
+    return RoutinesState.fromJson(data);
+  }
+
+  Future<RoutinesState> createRoutine({
+    required String kind, // once | recurring
+    required String text,
+    String title = '',
+    String actionMode = 'notify', // notify | assistant_prompt
+    String runAt = '',
+    String delay = '',
+    String scheduleType = '',
+    String timeOfDay = '',
+    int intervalMinutes = 0,
+    bool enabled = true,
+  }) async {
+    final data = await _requestJson(
+      'POST',
+      '/api/routines',
+      body: <String, dynamic>{
+        'kind': kind,
+        'title': title,
+        'text': text,
+        'action_mode': actionMode,
+        if (runAt.isNotEmpty) 'run_at': runAt,
+        if (delay.isNotEmpty) 'delay': delay,
+        if (scheduleType.isNotEmpty) 'schedule_type': scheduleType,
+        if (timeOfDay.isNotEmpty) 'time_of_day': timeOfDay,
+        if (intervalMinutes > 0) 'interval_minutes': intervalMinutes,
+        'enabled': enabled,
+      },
+    );
+    return RoutinesState.fromJson(data);
+  }
+
+  Future<RoutinesState> patchRoutine(
+    String routineId,
+    Map<String, dynamic> patch,
+  ) async {
+    final data = await _requestJson(
+      'PATCH',
+      '/api/routines/${Uri.encodeComponent(routineId)}',
+      body: patch,
+    );
+    return RoutinesState.fromJson(data);
+  }
+
+  Future<RoutinesState> deleteRoutine(String routineId) async {
+    final data = await _requestJson(
+      'DELETE',
+      '/api/routines/${Uri.encodeComponent(routineId)}',
+    );
+    return RoutinesState.fromJson(data);
+  }
+
+  Future<RoutinesState> pauseAllRoutines(bool paused) async {
+    final data = await _requestJson(
+      'POST',
+      '/api/routines/pause-all',
+      body: <String, dynamic>{'paused': paused},
+    );
+    return RoutinesState.fromJson(data);
+  }
+
+  Future<Map<String, dynamic>> runRoutineNow(String routineId) async {
+    return _requestJson(
+      'POST',
+      '/api/routines/${Uri.encodeComponent(routineId)}/run-now',
+      body: const <String, dynamic>{},
+    );
+  }
+
+  Future<List<WatcherItem>> fetchWatchers({bool includeDone = false}) async {
+    final q = includeDone ? '?include_done=1' : '';
+    final data = await _requestJson('GET', '/api/watchers$q');
+    final raw = data['watchers'];
+    final out = <WatcherItem>[];
+    if (raw is List) {
+      for (final e in raw) {
+        if (e is Map) {
+          final parsed = WatcherItem.fromJson(
+            e.map((k, v) => MapEntry(k.toString(), v)),
+          );
+          if (parsed.id.isNotEmpty) out.add(parsed);
+        }
+      }
+    }
+    return out;
+  }
+
+  Future<void> cancelWatcher(String watcherId) async {
+    await _requestJson(
+      'DELETE',
+      '/api/watchers/${Uri.encodeComponent(watcherId)}',
+    );
+  }
+
+  // ── v1.17.0 新增：站内信名片、存储统计、清理策略与直读文本兜底 ──────────
+
+  Future<A2AProfileInfo> fetchA2AProfile() async {
+    final data = await _requestJson('GET', '/api/a2a/profile');
+    return A2AProfileInfo.fromJson(data);
+  }
+
+  Future<A2AProfileInfo> patchA2AProfile({
+    String? displayName,
+    String? bio,
+  }) async {
+    final data = await _requestJson(
+      'PATCH',
+      '/api/a2a/profile',
+      body: <String, dynamic>{
+        'display_name': ?displayName,
+        'bio': ?bio,
+      },
+    );
+    return A2AProfileInfo.fromJson(data);
+  }
+
+  Future<A2AProfileInfo> uploadA2AProfileAvatar({
+    required Uint8List bytes,
+    String mimeType = 'image/jpeg',
+  }) async {
+    final data = await _requestRawUpload(
+      path: '/api/a2a/profile/avatar',
+      bytes: bytes,
+      mimeType: mimeType,
+    );
+    return A2AProfileInfo.fromJson(data);
+  }
+
+  Future<A2AProfileInfo> useAssistantAvatarForA2AProfile() async {
+    final data = await _requestJson(
+      'POST',
+      '/api/a2a/profile/avatar/from-assistant',
+      body: const <String, dynamic>{},
+    );
+    return A2AProfileInfo.fromJson(data);
+  }
+
+  Future<A2AProfileInfo> clearA2AProfileAvatar() async {
+    final data = await _requestJson('DELETE', '/api/a2a/profile/avatar');
+    return A2AProfileInfo.fromJson(data);
+  }
+
+  Future<A2AStorageStats> fetchA2AStorage() async {
+    final data = await _requestJson('GET', '/api/a2a/storage');
+    return A2AStorageStats.fromJson(data);
+  }
+
+  Future<void> patchA2ARetention({
+    int? autoCleanupDays,
+    int? attachmentRetentionDays,
+  }) async {
+    await _requestJson(
+      'PATCH',
+      '/api/a2a/retention',
+      body: <String, dynamic>{
+        'auto_cleanup_days': ?autoCleanupDays,
+        'attachment_retention_days': ?attachmentRetentionDays,
+      },
+    );
+  }
+
+  Future<A2ACleanupResult> cleanupA2AMail({
+    String mode = 'old_read',
+    int? olderThanDays,
+    String peer = '',
+    bool includeUnread = false,
+    bool dryRun = true,
+  }) async {
+    final data = await _requestJson(
+      'POST',
+      '/api/a2a/cleanup',
+      body: <String, dynamic>{
+        'mode': mode,
+        'older_than_days': ?olderThanDays,
+        if (peer.isNotEmpty) 'peer': peer,
+        'include_unread': includeUnread,
+        'dry_run': dryRun,
+        'actor': 'user',
+      },
+    );
+    return A2ACleanupResult.fromJson(data);
+  }
+
+  /// 直接以 UTF-8 拉取节点内附件文本（用于旧版服务端尚未支持 `a2a://` 协议时的兜底预览）。
+  Future<String> fetchDirectText(
+    String relOrAbsUrl, {
+    bool allowRetryAuth = true,
+  }) async {
+    final uri = Uri.parse(resolveUrl(relOrAbsUrl));
+    final client = _getClient();
+    try {
+      final req = await client.getUrl(uri).timeout(timeout);
+      if (cookieHeader.isNotEmpty) {
+        req.headers.set(HttpHeaders.cookieHeader, cookieHeader);
+      }
+      final res = await req.close().timeout(timeout);
+      if (res.statusCode == 401 && allowRetryAuth && node.requiresAuth) {
+        await res.drain<void>().catchError((_) {});
+        final refreshed = await reloginRelay();
+        if (refreshed) {
+          return await fetchDirectText(relOrAbsUrl, allowRetryAuth: false);
+        }
+        throw const SwarmApiException('登录已失效，无法读取附件文本', statusCode: 401);
+      }
+      if (res.statusCode < 200 || res.statusCode >= 300) {
+        await res.drain<void>().catchError((_) {});
+        throw SwarmApiException('附件读取失败（HTTP ${res.statusCode}）',
+            statusCode: res.statusCode);
+      }
+      final bytesBuilder = BytesBuilder(copy: false);
+      var total = 0;
+      const maxPreviewBytes = 2 * 1024 * 1024;
+      await for (final chunk in res) {
+        if (total + chunk.length > maxPreviewBytes) {
+          final remain = maxPreviewBytes - total;
+          if (remain > 0) bytesBuilder.add(chunk.sublist(0, remain));
+          break;
+        }
+        bytesBuilder.add(chunk);
+        total += chunk.length;
+      }
+      return utf8.decode(bytesBuilder.takeBytes(), allowMalformed: true);
+    } on SwarmApiException {
+      rethrow;
+    } on TimeoutException {
+      throw const SwarmApiException('附件读取超时');
+    } on SocketException catch (e) {
+      resetConnections();
+      throw SwarmApiException('网络异常（${e.message}）');
+    }
   }
 
   /// 带 `If-None-Match` 条件缓存的 GET 请求：服务端未变化时返回 304（0 字节），直接返回 `null`。

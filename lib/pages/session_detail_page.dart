@@ -12,7 +12,9 @@ import '../core/swarm_api_client.dart';
 import '../core/system_bridge_service.dart';
 import '../models/collab_models.dart';
 import '../models/swarm_models.dart';
+import '../models/v170_models.dart';
 import '../widgets/ask_question_card.dart';
+import '../widgets/codex_goal_bar.dart';
 import '../widgets/markdown_bubble.dart';
 import '../widgets/model_picker_sheet.dart';
 import '../widgets/prediction_bar.dart';
@@ -51,6 +53,7 @@ class SessionDetailPage extends StatefulWidget {
     this.onPredictionsUpdated,
     this.initialCollabInfo,
     this.onCollabUpdated,
+    this.onOpenSessionById,
   });
 
   final String workId;
@@ -67,6 +70,7 @@ class SessionDetailPage extends StatefulWidget {
       onPredictionsUpdated;
   final CollabSessionInfo? initialCollabInfo;
   final ValueChanged<CollabSessionInfo?>? onCollabUpdated;
+  final void Function(String workId)? onOpenSessionById;
 
   @override
   State<SessionDetailPage> createState() => _SessionDetailPageState();
@@ -108,6 +112,8 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
   Timer? _draftDebounce;
   bool _restoringDraft = false;
   bool _draftDirty = false;
+  final Set<String> _steeringIdeaIds = <String>{};
+  bool _forking = false;
 
   String get _draftKey => 'work_${widget.workId}';
 
@@ -760,6 +766,173 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
     }
   }
 
+  Future<void> _steerQueuedIdea(IdeaItem idea) async {
+    if (_steeringIdeaIds.contains(idea.id)) return;
+    HapticFeedback.mediumImpact();
+    setState(() => _steeringIdeaIds.add(idea.id));
+    try {
+      await widget.api.steerManagedSession(
+        workId: widget.workId,
+        ideaId: idea.id,
+        prompt: idea.text,
+      );
+      _showSnack('⚡ 已插话发送至当前运行轮次');
+    } catch (e) {
+      _showSnack('插话失败：$e', isError: true);
+    } finally {
+      if (mounted) setState(() => _steeringIdeaIds.remove(idea.id));
+    }
+  }
+
+  Future<void> _forkCurrentSession() async {
+    final it = _item;
+    if (it == null || _forking || it.isManual) return;
+    final sessionId =
+        it.worker?.sessionId.isNotEmpty == true ? it.worker!.sessionId : it.workId;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: MobileTheme.bgCard,
+        title: const Text('分叉新会话？'),
+        content: Text(
+          '将基于当前「${it.title}」的历史上下文分叉出一个独立新会话（${it.engineDisplayLabel(widget.getLatestSnapshot())}），原会话保持不变。',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('立即分叉'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    setState(() => _forking = true);
+    try {
+      final newWorkId = await widget.api.forkManagedSession(
+        sessionId: sessionId,
+        engine: it.sourceType,
+        cwd: it.cwd,
+        title: '${it.title} (分支)',
+        project: it.project,
+        mode: it.mode,
+        autoApprove: it.autoApprove,
+      );
+      if (!mounted) return;
+      setState(() => _forking = false);
+      if (newWorkId.isNotEmpty) {
+        _showSnack('已分叉新会话，正在跳转…');
+        if (widget.onOpenSessionById != null) {
+          Navigator.of(context).pop();
+          widget.onOpenSessionById!(newWorkId);
+        }
+      } else {
+        _showSnack('已创建分叉会话，返回工作台可查看');
+      }
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _forking = false);
+      _showSnack('分叉失败：$e', isError: true);
+    }
+  }
+
+  Future<void> _openHandoffSheet({String? preferredEngine}) async {
+    final it = _item;
+    if (it == null || it.isManual) return;
+    final newWorkId = await showModalBottomSheet<String>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: MobileTheme.bg,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (_) => _SessionHandoffSheet(
+        api: widget.api,
+        item: it,
+        snapshot: widget.getLatestSnapshot(),
+        initialTargetEngine: preferredEngine,
+      ),
+    );
+    if (!mounted) return;
+    if (newWorkId != null && newWorkId.isNotEmpty) {
+      if (widget.onOpenSessionById != null) {
+        Navigator.of(context).pop();
+        widget.onOpenSessionById!(newWorkId);
+      } else {
+        _showSnack('交接完成，可在工作台打开新会话');
+      }
+    }
+  }
+
+  Future<void> _confirmRollbackMessage(ChatMessage msg) async {
+    final it = _item;
+    if (it == null || it.isManual || it.isRunning) {
+      _showSnack('请先等待本轮运行结束再执行回滚', isError: true);
+      return;
+    }
+    final mode = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: MobileTheme.bgCard,
+        title: const Text('回滚对话到此处'),
+        content: Text(
+          msg.isUser
+              ? '你可以选择「撤回本条并回填输入框」重新修改发送，或「保留本条、删除后续回复」。'
+              : '将截断该条消息之后的对话历史，以便重新向 AI 提问。',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('取消'),
+          ),
+          if (msg.isUser)
+            OutlinedButton(
+              onPressed: () => Navigator.of(ctx).pop('before'),
+              child: const Text('撤回并回填'),
+            ),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: MobileTheme.amber),
+            onPressed: () => Navigator.of(ctx).pop('after'),
+            child: const Text('保留本条、删后续'),
+          ),
+        ],
+      ),
+    );
+    if (mode == null) return;
+    try {
+      final res = await widget.api.rollbackManagedSession(
+        workId: widget.workId,
+        messageId: msg.id,
+        turnId: msg.turnId,
+        mode: mode,
+        inPlace: true,
+      );
+      if (!mounted) return;
+      if (mode == 'before' && msg.text.trim().isNotEmpty) {
+        _inputCtrl.text = msg.text;
+        _inputCtrl.selection = TextSelection.fromPosition(
+          TextPosition(offset: _inputCtrl.text.length),
+        );
+      }
+      final newWid = (res['new_work_id'] as String?)?.trim() ?? '';
+      if (newWid.isNotEmpty &&
+          newWid != widget.workId &&
+          widget.onOpenSessionById != null) {
+        _showSnack('已回滚并切换到新会话');
+        Navigator.of(context).pop();
+        widget.onOpenSessionById!(newWid);
+        return;
+      }
+      _showSnack(mode == 'before' ? '已撤回并回填到输入框' : '已回滚并清理后续记录');
+      await _fetchMessages(limit: _hasMore ? 80 : 0);
+    } catch (e) {
+      _showSnack('回滚失败：$e', isError: true);
+    }
+  }
+
   void _openMoreSheet({int initialTab = 0}) {
     final it = _item;
     if (it == null) return;
@@ -775,6 +948,16 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
         item: it,
         collabInfo: _collabInfo,
         initialTab: initialTab,
+        onOpenHandoff: it.isManual ? null : () => _openHandoffSheet(),
+        onForkSession: it.isManual ? null : _forkCurrentSession,
+        onOpenCodexGoal: it.sourceType.toLowerCase() == 'codex'
+            ? () => CodexGoalBar.openEditorSheet(
+                  context,
+                  workId: widget.workId,
+                  api: widget.api,
+                  currentGoal: _item?.worker?.goal,
+                )
+            : null,
         onOpenCollabSettings: () async {
           final updated = await showSessionCollabSheet(
             context,
@@ -1140,7 +1323,7 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
                 ),
               ),
 
-            // 1:1 复刻 m-error-handoff-bar
+            // 1:1 复刻 m-error-handoff-bar（附带一键换引擎接力按钮）
             if (item != null && item.isError)
               Container(
                 width: double.infinity,
@@ -1152,15 +1335,58 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
                     bottom: BorderSide(color: MobileTheme.coralBorder),
                   ),
                 ),
-                child: Text(
-                  '✗ ${item.worker?.lastError ?? item.worker?.statusDetail ?? '当前会话异常或额度受限'}',
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: MobileTheme.coral,
-                  ),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        '✗ ${item.worker?.lastError ?? item.worker?.statusDetail ?? '当前会话异常或额度受限'}',
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: MobileTheme.coral,
+                        ),
+                      ),
+                    ),
+                    if (!item.isManual) ...[
+                      const SizedBox(width: 8),
+                      InkWell(
+                        borderRadius: BorderRadius.circular(999),
+                        onTap: () => _openHandoffSheet(
+                          preferredEngine: snap?.pickAlternativeEngine(
+                            item.sourceType,
+                          ),
+                        ),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 9, vertical: 4.5),
+                          decoration: BoxDecoration(
+                            color: MobileTheme.coral,
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                          child: const Text(
+                            '换引擎接力',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w700,
+                              color: Colors.white,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
                 ),
+              ),
+
+            // Codex 目标进度条（Goal Mode）
+            if (item != null &&
+                item.sourceType.toLowerCase() == 'codex' &&
+                item.worker?.goal != null)
+              CodexGoalBar(
+                workId: widget.workId,
+                api: widget.api,
+                goal: item.worker!.goal,
               ),
 
             // 1:1 复刻 m-recap-strip（可折叠单行备忘条）
@@ -1440,9 +1666,16 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
                           key: ValueKey<String>(msg.id),
                           message: msg,
                           api: widget.api,
-                          assistantLabel: item?.engineLabel ?? 'Agent',
+                          assistantLabel:
+                              item?.engineDisplayLabel(snap) ?? 'Agent',
                           baseDir: item?.cwd,
                           onQuote: _quoteIntoInput,
+                          onRollback: (item != null &&
+                                  !item.isManual &&
+                                  !isRunning &&
+                                  !msg.isModeSwitch)
+                              ? _confirmRollbackMessage
+                              : null,
                         );
                       },
                     ),
@@ -1668,6 +1901,24 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
                           ),
                         ),
                       ),
+                      if (isRunning && item?.isWaitingApproval != true)
+                        TextButton(
+                          onPressed: _steeringIdeaIds.contains(q.id)
+                              ? null
+                              : () => _steerQueuedIdea(q),
+                          style: TextButton.styleFrom(
+                            visualDensity: VisualDensity.compact,
+                            padding: const EdgeInsets.symmetric(horizontal: 6),
+                            foregroundColor: MobileTheme.amber,
+                          ),
+                          child: Text(
+                            _steeringIdeaIds.contains(q.id) ? '…' : '⚡ 插话',
+                            style: const TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
                       if (!isRunning)
                         TextButton(
                           onPressed: () => _handleSendOrQueue(
@@ -2345,6 +2596,9 @@ class _SessionMoreSheet extends StatefulWidget {
     required this.item,
     this.collabInfo,
     required this.initialTab,
+    this.onOpenHandoff,
+    this.onForkSession,
+    this.onOpenCodexGoal,
     this.onOpenCollabSettings,
     required this.onPatchMemory,
     required this.onToggleWake,
@@ -2358,6 +2612,9 @@ class _SessionMoreSheet extends StatefulWidget {
   final ManagedWorkItem item;
   final CollabSessionInfo? collabInfo;
   final int initialTab;
+  final VoidCallback? onOpenHandoff;
+  final VoidCallback? onForkSession;
+  final VoidCallback? onOpenCodexGoal;
   final Future<void> Function()? onOpenCollabSettings;
   final Future<void> Function({
     String? title,
@@ -2576,6 +2833,76 @@ class _SessionMoreSheetState extends State<_SessionMoreSheet> {
                       ),
                     ),
                   ),
+                  const SizedBox(height: 12),
+                ],
+                if (widget.onOpenHandoff != null ||
+                    widget.onForkSession != null ||
+                    widget.onOpenCodexGoal != null) ...[
+                  Row(
+                    children: [
+                      if (widget.onOpenHandoff != null)
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            onPressed: () {
+                              Navigator.of(context).pop();
+                              widget.onOpenHandoff!();
+                            },
+                            icon: const Icon(Icons.swap_horiz_rounded, size: 17),
+                            label: const Text('换引擎/接力'),
+                            style: OutlinedButton.styleFrom(
+                              padding: const EdgeInsets.symmetric(vertical: 10),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(11),
+                              ),
+                            ),
+                          ),
+                        ),
+                      if (widget.onOpenHandoff != null &&
+                          widget.onForkSession != null)
+                        const SizedBox(width: 8),
+                      if (widget.onForkSession != null)
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            onPressed: () {
+                              Navigator.of(context).pop();
+                              widget.onForkSession!();
+                            },
+                            icon: const Icon(Icons.call_split_rounded, size: 17),
+                            label: const Text('分叉新会话'),
+                            style: OutlinedButton.styleFrom(
+                              padding: const EdgeInsets.symmetric(vertical: 10),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(11),
+                              ),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                  if (widget.onOpenCodexGoal != null) ...[
+                    const SizedBox(height: 8),
+                    SizedBox(
+                      width: double.infinity,
+                      child: OutlinedButton.icon(
+                        onPressed: () {
+                          Navigator.of(context).pop();
+                          widget.onOpenCodexGoal!();
+                        },
+                        icon: const Icon(Icons.flag_rounded, size: 17),
+                        label: Text(
+                          widget.item.worker?.goal != null
+                              ? '编辑 Codex 目标进度'
+                              : '设定 Codex 目标进度（Goal）',
+                        ),
+                        style: OutlinedButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(vertical: 10),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(11),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
                   const SizedBox(height: 12),
                 ],
                 if (widget.onOpenCollabSettings != null) ...[
@@ -2836,6 +3163,346 @@ class _SessionMoreSheetState extends State<_SessionMoreSheet> {
                   }),
                 ],
               ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 原生会话接力（同引擎 / 跨引擎 Handoff）抽屉，支持后台任务轮询与一键跳转新会话。
+class _SessionHandoffSheet extends StatefulWidget {
+  const _SessionHandoffSheet({
+    required this.api,
+    required this.item,
+    this.snapshot,
+    this.initialTargetEngine,
+  });
+
+  final SwarmApiClient api;
+  final ManagedWorkItem item;
+  final DashboardSnapshot? snapshot;
+  final String? initialTargetEngine;
+
+  @override
+  State<_SessionHandoffSheet> createState() => _SessionHandoffSheetState();
+}
+
+class _SessionHandoffSheetState extends State<_SessionHandoffSheet> {
+  late String _targetEngine;
+  String _targetModel = '';
+  bool _hibernateOld = true;
+  bool _directFallback = false;
+  final TextEditingController _titleCtrl = TextEditingController();
+  final TextEditingController _focusCtrl = TextEditingController();
+  bool _submitting = false;
+  HandoffJobState? _job;
+  Timer? _pollTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    final engines = _availableEngines();
+    final preferred = widget.initialTargetEngine?.trim().toLowerCase() ?? '';
+    if (preferred.isNotEmpty && engines.contains(preferred)) {
+      _targetEngine = preferred;
+    } else if (engines.contains(widget.item.sourceType.toLowerCase())) {
+      _targetEngine = widget.item.sourceType.toLowerCase();
+    } else {
+      _targetEngine = engines.isNotEmpty ? engines.first : widget.item.sourceType;
+    }
+    _titleCtrl.text = '${widget.item.title} · 续';
+  }
+
+  @override
+  void dispose() {
+    _pollTimer?.cancel();
+    _titleCtrl.dispose();
+    _focusCtrl.dispose();
+    super.dispose();
+  }
+
+  List<String> _availableEngines() {
+    final list = widget.snapshot?.workSessionEngines() ??
+        const <EngineRegistryEntry>[];
+    if (list.isNotEmpty) {
+      return list.map((e) => e.id).toList(growable: false);
+    }
+    return const <String>['agy', 'codex', 'opencode', 'kiro'];
+  }
+
+  String _engineLabel(String id) =>
+      widget.snapshot?.engineDisplayName(id) ??
+      EngineRegistryEntry.fallbackName(id);
+
+  Future<void> _startHandoff() async {
+    if (_submitting) return;
+    setState(() => _submitting = true);
+    try {
+      final job = await widget.api.startManagedHandoff(
+        workId: widget.item.workId,
+        targetEngine: _targetEngine,
+        targetModel: _targetModel,
+        newTitle: _titleCtrl.text.trim(),
+        nextFocus: _focusCtrl.text.trim(),
+        hibernateOld: _hibernateOld,
+        directFallback: _directFallback,
+      );
+      if (!mounted) return;
+      setState(() => _job = job);
+      if (job.isDone && job.newWorkId.isNotEmpty) {
+        TopToast.show(context, '交接已完成，正在进入新会话');
+        Navigator.of(context).pop(job.newWorkId);
+        return;
+      }
+      if (job.isRunning && job.jobId.isNotEmpty) {
+        _pollTimer?.cancel();
+        _pollTimer = Timer.periodic(const Duration(seconds: 2), (_) {
+          unawaited(_pollJob(job.jobId));
+        });
+      } else {
+        setState(() => _submitting = false);
+      }
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _submitting = false);
+      TopToast.show(context, '启动交接失败：$e', isError: true);
+    }
+  }
+
+  Future<void> _pollJob(String jobId) async {
+    try {
+      final next = await widget.api.fetchHandoffJob(jobId);
+      if (!mounted) return;
+      setState(() => _job = next);
+      if (!next.isRunning) {
+        _pollTimer?.cancel();
+        setState(() => _submitting = false);
+        if (next.isDone && next.newWorkId.isNotEmpty) {
+          TopToast.show(context, '交接完成！');
+        } else if (next.isFailed) {
+          TopToast.show(
+            context,
+            '交接失败：${next.error.isNotEmpty ? next.error : next.message}',
+            isError: true,
+          );
+        }
+      }
+    } catch (_) {}
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final bottomInset = MediaQuery.of(context).viewInsets.bottom;
+    final engines = _availableEngines();
+    final models = widget.snapshot?.modelsForEngine(_targetEngine) ??
+        const <CatalogOption>[];
+    final job = _job;
+
+    return SafeArea(
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(16, 12, 16, 16 + bottomInset),
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Center(
+                child: Container(
+                  width: 36,
+                  height: 4,
+                  decoration: BoxDecoration(
+                    color: MobileTheme.textMuted.withValues(alpha: 0.35),
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 12),
+              Text(
+                '会话接力（同引擎 / 跨引擎）',
+                style: TextStyle(
+                  fontSize: 16.5,
+                  fontWeight: FontWeight.w800,
+                  color: MobileTheme.text,
+                ),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                '将当前上下文整理为标准交接文档并启动新会话继续工作，不丢失历史记忆。',
+                style: TextStyle(fontSize: 12, color: MobileTheme.textMuted),
+              ),
+              const SizedBox(height: 12),
+              Text(
+                '目标引擎',
+                style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w700,
+                  color: MobileTheme.textSoft,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: engines.map((eng) {
+                  final sel = _targetEngine == eng;
+                  return ChoiceChip(
+                    label: Text(
+                      eng == widget.item.sourceType.toLowerCase()
+                          ? '${_engineLabel(eng)} (原引擎)'
+                          : _engineLabel(eng),
+                      style: const TextStyle(fontSize: 12),
+                    ),
+                    selected: sel,
+                    onSelected: _submitting
+                        ? null
+                        : (_) => setState(() {
+                              _targetEngine = eng;
+                              _targetModel = '';
+                            }),
+                  );
+                }).toList(growable: false),
+              ),
+              if (models.isNotEmpty) ...[
+                const SizedBox(height: 10),
+                DropdownButtonFormField<String>(
+                  initialValue:
+                      models.any((m) => m.id == _targetModel) ? _targetModel : '',
+                  decoration: const InputDecoration(
+                    labelText: '目标模型（可选）',
+                    border: OutlineInputBorder(),
+                    isDense: true,
+                  ),
+                  items: [
+                    const DropdownMenuItem<String>(
+                      value: '',
+                      child: Text('跟随目标引擎默认模型'),
+                    ),
+                    ...models.map(
+                      (m) => DropdownMenuItem<String>(
+                        value: m.id,
+                        child: Text(
+                          m.label,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ),
+                  ],
+                  onChanged: _submitting
+                      ? null
+                      : (v) => setState(() => _targetModel = v ?? ''),
+                ),
+              ],
+              const SizedBox(height: 10),
+              TextField(
+                controller: _titleCtrl,
+                enabled: !_submitting,
+                decoration: const InputDecoration(
+                  labelText: '新会话标题',
+                  border: OutlineInputBorder(),
+                  isDense: true,
+                ),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: _focusCtrl,
+                enabled: !_submitting,
+                maxLines: 2,
+                decoration: const InputDecoration(
+                  labelText: '交接给下一棒的重点（可选）',
+                  border: OutlineInputBorder(),
+                  isDense: true,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Material(
+                color: Colors.transparent,
+                clipBehavior: Clip.antiAlias,
+                child: Column(
+                  children: [
+                    SwitchListTile.adaptive(
+                      contentPadding: EdgeInsets.zero,
+                      dense: true,
+                      title: const Text('交接后自动休眠旧会话',
+                          style: TextStyle(fontSize: 13)),
+                      value: _hibernateOld,
+                      onChanged: _submitting
+                          ? null
+                          : (v) => setState(() => _hibernateOld = v),
+                    ),
+                    SwitchListTile.adaptive(
+                      contentPadding: EdgeInsets.zero,
+                      dense: true,
+                      title: const Text('旧会话报错时直接从本地历史摘要接力',
+                          style: TextStyle(fontSize: 13)),
+                      value: _directFallback,
+                      onChanged: _submitting
+                          ? null
+                          : (v) => setState(() => _directFallback = v),
+                    ),
+                  ],
+                ),
+              ),
+              if (job != null) ...[
+                const SizedBox(height: 8),
+                Container(
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: job.isFailed
+                        ? MobileTheme.coralBg
+                        : job.isDone
+                            ? MobileTheme.jadeBg
+                            : MobileTheme.accentBg,
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Row(
+                    children: [
+                      if (job.isRunning) ...[
+                        SizedBox(
+                          width: 15,
+                          height: 15,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: MobileTheme.accent,
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                      ],
+                      Expanded(
+                        child: Text(
+                          job.isDone
+                              ? '交接完成：${job.newTitle.isNotEmpty ? job.newTitle : '已创建接力会话'}'
+                              : job.isFailed
+                                  ? '交接失败：${job.error.isNotEmpty ? job.error : job.message}'
+                                  : '交接进行中${job.message.isNotEmpty ? ' · ${job.message}' : '…'}',
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                            color: job.isFailed
+                                ? MobileTheme.coral
+                                : job.isDone
+                                    ? MobileTheme.jade
+                                    : MobileTheme.accent,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+              const SizedBox(height: 12),
+              if (job != null && job.isDone && job.newWorkId.isNotEmpty)
+                FilledButton.icon(
+                  onPressed: () => Navigator.of(context).pop(job.newWorkId),
+                  icon: const Icon(Icons.arrow_forward_rounded, size: 17),
+                  label: const Text('立即进入新会话'),
+                )
+              else
+                FilledButton(
+                  onPressed: _submitting ? null : _startHandoff,
+                  child: Text(_submitting ? '正在生成交接文档并启动新会话…' : '开始接力'),
+                ),
             ],
           ),
         ),
