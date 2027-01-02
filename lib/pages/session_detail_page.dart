@@ -18,6 +18,7 @@ import '../widgets/codex_goal_bar.dart';
 import '../widgets/markdown_bubble.dart';
 import '../widgets/model_picker_sheet.dart';
 import '../widgets/prediction_bar.dart';
+import '../widgets/status_pulse_badge.dart';
 import '../widgets/top_toast.dart';
 import 'collab_room_page.dart';
 import 'file_viewer_page.dart';
@@ -1080,7 +1081,7 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
           children: [
             // Apple 风格精简单行顶栏
             Container(
-              height: 52,
+              height: 56,
               padding: const EdgeInsets.symmetric(horizontal: 6),
               decoration: BoxDecoration(
                 color: MobileTheme.bg,
@@ -1118,15 +1119,15 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
                           children: [
                             Row(
                               children: [
-                                Container(
-                                  width: 8,
-                                  height: 8,
-                                  decoration: BoxDecoration(
-                                    color: MobileTheme.stateDotColor(displayState),
-                                    shape: BoxShape.circle,
+                                StatusPulseDot(
+                                  color: MobileTheme.stateDotColor(displayState),
+                                  size: 7.5,
+                                  animate: isRunning,
+                                  halo: MobileTheme.isHighlightedState(
+                                    displayState,
                                   ),
                                 ),
-                                const SizedBox(width: 6),
+                                const SizedBox(width: 4),
                                 Expanded(
                                   child: Text(
                                     item?.title ?? '会话详情',
@@ -1141,14 +1142,39 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
                                 ),
                               ],
                             ),
-                            Text(
-                              '${item?.engineLabel ?? 'agy'} · $statusText',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontSize: 11,
-                                color: MobileTheme.textMuted,
-                              ),
+                            const SizedBox(height: 1.5),
+                            Row(
+                              children: [
+                                SessionStatusPill(
+                                  state: displayState,
+                                  label: item?.stateLabel ??
+                                      (isRunning ? '运行中' : '已休眠'),
+                                  compact: true,
+                                ),
+                                const SizedBox(width: 5),
+                                Expanded(
+                                  child: Text(
+                                    isRunning &&
+                                            statusText.isNotEmpty &&
+                                            statusText != '运行中…' &&
+                                            statusText != '运行中'
+                                        ? '${item?.engineDisplayLabel(snap) ?? 'agy'} · $statusText'
+                                        : (item?.engineDisplayLabel(snap) ??
+                                            'agy'),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      fontWeight: isRunning
+                                          ? FontWeight.w600
+                                          : FontWeight.w500,
+                                      color: isRunning
+                                          ? MobileTheme.indigo
+                                          : MobileTheme.textMuted,
+                                    ),
+                                  ),
+                                ),
+                              ],
                             ),
                           ],
                         ),
@@ -1320,6 +1346,16 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
                       ),
                     ],
                   ],
+                ),
+              ),
+
+            // 运行中顶部 2px Apple 蓝极细流动进度条（不占高度，一眼确认仍在执行）
+            if (isRunning)
+              SizedBox(
+                height: 2,
+                child: LinearProgressIndicator(
+                  backgroundColor: MobileTheme.indigoBg,
+                  color: MobileTheme.indigo,
                 ),
               ),
 

@@ -409,6 +409,52 @@ class MobileTheme {
     };
   }
 
+  /// 是否属于需要视觉高亮区分的活跃/待处理状态。
+  static bool isHighlightedState(String state) {
+    return switch (state) {
+      'running' || 'waiting_input' || 'waiting_approval' || 'error' => true,
+      _ => false,
+    };
+  }
+
+  /// 会话状态胶囊的前景文字色与胶囊背景色。
+  static (Color fg, Color bg) statePillColors(String state) {
+    return switch (state) {
+      'running' => (indigo, indigoBg),
+      'waiting_input' => (jade, jadeBg),
+      'waiting_approval' => (amber, amberBg),
+      'error' => (coral, coralBg),
+      'manual' => (openCode, openCodeBg),
+      _ => (textMuted, bgSubtle),
+    };
+  }
+
+  /// 会话列表卡片的不透明淡色底（使用 alphaBlend 混合至 bgCard，防止滑出操作条透底）。
+  static Color stateTintCardBg(String state) {
+    final tintAlpha = isDark ? 0.11 : 0.055;
+    return switch (state) {
+      'running' => Color.alphaBlend(indigo.withValues(alpha: tintAlpha), bgCard),
+      'waiting_input' =>
+        Color.alphaBlend(jade.withValues(alpha: isDark ? 0.10 : 0.05), bgCard),
+      'waiting_approval' =>
+        Color.alphaBlend(amber.withValues(alpha: isDark ? 0.12 : 0.06), bgCard),
+      'error' =>
+        Color.alphaBlend(coral.withValues(alpha: isDark ? 0.12 : 0.06), bgCard),
+      _ => bgCard,
+    };
+  }
+
+  /// 会话列表卡片语义边框色。
+  static Color stateCardBorder(String state) {
+    return switch (state) {
+      'running' => indigoBorder,
+      'waiting_input' => jadeBorder,
+      'waiting_approval' => amberBorder,
+      'error' => coralBorder,
+      _ => isDark ? border : border.withValues(alpha: 0.6),
+    };
+  }
+
   static Color engineTagColor(String sourceType) {
     return switch (sourceType.toLowerCase()) {
       'codex' => jade,

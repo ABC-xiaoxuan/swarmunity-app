@@ -8,6 +8,7 @@ import '../models/collab_models.dart';
 import '../models/swarm_models.dart';
 import '../widgets/apple_badge.dart';
 import '../widgets/brand_avatar.dart';
+import '../widgets/status_pulse_badge.dart';
 import '../widgets/top_toast.dart';
 
 enum _InboxFilter { attention, active, running, collab, ideas, hibernated }
@@ -1371,6 +1372,9 @@ class _InboxRow extends StatelessWidget {
     MobileTheme.watch(context);
     final dState = item.displayState;
     final dotColor = MobileTheme.stateDotColor(dState);
+    final highlighted = MobileTheme.isHighlightedState(dState);
+    final cardBg = MobileTheme.stateTintCardBg(dState);
+    final cardBorder = MobileTheme.stateCardBorder(dState);
     final engColor = MobileTheme.engineTagColor(item.sourceType);
     final engBg = MobileTheme.engineTagBg(item.sourceType);
     final cleanDraft = (localDraft ?? '').trim().replaceAll(RegExp(r'\s+'), ' ');
@@ -1386,247 +1390,264 @@ class _InboxRow extends StatelessWidget {
     return Container(
       margin: const EdgeInsets.only(bottom: 9),
       decoration: BoxDecoration(
-        color: MobileTheme.bgCard,
+        color: cardBg,
         borderRadius: BorderRadius.circular(15),
         border: Border.all(
-          color: item.isAttentionRequired
-              ? MobileTheme.amberBorder
-              : item.isRunning
-                  ? MobileTheme.accentBorder
-                  : (MobileTheme.isDark
-                      ? MobileTheme.border
-                      : MobileTheme.border.withValues(alpha: 0.6)),
-          width: item.isAttentionRequired || item.isRunning ? 1.0 : 0.75,
+          color: cardBorder,
+          width: highlighted ? 1.15 : 0.75,
         ),
       ),
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(15),
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(13, 12, 11, 12),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Padding(
-                padding: const EdgeInsets.only(top: 6, right: 9),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(14.5),
+        child: Stack(
+          children: [
+            if (highlighted)
+              Positioned(
+                left: 0,
+                top: 0,
+                bottom: 0,
                 child: Container(
-                  width: 8,
-                  height: 8,
-                  decoration: BoxDecoration(
-                    color: dotColor,
-                    shape: BoxShape.circle,
-                  ),
+                  width: 3.5,
+                  color: dotColor,
                 ),
               ),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            item.title,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 14.5,
-                              fontWeight: FontWeight.w600,
-                              color: MobileTheme.text,
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 6),
-                        Text(
-                          MobileTheme.formatRelativeTime(item.updatedAt),
-                          style: TextStyle(
-                            fontSize: 11,
-                            color: MobileTheme.textMuted,
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 4),
-                    Row(
-                      children: [
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 6,
-                            vertical: 1.5,
-                          ),
-                          decoration: BoxDecoration(
-                            color: engBg,
-                            borderRadius: BorderRadius.circular(5),
-                          ),
-                          child: Text(
-                            item.engineLabel,
-                            style: TextStyle(
-                              fontSize: 10.5,
-                              fontWeight: FontWeight.w600,
-                              color: engColor,
-                            ),
-                          ),
-                        ),
-                        if (isCollab) ...[
-                          const SizedBox(width: 5),
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 5.5,
-                              vertical: 1.5,
-                            ),
-                            decoration: BoxDecoration(
-                              color: MobileTheme.amberBg,
-                              borderRadius: BorderRadius.circular(5),
-                            ),
-                            child: Text(
-                              '👥 协作',
-                              style: TextStyle(
-                                fontSize: 10,
-                                fontWeight: FontWeight.w700,
-                                color: MobileTheme.amber,
-                              ),
-                            ),
-                          ),
-                        ],
-                        if (item.project.isNotEmpty) ...[
-                          const SizedBox(width: 6),
-                          Flexible(
-                            child: Text(
-                              item.project,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontSize: 11.5,
-                                color: MobileTheme.textMuted,
-                              ),
-                            ),
-                          ),
-                        ],
-                        Text(
-                          ' · ${item.stateLabel}',
-                          style: TextStyle(
-                            fontSize: 11.5,
-                            color: item.isRunning
-                                ? MobileTheme.indigo
-                                : item.isError
-                                    ? MobileTheme.coral
-                                    : MobileTheme.textMuted,
-                          ),
-                        ),
-                        if (!item.isHibernated &&
-                            prediction?.isReplyReady == true) ...[
-                          const SizedBox(width: 5),
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 5,
-                              vertical: 1,
-                            ),
-                            decoration: BoxDecoration(
-                              color: MobileTheme.indigoBg,
-                              borderRadius: BorderRadius.circular(5),
-                            ),
-                            child: Text(
-                              '🔮 猜',
-                              style: TextStyle(
-                                fontSize: 10,
-                                fontWeight: FontWeight.w700,
-                                color: MobileTheme.indigo,
-                              ),
-                            ),
-                          ),
-                        ] else if (!item.isHibernated &&
-                            prediction?.isParkReady == true) ...[
-                          const SizedBox(width: 5),
-                          Text(
-                            '💤',
-                            style: TextStyle(
-                              fontSize: 10.5,
-                              color: MobileTheme.textMuted,
-                            ),
-                          ),
-                        ],
-                      ],
-                    ),
-                    const SizedBox(height: 4),
-                    if (hasLocalDraft)
-                      Text.rich(
-                        TextSpan(
-                          children: [
-                            TextSpan(
-                              text: '[草稿] ',
-                              style: TextStyle(
-                                fontSize: 12.5,
-                                fontWeight: FontWeight.w700,
-                                color: MobileTheme.coral,
-                              ),
-                            ),
-                            TextSpan(
-                              text: cleanDraft,
-                              style: TextStyle(
-                                fontSize: 12.5,
-                                color: MobileTheme.textSoft,
-                              ),
-                            ),
-                          ],
-                        ),
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(height: 1.38),
-                      )
-                    else
-                      Text(
-                        snippet,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 12.5,
-                          color: MobileTheme.textSoft,
-                          height: 1.38,
+            Material(
+              color: Colors.transparent,
+              child: InkWell(
+                onTap: onTap,
+                borderRadius: BorderRadius.circular(14.5),
+                child: Padding(
+                  padding: EdgeInsets.fromLTRB(
+                    highlighted ? 13 : 11,
+                    12,
+                    11,
+                    12,
+                  ),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.only(top: 3, right: 7),
+                        child: StatusPulseDot(
+                          color: dotColor,
+                          size: 8,
+                          animate: dState == 'running',
+                          halo: highlighted,
                         ),
                       ),
-                  ],
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    item.title,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 14.5,
+                                      fontWeight: highlighted
+                                          ? FontWeight.w700
+                                          : FontWeight.w600,
+                                      color: item.isHibernated
+                                          ? MobileTheme.textSoft
+                                          : MobileTheme.text,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 6),
+                                Text(
+                                  MobileTheme.formatRelativeTime(item.updatedAt),
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    color: MobileTheme.textMuted,
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 5),
+                            Row(
+                              children: [
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 6,
+                                    vertical: 1.5,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: engBg,
+                                    borderRadius: BorderRadius.circular(5),
+                                  ),
+                                  child: Text(
+                                    item.engineLabel,
+                                    style: TextStyle(
+                                      fontSize: 10.5,
+                                      fontWeight: FontWeight.w600,
+                                      color: engColor,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 5),
+                                SessionStatusPill(
+                                  state: dState,
+                                  label: item.stateLabel,
+                                ),
+                                if (isCollab) ...[
+                                  const SizedBox(width: 5),
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 5.5,
+                                      vertical: 1.5,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: MobileTheme.amberBg,
+                                      borderRadius: BorderRadius.circular(5),
+                                    ),
+                                    child: Text(
+                                      '👥 协作',
+                                      style: TextStyle(
+                                        fontSize: 10,
+                                        fontWeight: FontWeight.w700,
+                                        color: MobileTheme.amber,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                                if (item.project.isNotEmpty) ...[
+                                  const SizedBox(width: 6),
+                                  Flexible(
+                                    child: Text(
+                                      item.project,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 11.5,
+                                        color: MobileTheme.textMuted,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                                if (!item.isHibernated &&
+                                    prediction?.isReplyReady == true) ...[
+                                  const SizedBox(width: 5),
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 5,
+                                      vertical: 1,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: MobileTheme.indigoBg,
+                                      borderRadius: BorderRadius.circular(5),
+                                    ),
+                                    child: Text(
+                                      '🔮 猜',
+                                      style: TextStyle(
+                                        fontSize: 10,
+                                        fontWeight: FontWeight.w700,
+                                        color: MobileTheme.indigo,
+                                      ),
+                                    ),
+                                  ),
+                                ] else if (!item.isHibernated &&
+                                    prediction?.isParkReady == true) ...[
+                                  const SizedBox(width: 5),
+                                  Text(
+                                    '💤',
+                                    style: TextStyle(
+                                      fontSize: 10.5,
+                                      color: MobileTheme.textMuted,
+                                    ),
+                                  ),
+                                ],
+                              ],
+                            ),
+                            const SizedBox(height: 5),
+                            if (hasLocalDraft)
+                              Text.rich(
+                                TextSpan(
+                                  children: [
+                                    TextSpan(
+                                      text: '[草稿] ',
+                                      style: TextStyle(
+                                        fontSize: 12.5,
+                                        fontWeight: FontWeight.w700,
+                                        color: MobileTheme.coral,
+                                      ),
+                                    ),
+                                    TextSpan(
+                                      text: cleanDraft,
+                                      style: TextStyle(
+                                        fontSize: 12.5,
+                                        color: MobileTheme.textSoft,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(height: 1.38),
+                              )
+                            else
+                              Text(
+                                snippet,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  color: MobileTheme.textSoft,
+                                  height: 1.38,
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      if (item.isHibernated)
+                        InkWell(
+                          onTap: busy ? null : onWake,
+                          borderRadius: BorderRadius.circular(8),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 6,
+                            ),
+                            decoration: BoxDecoration(
+                              color: MobileTheme.accent,
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: busy
+                                ? SizedBox(
+                                    width: 13,
+                                    height: 13,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 1.8,
+                                      color: MobileTheme.onAccent,
+                                    ),
+                                  )
+                                : const Text(
+                                    '⚡',
+                                    style: TextStyle(fontSize: 12),
+                                  ),
+                          ),
+                        )
+                      else
+                        Padding(
+                          padding: const EdgeInsets.only(top: 12),
+                          child: Icon(
+                            Icons.chevron_right_rounded,
+                            size: 18,
+                            color: highlighted
+                                ? dotColor.withValues(alpha: 0.8)
+                                : MobileTheme.textMuted,
+                          ),
+                        ),
+                    ],
+                  ),
                 ),
               ),
-              const SizedBox(width: 6),
-              if (item.isHibernated)
-                InkWell(
-                  onTap: busy ? null : onWake,
-                  borderRadius: BorderRadius.circular(8),
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 8,
-                      vertical: 6,
-                    ),
-                    decoration: BoxDecoration(
-                      color: MobileTheme.accent,
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    child: busy
-                        ? SizedBox(
-                            width: 13,
-                            height: 13,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 1.8,
-                              color: MobileTheme.onAccent,
-                            ),
-                          )
-                        : const Text(
-                            '⚡',
-                            style: TextStyle(fontSize: 12),
-                          ),
-                  ),
-                )
-              else
-                Padding(
-                  padding: EdgeInsets.only(top: 12),
-                  child: Icon(
-                    Icons.chevron_right_rounded,
-                    size: 18,
-                    color: MobileTheme.textMuted,
-                  ),
-                ),
-            ],
-          ),
+            ),
+          ],
         ),
       ),
     );

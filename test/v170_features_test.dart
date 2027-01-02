@@ -3,7 +3,9 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:swarmunity_app/core/mobile_theme.dart';
 import 'package:swarmunity_app/core/relay_auth_service.dart';
+import 'package:swarmunity_app/core/sse_client.dart';
 import 'package:swarmunity_app/core/swarm_api_client.dart';
 import 'package:swarmunity_app/models/node_config.dart';
 import 'package:swarmunity_app/models/swarm_models.dart';
@@ -12,7 +14,10 @@ import 'package:swarmunity_app/pages/engine_settings_page.dart';
 import 'package:swarmunity_app/pages/file_viewer_page.dart';
 import 'package:swarmunity_app/pages/routines_page.dart';
 import 'package:swarmunity_app/pages/server_ops_page.dart';
+import 'package:swarmunity_app/pages/session_detail_page.dart';
+import 'package:swarmunity_app/pages/workbench_tab.dart';
 import 'package:swarmunity_app/widgets/codex_goal_bar.dart';
+import 'package:swarmunity_app/widgets/status_pulse_badge.dart';
 
 class _FakeV170Api extends SwarmApiClient {
   _FakeV170Api()
@@ -169,6 +174,18 @@ class _FakeV170Api extends SwarmApiClient {
   Future<Map<String, dynamic>> runRoutineNow(String routineId) async {
     runNowCalled = true;
     return const <String, dynamic>{'ok': true};
+  }
+
+  @override
+  Future<SessionMessagesPageData> fetchMessages(
+    String workId, {
+    int limit = 80,
+  }) async {
+    return const SessionMessagesPageData(
+      messages: <ChatMessage>[],
+      totalMessages: 0,
+      hasMore: false,
+    );
   }
 }
 
@@ -532,6 +549,149 @@ void main() {
           'GET /api/a2a/attachments/m1/a1',
         ]),
       );
+    });
+  });
+
+  group('v1.17.1 会话运行中与等你输入状态高亮区分', () {
+    test('MobileTheme 语义色为活跃态生成不透明淡色底与区分胶囊色', () {
+      for (final mode in <AppThemeMode>[
+        AppThemeMode.appleLight,
+        AppThemeMode.paperLight,
+        AppThemeMode.obsidianDark,
+      ]) {
+        MobileTheme.setMode(mode);
+        expect(MobileTheme.isHighlightedState('running'), isTrue);
+        expect(MobileTheme.isHighlightedState('waiting_input'), isTrue);
+        expect(MobileTheme.isHighlightedState('waiting_approval'), isTrue);
+        expect(MobileTheme.isHighlightedState('error'), isTrue);
+        expect(MobileTheme.isHighlightedState('hibernated'), isFalse);
+
+        // 混合底色必须完全不透明（防止左滑操作条透底），且与默认卡片底区分
+        final runBg = MobileTheme.stateTintCardBg('running');
+        final waitBg = MobileTheme.stateTintCardBg('waiting_input');
+        expect(runBg.a, 1.0);
+        expect(waitBg.a, 1.0);
+        expect(runBg, isNot(equals(MobileTheme.bgCard)));
+        expect(waitBg, isNot(equals(MobileTheme.bgCard)));
+        expect(runBg, isNot(equals(waitBg)));
+        expect(MobileTheme.stateTintCardBg('hibernated'), MobileTheme.bgCard);
+      }
+      MobileTheme.setMode(AppThemeMode.appleLight);
+    });
+
+    testWidgets('WorkbenchTab 在 390x844 下高亮区分运行中与等你输入卡片且无溢出',
+        (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final api = _FakeV170Api();
+      final snap = DashboardSnapshot(
+        generatedAt: '2027-01-02T13:30:00Z',
+        acpAlive: true,
+        items: <ManagedWorkItem>[
+          const ManagedWorkItem(
+            workId: 'w_run',
+            sourceType: 'codex',
+            title: '正在构建发版任务',
+            project: 'swarmunity-app',
+            state: 'running',
+            recapOneLine: '正在编译正式签名包',
+          ),
+          const ManagedWorkItem(
+            workId: 'w_wait',
+            sourceType: 'agy',
+            title: '等你回复的方案讨论',
+            project: 'swarmunity-app',
+            state: 'waiting_input',
+            recapOneLine: '已完成方案草稿，请确认下一步',
+          ),
+          const ManagedWorkItem(
+            workId: 'w_perm',
+            sourceType: 'claude',
+            title: '待审批脚本执行',
+            project: 'tools',
+            state: 'waiting_approval',
+            needsAttention: true,
+          ),
+          const ManagedWorkItem(
+            workId: 'w_err',
+            sourceType: 'opencode',
+            title: '额度受限异常会话',
+            project: 'api',
+            state: 'error',
+            needsAttention: true,
+          ),
+        ],
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: WorkbenchTab(
+            nodeName: '办公机',
+            brand: const BrandInfo(),
+            api: api,
+            snapshot: snap,
+            sseState: SseConnectionState.connected,
+            usage: null,
+            a2aUnreadCount: 0,
+            onRefresh: () async {},
+            onOpenSession: (_) {},
+            onOpenA2A: () {},
+            onOpenUsage: () {},
+            onOpenWebFallback: () {},
+            onOpenNewModal: () {},
+          ),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 250));
+
+      expect(find.byType(SessionStatusPill), findsNWidgets(4));
+      expect(find.byType(StatusPulseDot), findsNWidgets(4));
+      expect(find.text('运行中'), findsOneWidget);
+      expect(find.text('等你输入'), findsOneWidget);
+      expect(find.text('等你批准'), findsOneWidget);
+      expect(find.text('执行报错'), findsOneWidget);
+    });
+
+    testWidgets('SessionDetailPage 运行中顶栏展示蓝色状态胶囊与顶部进度条且无溢出',
+        (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final api = _FakeV170Api();
+      const runItem = ManagedWorkItem(
+        workId: 'w_run_detail',
+        sourceType: 'codex',
+        title: '高优先级运行中会话标题测试',
+        project: 'swarmunity-app',
+        state: 'running',
+        worker: SwarmWorkerState(
+          sessionId: 'w_run_detail',
+          engine: 'codex',
+          status: 'running',
+          statusDetail: '正在执行单元测试…',
+        ),
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SessionDetailPage(
+            workId: runItem.workId,
+            initialItem: runItem,
+            api: api,
+            snapshotStream: const Stream<DashboardSnapshot>.empty(),
+            getLatestSnapshot: () => null,
+            enablePredictions: false,
+          ),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 250));
+
+      expect(find.byType(SessionStatusPill), findsOneWidget);
+      expect(find.text('运行中'), findsOneWidget);
+      expect(find.byType(LinearProgressIndicator), findsOneWidget);
     });
   });
 }
