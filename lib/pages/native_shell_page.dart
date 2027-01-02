@@ -30,7 +30,9 @@ import 'a2a_inbox_page.dart';
 import 'assistant_tab.dart';
 import 'collab_room_page.dart';
 import 'engine_settings_page.dart';
+import 'knowledge_memory_page.dart';
 import 'more_tab.dart';
+import 'persona_brand_page.dart';
 import 'pet_weather_sheet.dart';
 import 'plugin_manager_page.dart';
 import 'plugin_standalone_page.dart';
@@ -1832,6 +1834,29 @@ class _NativeShellPageState extends State<NativeShellPage>
     );
   }
 
+  Future<void> _openKnowledgeMemory() async {
+    await _pushSubRoute<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => KnowledgeMemoryPage(api: _api),
+      ),
+    );
+  }
+
+  Future<void> _openPersonaBrand() async {
+    await _pushSubRoute<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => PersonaBrandPage(
+          api: _api,
+          initialBrand: _brand,
+          onBrandChanged: (next) {
+            unawaited(widget.storage.saveCachedBrand(widget.node.id, next));
+            if (mounted) setState(() => _brand = next);
+          },
+        ),
+      ),
+    );
+  }
+
   Widget _buildDrainStatusBanner(DaemonDrainState dr) {
     final text = dr.isRestarting
         ? '3722 正在自动重启，请稍候恢复连接…'
@@ -2058,6 +2083,7 @@ class _NativeShellPageState extends State<NativeShellPage>
                           isActive: _tabIndex == 2 && _activeSubRoutes == 0,
                           snapshot: _snapshot,
                           onOpenRoutines: _openRoutines,
+                          onOpenKnowledgeMemory: _openKnowledgeMemory,
                           activeRoutinesCount: _activeRoutinesCount,
                           routinesPausedAll: _routinesPausedAll,
                           onOpenStyleMirror: _pluginPrefs.styleMirrorEnabled
@@ -2098,6 +2124,8 @@ class _NativeShellPageState extends State<NativeShellPage>
                           onOpenPluginManager: _openPluginManager,
                           onOpenStandalonePlugin: _openStandalonePlugin,
                           onOpenEngineSettings: _openEngineSettings,
+                          onOpenKnowledgeMemory: _openKnowledgeMemory,
+                          onOpenPersonaBrand: _openPersonaBrand,
                           onOpenServerOps: _openServerOps,
                           onOpenRoutines: _openRoutines,
                           daemonDrain: _daemonDrain,

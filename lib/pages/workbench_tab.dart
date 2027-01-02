@@ -6,6 +6,7 @@ import '../core/sse_client.dart';
 import '../core/swarm_api_client.dart';
 import '../models/collab_models.dart';
 import '../models/swarm_models.dart';
+import '../models/v180_models.dart';
 import '../widgets/apple_badge.dart';
 import '../widgets/brand_avatar.dart';
 import '../widgets/status_pulse_badge.dart';
@@ -1685,7 +1686,7 @@ class _NewOrAdoptSheet extends StatefulWidget {
 }
 
 class _NewOrAdoptSheetState extends State<_NewOrAdoptSheet> {
-  int _modeTab = 0; // 0 = 新建, 1 = 接管
+  int _modeTab = 0; // 0 = 新建, 1 = 接管, 2 = 手动任务卡
   DashboardSnapshot? _snap;
   String _engine = 'agy';
   String _selectedModel = '';
@@ -1695,6 +1696,11 @@ class _NewOrAdoptSheetState extends State<_NewOrAdoptSheet> {
   final _titleCtrl = TextEditingController();
   final _cwdCtrl = TextEditingController();
   final _promptCtrl = TextEditingController();
+  final _manualTitleCtrl = TextEditingController();
+  final _manualProjectCtrl = TextEditingController(text: '个人计划');
+  final _manualStatusCtrl = TextEditingController();
+  final _manualIdeaCtrl = TextEditingController();
+  String _manualPriority = 'normal';
   bool _autoApprove = true;
   bool _submitting = false;
   bool _loadingCatalog = false;
@@ -1703,6 +1709,7 @@ class _NewOrAdoptSheetState extends State<_NewOrAdoptSheet> {
   bool _loadingDiscover = false;
   String? _discoverError;
   List<DiscoveredSessionItem> _discovered = <DiscoveredSessionItem>[];
+  String? _deletingSessionId;
 
   @override
   void initState() {
@@ -1906,6 +1913,94 @@ class _NewOrAdoptSheetState extends State<_NewOrAdoptSheet> {
     }
   }
 
+  Future<void> _createManualTask() async {
+    if (_submitting) return;
+    final title = _manualTitleCtrl.text.trim();
+    if (title.isEmpty) {
+      TopToast.show(context, '请先填写任务标题', isError: true);
+      return;
+    }
+    setState(() => _submitting = true);
+    try {
+      final workId = await widget.api.createManualTask(
+        title: title,
+        project: _manualProjectCtrl.text.trim(),
+        currentStatusNote: _manualStatusCtrl.text.trim(),
+        firstIdea: _manualIdeaCtrl.text.trim(),
+        priority: _manualPriority,
+      );
+      if (mounted) Navigator.of(context).pop(workId);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _submitting = false);
+      TopToast.show(context, '创建任务卡失败：$e', isError: true);
+    }
+  }
+
+  Future<void> _previewDiscovered(DiscoveredSessionItem s) async {
+    final shouldAdopt = await showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: MobileTheme.bg,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (_) => _DiscoveredPreviewSheet(
+        session: s,
+        api: widget.api,
+      ),
+    );
+    if (shouldAdopt == true && mounted) {
+      await _adopt(s);
+    }
+  }
+
+  Future<void> _confirmDeleteDiscovered(DiscoveredSessionItem s) async {
+    if (_deletingSessionId != null) return;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: MobileTheme.bgCard,
+        title: const Text('永久删除未托管会话？'),
+        content: Text(
+          '将直接删除电脑上「${s.title}」的本地会话记录（${s.engineLabel}），删除后无法恢复，确定继续吗？',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: MobileTheme.coral,
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('永久删除'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    setState(() => _deletingSessionId = s.sessionId);
+    try {
+      await widget.api.deleteDiscoveredSessionPermanently(
+        s.sessionId,
+        engine: s.engine,
+      );
+      if (!mounted) return;
+      setState(() {
+        _discovered.removeWhere((x) => x.sessionId == s.sessionId);
+        _deletingSessionId = null;
+      });
+      TopToast.show(context, '已永久删除该会话');
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _deletingSessionId = null);
+      TopToast.show(context, '删除失败：$e', isError: true);
+    }
+  }
+
   String _engineName(String eng) =>
       _snap?.engineDisplayName(eng) ?? EngineRegistryEntry.fallbackName(eng);
 
@@ -1964,6 +2059,10 @@ class _NewOrAdoptSheetState extends State<_NewOrAdoptSheet> {
     _titleCtrl.dispose();
     _cwdCtrl.dispose();
     _promptCtrl.dispose();
+    _manualTitleCtrl.dispose();
+    _manualProjectCtrl.dispose();
+    _manualStatusCtrl.dispose();
+    _manualIdeaCtrl.dispose();
     super.dispose();
   }
 
@@ -2020,7 +2119,11 @@ class _NewOrAdoptSheetState extends State<_NewOrAdoptSheet> {
                 child: Row(
                   children: [
                     Text(
-                      _modeTab == 0 ? '新建会话' : '接管电脑已有会话',
+                      switch (_modeTab) {
+                        0 => '新建会话',
+                        1 => '接管电脑已有会话',
+                        _ => '新建手动任务卡',
+                      },
                       style: TextStyle(
                         fontSize: 18,
                         fontWeight: FontWeight.w800,
@@ -2067,7 +2170,7 @@ class _NewOrAdoptSheetState extends State<_NewOrAdoptSheet> {
                         onTap: () => setState(() => _modeTab = 0),
                       ),
                       _SheetSegment(
-                        label: '接管已有会话',
+                        label: '接管已有',
                         selected: _modeTab == 1,
                         onTap: () {
                           setState(() => _modeTab = 1);
@@ -2075,6 +2178,11 @@ class _NewOrAdoptSheetState extends State<_NewOrAdoptSheet> {
                             _loadDiscovered();
                           }
                         },
+                      ),
+                      _SheetSegment(
+                        label: '手动任务卡',
+                        selected: _modeTab == 2,
+                        onTap: () => setState(() => _modeTab = 2),
                       ),
                     ],
                   ),
@@ -2085,19 +2193,21 @@ class _NewOrAdoptSheetState extends State<_NewOrAdoptSheet> {
               Flexible(
                 child: SingleChildScrollView(
                   padding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
-                  child: _modeTab == 0
-                      ? _buildCreateForm(
-                          engines: engines,
-                          models: models,
-                          modes: modes,
-                          selectedModelDisplay: selectedModelDisplay,
-                        )
-                      : _buildAdoptList(),
+                  child: switch (_modeTab) {
+                    0 => _buildCreateForm(
+                        engines: engines,
+                        models: models,
+                        modes: modes,
+                        selectedModelDisplay: selectedModelDisplay,
+                      ),
+                    1 => _buildAdoptList(),
+                    _ => _buildManualTaskForm(),
+                  },
                 ),
               ),
 
-              // 底部固定主操作栏（仅新建页）
-              if (_modeTab == 0)
+              // 底部固定主操作栏（新建会话 / 手动任务卡）
+              if (_modeTab == 0 || _modeTab == 2)
                 Container(
                   padding: const EdgeInsets.fromLTRB(16, 10, 16, 14),
                   decoration: BoxDecoration(
@@ -2108,7 +2218,9 @@ class _NewOrAdoptSheetState extends State<_NewOrAdoptSheet> {
                     width: double.infinity,
                     height: 46,
                     child: FilledButton(
-                      onPressed: _submitting ? null : _create,
+                      onPressed: _submitting
+                          ? null
+                          : (_modeTab == 0 ? _create : _createManualTask),
                       style: FilledButton.styleFrom(
                         backgroundColor: MobileTheme.accent,
                         foregroundColor: MobileTheme.onAccent,
@@ -2125,9 +2237,9 @@ class _NewOrAdoptSheetState extends State<_NewOrAdoptSheet> {
                                 color: MobileTheme.onAccent,
                               ),
                             )
-                          : const Text(
-                              '创建并进入会话',
-                              style: TextStyle(
+                          : Text(
+                              _modeTab == 0 ? '创建并进入会话' : '创建手动任务卡',
+                              style: const TextStyle(
                                 fontSize: 15,
                                 fontWeight: FontWeight.w700,
                               ),
@@ -2675,72 +2787,531 @@ class _NewOrAdoptSheetState extends State<_NewOrAdoptSheet> {
           ),
         ),
         ..._discovered.take(25).map((s) {
+          final isDeleting = _deletingSessionId == s.sessionId;
           return Container(
             margin: const EdgeInsets.only(bottom: 8),
-            padding: const EdgeInsets.fromLTRB(13, 10, 10, 10),
+            padding: const EdgeInsets.fromLTRB(13, 10, 12, 9),
             decoration: BoxDecoration(
               color: MobileTheme.bgCard,
               borderRadius: BorderRadius.circular(13),
               border: Border.all(color: MobileTheme.border, width: 0.8),
             ),
-            child: Row(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        '${s.engineLabel} · ${s.project}',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 11,
-                          color: MobileTheme.accent,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                      const SizedBox(height: 2.5),
-                      Text(
-                        s.title,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 14,
-                          fontWeight: FontWeight.w600,
-                          color: MobileTheme.text,
-                        ),
-                      ),
-                      if (s.preview.isNotEmpty)
-                        Text(
-                          s.preview,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 12,
-                            color: MobileTheme.textMuted,
-                          ),
-                        ),
-                    ],
+                Text(
+                  '${s.engineLabel} · ${s.project}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 11,
+                    color: MobileTheme.accent,
+                    fontWeight: FontWeight.w600,
                   ),
                 ),
-                const SizedBox(width: 8),
-                FilledButton(
-                  onPressed: _submitting ? null : () => _adopt(s),
-                  style: FilledButton.styleFrom(
-                    backgroundColor: MobileTheme.accent,
-                    foregroundColor: MobileTheme.onAccent,
-                    visualDensity: VisualDensity.compact,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(9),
+                const SizedBox(height: 2.5),
+                Text(
+                  s.title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w600,
+                    color: MobileTheme.text,
+                  ),
+                ),
+                if (s.preview.isNotEmpty) ...[
+                  const SizedBox(height: 2),
+                  Text(
+                    s.preview,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: MobileTheme.textMuted,
                     ),
                   ),
-                  child: const Text('接管'),
+                ],
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    OutlinedButton.icon(
+                      onPressed: (_submitting || isDeleting)
+                          ? null
+                          : () => _previewDiscovered(s),
+                      icon: const Icon(Icons.visibility_outlined, size: 14),
+                      label: const Text('预览', style: TextStyle(fontSize: 12)),
+                      style: OutlinedButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 4,
+                        ),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    TextButton.icon(
+                      onPressed: (_submitting || isDeleting)
+                          ? null
+                          : () => _confirmDeleteDiscovered(s),
+                      icon: isDeleting
+                          ? SizedBox(
+                              width: 12,
+                              height: 12,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 1.8,
+                                color: MobileTheme.coral,
+                              ),
+                            )
+                          : Icon(
+                              Icons.delete_outline_rounded,
+                              size: 14,
+                              color: MobileTheme.coral,
+                            ),
+                      label: Text(
+                        '删除',
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: MobileTheme.coral,
+                        ),
+                      ),
+                      style: TextButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 4,
+                        ),
+                      ),
+                    ),
+                    const Spacer(),
+                    FilledButton(
+                      onPressed: (_submitting || isDeleting)
+                          ? null
+                          : () => _adopt(s),
+                      style: FilledButton.styleFrom(
+                        backgroundColor: MobileTheme.accent,
+                        foregroundColor: MobileTheme.onAccent,
+                        visualDensity: VisualDensity.compact,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 5,
+                        ),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(9),
+                        ),
+                      ),
+                      child: const Text('接管', style: TextStyle(fontSize: 12.5)),
+                    ),
+                  ],
                 ),
               ],
             ),
           );
         }),
       ],
+    );
+  }
+
+  Widget _buildManualTaskForm() {
+    const priorities = <(String, String)>[
+      ('high', '高优先'),
+      ('normal', '普通'),
+      ('low', '低优先'),
+    ];
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _FormSectionLabel(title: '任务卡信息（不启动 AI 进程，用于记录计划与备忘）'),
+        _FormGroupCard(
+          children: [
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+              child: TextField(
+                controller: _manualTitleCtrl,
+                style: TextStyle(fontSize: 14, color: MobileTheme.text),
+                decoration: InputDecoration(
+                  isDense: true,
+                  border: InputBorder.none,
+                  hintText: '任务标题（必填，如：梳理本周发布清单）',
+                  hintStyle: TextStyle(
+                    fontSize: 13.5,
+                    color: MobileTheme.textMuted,
+                  ),
+                ),
+              ),
+            ),
+            Divider(
+              height: 0.6,
+              thickness: 0.6,
+              indent: 14,
+              color: MobileTheme.border,
+            ),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+              child: TextField(
+                controller: _manualProjectCtrl,
+                style: TextStyle(fontSize: 14, color: MobileTheme.text),
+                decoration: InputDecoration(
+                  isDense: true,
+                  border: InputBorder.none,
+                  hintText: '项目分组（默认：个人计划）',
+                  hintStyle: TextStyle(
+                    fontSize: 13.5,
+                    color: MobileTheme.textMuted,
+                  ),
+                ),
+              ),
+            ),
+            Divider(
+              height: 0.6,
+              thickness: 0.6,
+              indent: 14,
+              color: MobileTheme.border,
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(14, 10, 14, 11),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    '优先级',
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                      color: MobileTheme.text,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: priorities.map((p) {
+                      final active = _manualPriority == p.$1;
+                      return Expanded(
+                        child: Padding(
+                          padding: EdgeInsets.only(
+                            right: p.$1 == priorities.last.$1 ? 0 : 6,
+                          ),
+                          child: GestureDetector(
+                            onTap: () => setState(() => _manualPriority = p.$1),
+                            child: Container(
+                              alignment: Alignment.center,
+                              padding: const EdgeInsets.symmetric(vertical: 7),
+                              decoration: BoxDecoration(
+                                color: active
+                                    ? MobileTheme.accent
+                                    : MobileTheme.bgSubtle,
+                                borderRadius: BorderRadius.circular(9),
+                              ),
+                              child: Text(
+                                p.$2,
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  fontWeight: active
+                                      ? FontWeight.w700
+                                      : FontWeight.w500,
+                                  color: active
+                                      ? MobileTheme.onAccent
+                                      : MobileTheme.textSoft,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      );
+                    }).toList(),
+                  ),
+                ],
+              ),
+            ),
+            Divider(
+              height: 0.6,
+              thickness: 0.6,
+              indent: 14,
+              color: MobileTheme.border,
+            ),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+              child: TextField(
+                controller: _manualStatusCtrl,
+                style: TextStyle(fontSize: 14, color: MobileTheme.text),
+                decoration: InputDecoration(
+                  isDense: true,
+                  border: InputBorder.none,
+                  hintText: '当前状态备注（可选，如：等待设计师确认）',
+                  hintStyle: TextStyle(
+                    fontSize: 13.5,
+                    color: MobileTheme.textMuted,
+                  ),
+                ),
+              ),
+            ),
+            Divider(
+              height: 0.6,
+              thickness: 0.6,
+              indent: 14,
+              color: MobileTheme.border,
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(14, 8, 14, 10),
+              child: TextField(
+                controller: _manualIdeaCtrl,
+                minLines: 2,
+                maxLines: 4,
+                style: TextStyle(fontSize: 14, color: MobileTheme.text),
+                decoration: InputDecoration(
+                  isDense: true,
+                  border: InputBorder.none,
+                  hintText: '首条想法 / 待办要点（可选）',
+                  hintStyle: TextStyle(
+                    fontSize: 13.5,
+                    color: MobileTheme.textMuted,
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+}
+
+class _DiscoveredPreviewSheet extends StatefulWidget {
+  const _DiscoveredPreviewSheet({
+    required this.session,
+    required this.api,
+  });
+
+  final DiscoveredSessionItem session;
+  final SwarmApiClient api;
+
+  @override
+  State<_DiscoveredPreviewSheet> createState() =>
+      _DiscoveredPreviewSheetState();
+}
+
+class _DiscoveredPreviewSheetState extends State<_DiscoveredPreviewSheet> {
+  SessionPreviewData? _preview;
+  bool _loading = true;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    try {
+      final data = await widget.api.previewDiscoveredSession(
+        widget.session.sessionId,
+        engine: widget.session.engine,
+      );
+      if (!mounted) return;
+      setState(() {
+        _preview = data;
+        _loading = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _error = '$e';
+        _loading = false;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    MobileTheme.watch(context);
+    final msgs = _preview?.messages ?? const <ChatMessage>[];
+    return SafeArea(
+      top: false,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.of(context).size.height * 0.82,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const SizedBox(height: 8),
+            Container(
+              width: 36,
+              height: 4,
+              decoration: BoxDecoration(
+                color: MobileTheme.textMuted.withValues(alpha: 0.35),
+                borderRadius: BorderRadius.circular(999),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 10, 10, 8),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          widget.session.title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 15.5,
+                            fontWeight: FontWeight.w800,
+                            color: MobileTheme.text,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          '${widget.session.engineLabel} · ${widget.session.project}${_preview != null ? ' · 共 ${_preview!.totalMessages} 条消息' : ''}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            color: MobileTheme.textMuted,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  IconButton(
+                    onPressed: () => Navigator.of(context).pop(false),
+                    icon: Icon(Icons.close_rounded, color: MobileTheme.textMuted),
+                  ),
+                ],
+              ),
+            ),
+            Divider(height: 0.7, color: MobileTheme.border),
+            Flexible(
+              child: _loading
+                  ? Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 42),
+                      child: Center(
+                        child: CircularProgressIndicator(
+                          color: MobileTheme.accent,
+                        ),
+                      ),
+                    )
+                  : _error != null
+                      ? Padding(
+                          padding: const EdgeInsets.all(24),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                '预览加载失败：$_error',
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  color: MobileTheme.coral,
+                                ),
+                              ),
+                              const SizedBox(height: 10),
+                              OutlinedButton(
+                                onPressed: _load,
+                                child: const Text('重试'),
+                              ),
+                            ],
+                          ),
+                        )
+                      : msgs.isEmpty
+                          ? Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 36),
+                              child: Text(
+                                '暂无可预览的消息记录',
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  color: MobileTheme.textMuted,
+                                ),
+                              ),
+                            )
+                          : ListView.separated(
+                              padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
+                              itemCount: msgs.length,
+                              separatorBuilder: (_, _) =>
+                                  const SizedBox(height: 8),
+                              itemBuilder: (_, i) {
+                                final m = msgs[i];
+                                final isUser = m.isUser;
+                                return Container(
+                                  padding: const EdgeInsets.all(11),
+                                  decoration: BoxDecoration(
+                                    color: isUser
+                                        ? MobileTheme.userBubbleBg
+                                        : MobileTheme.bgCard,
+                                    borderRadius: BorderRadius.circular(12),
+                                    border: Border.all(
+                                      color: isUser
+                                          ? MobileTheme.userBubbleBorder
+                                          : MobileTheme.border,
+                                      width: 0.8,
+                                    ),
+                                  ),
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        isUser ? '我' : widget.session.engineLabel,
+                                        style: TextStyle(
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.w700,
+                                          color: isUser
+                                              ? MobileTheme.accent
+                                              : MobileTheme.indigo,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 4),
+                                      Text(
+                                        m.text.isNotEmpty
+                                            ? m.text
+                                            : '[工具调用或附件消息]',
+                                        maxLines: 8,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontSize: 13,
+                                          height: 1.45,
+                                          color: MobileTheme.text,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                );
+                              },
+                            ),
+            ),
+            Container(
+              padding: const EdgeInsets.fromLTRB(16, 10, 16, 14),
+              decoration: BoxDecoration(
+                color: MobileTheme.bgElev,
+                border: Border(top: BorderSide(color: MobileTheme.border)),
+              ),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton(
+                      onPressed: () => Navigator.of(context).pop(false),
+                      child: const Text('关闭'),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: FilledButton(
+                      onPressed: () => Navigator.of(context).pop(true),
+                      child: const Text('接管此会话'),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }

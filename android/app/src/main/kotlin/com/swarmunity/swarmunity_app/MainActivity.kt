@@ -33,6 +33,8 @@ class MainActivity : FlutterActivity() {
         private const val OTA_CHANNEL = "com.swarmunity.swarmunity_app/ota"
         private const val SYSTEM_CHANNEL = "com.swarmunity.swarmunity_app/system"
         private const val MAX_SHARED_IMAGE_BYTES = 15L * 1024L * 1024L
+        private const val MAX_PICKED_FILE_BYTES = 50L * 1024L * 1024L
+        private const val REQUEST_PICK_DOCUMENT = 9401
     }
 
     private var notificationChannel: MethodChannel? = null
@@ -45,6 +47,7 @@ class MainActivity : FlutterActivity() {
     private var systemChannel: MethodChannel? = null
     private var pendingWorkId: String? = null
     private var pendingSharePayload: Map<String, String>? = null
+    private var pendingPickResult: MethodChannel.Result? = null
     private var audioRecorder: NativeAudioRecorder? = null
     private var voiceCallEngine: NativeVoiceCallEngine? = null
 
@@ -598,9 +601,158 @@ class MainActivity : FlutterActivity() {
                     result.success(freed)
                 }
 
+                "pickDocumentFile" -> {
+                    if (pendingPickResult != null) {
+                        result.error("PICK_BUSY", "已有文件选择窗口正在打开", null)
+                        return@setMethodCallHandler
+                    }
+                    val mimeList = call.argument<List<String>>("mimeTypes")
+                        ?.map { it.trim() }
+                        ?.filter { it.isNotEmpty() }
+                    try {
+                        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                            addCategory(Intent.CATEGORY_OPENABLE)
+                            type = if (mimeList != null && mimeList.size == 1) mimeList[0] else "*/*"
+                            if (mimeList != null && mimeList.size > 1) {
+                                putExtra(Intent.EXTRA_MIME_TYPES, mimeList.toTypedArray())
+                            }
+                        }
+                        pendingPickResult = result
+                        @Suppress("DEPRECATION")
+                        startActivityForResult(intent, REQUEST_PICK_DOCUMENT)
+                    } catch (e: Exception) {
+                        pendingPickResult = null
+                        result.error("PICK_FAILED", e.message ?: "无法打开系统文件选择器", null)
+                    }
+                }
+
+                "deleteTempFile" -> {
+                    val rawPath = call.argument<String>("path")?.trim() ?: ""
+                    val deleted = try {
+                        val f = File(rawPath)
+                        val pickedDir = File(cacheDir, "picked_docs").canonicalPath
+                        if (rawPath.isNotEmpty() && f.canonicalPath.startsWith(pickedDir) && f.isFile) {
+                            f.delete()
+                        } else {
+                            false
+                        }
+                    } catch (_: Exception) {
+                        false
+                    }
+                    result.success(deleted)
+                }
+
                 else -> result.notImplemented()
             }
         }
+    }
+
+    @Deprecated("Overrides FlutterActivity onActivityResult for lightweight document picker")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode == REQUEST_PICK_DOCUMENT) {
+            val cb = pendingPickResult
+            pendingPickResult = null
+            if (cb == null) return
+            val uri = if (resultCode == RESULT_OK) data?.data else null
+            if (uri == null) {
+                cb.success(null)
+                return
+            }
+            Thread {
+                try {
+                    val payload = copyPickedDocumentToCache(uri)
+                    runOnUiThread { cb.success(payload) }
+                } catch (e: Exception) {
+                    runOnUiThread {
+                        cb.error("PICK_READ_FAILED", e.message ?: "读取文件失败", null)
+                    }
+                }
+            }.start()
+            return
+        }
+        super.onActivityResult(requestCode, resultCode, data)
+    }
+
+    private fun copyPickedDocumentToCache(uri: Uri): Map<String, Any> {
+        val resolver = applicationContext.contentResolver
+        var displayName = ""
+        var reportedSize = -1L
+        resolver.query(
+            uri,
+            arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+            null,
+            null,
+            null
+        )?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (nameIdx >= 0) displayName = cursor.getString(nameIdx) ?: ""
+                val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
+                    reportedSize = cursor.getLong(sizeIdx)
+                }
+            }
+        }
+        if (reportedSize > MAX_PICKED_FILE_BYTES) {
+            throw IllegalStateException("所选文件超过 50 MB 上限，请压缩后再发送")
+        }
+
+        val resolvedMime = resolver.getType(uri)?.takeIf { it.isNotBlank() }
+            ?: run {
+                val ext = displayName.substringAfterLast('.', "").lowercase()
+                MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
+            }
+            ?: "application/octet-stream"
+
+        val extFallback = MimeTypeMap.getSingleton().getExtensionFromMimeType(resolvedMime)
+            ?.takeIf { it.isNotBlank() } ?: "bin"
+        val cleanName = if (displayName.isNotBlank()) {
+            displayName.replace(Regex("[\\\\/:*?\"<>|]"), "_").trim()
+        } else {
+            "file_${System.currentTimeMillis()}.$extFallback"
+        }
+
+        val dir = File(cacheDir, "picked_docs")
+        if (!dir.exists()) dir.mkdirs()
+        // 清理 2 小时前的残留临时文件
+        val expireBefore = System.currentTimeMillis() - 2L * 3600L * 1000L
+        dir.listFiles()?.forEach { old ->
+            if (old.lastModified() < expireBefore) {
+                try { old.delete() } catch (_: Exception) {}
+            }
+        }
+
+        val target = File(dir, "${System.currentTimeMillis()}_${cleanName.takeLast(80)}")
+        var total = 0L
+        resolver.openInputStream(uri)?.use { input ->
+            FileOutputStream(target).use { out ->
+                val buf = ByteArray(32 * 1024)
+                var read = input.read(buf)
+                while (read > 0) {
+                    total += read
+                    if (total > MAX_PICKED_FILE_BYTES) {
+                        try { out.close() } catch (_: Exception) {}
+                        try { target.delete() } catch (_: Exception) {}
+                        throw IllegalStateException("所选文件超过 50 MB 上限，请压缩后再发送")
+                    }
+                    out.write(buf, 0, read)
+                    read = input.read(buf)
+                }
+                out.flush()
+            }
+        } ?: throw IllegalStateException("无法读取所选文件内容")
+
+        if (total <= 0L) {
+            try { target.delete() } catch (_: Exception) {}
+            throw IllegalStateException("不能上传空文件")
+        }
+
+        return mapOf(
+            "path" to target.absolutePath,
+            "name" to cleanName,
+            "mimeType" to resolvedMime,
+            "size" to total
+        )
     }
 
     private fun measureDirBytes(dir: File?): Long {

@@ -42,6 +42,33 @@ class SharedPayload {
   }
 }
 
+/// 从 Android 系统文件选择器（`ACTION_OPEN_DOCUMENT`）选中的任意本地文档载体。
+class PickedDocumentFile {
+  const PickedDocumentFile({
+    required this.path,
+    required this.name,
+    required this.mimeType,
+    required this.size,
+  });
+
+  final String path;
+  final String name;
+  final String mimeType;
+  final int size;
+
+  bool get isImage => mimeType.toLowerCase().startsWith('image/');
+
+  factory PickedDocumentFile.fromMap(Map<dynamic, dynamic> map) {
+    return PickedDocumentFile(
+      path: (map['path'] as String?)?.trim() ?? '',
+      name: (map['name'] as String?)?.trim() ?? 'file.bin',
+      mimeType: (map['mimeType'] as String?)?.trim() ??
+          'application/octet-stream',
+      size: (map['size'] as num?)?.toInt() ?? 0,
+    );
+  }
+}
+
 /// 统一桥接 Android 系统分享接入、电池优化白名单检测/跳转以及原生缓存读写。
 class SystemBridgeService {
   SystemBridgeService._();
@@ -138,5 +165,31 @@ class SystemBridgeService {
     } catch (_) {
       return 0;
     }
+  }
+
+  /// 调用 Android 系统文件选择器选取任意文件（流式缓存、50 MB 上限，零额外权限）。
+  static Future<PickedDocumentFile?> pickDocumentFile({
+    List<String>? mimeTypes,
+  }) async {
+    final raw = await _channel.invokeMapMethod<dynamic, dynamic>(
+      'pickDocumentFile',
+      <String, dynamic>{
+        'mimeTypes': ?mimeTypes,
+      },
+    );
+    if (raw == null) return null;
+    final doc = PickedDocumentFile.fromMap(raw);
+    return doc.path.isNotEmpty ? doc : null;
+  }
+
+  /// 清理本次文件选择产生的临时缓存文件。
+  static Future<void> deleteTempFile(String path) async {
+    if (path.trim().isEmpty) return;
+    try {
+      await _channel.invokeMethod<bool>(
+        'deleteTempFile',
+        <String, dynamic>{'path': path},
+      );
+    } catch (_) {}
   }
 }

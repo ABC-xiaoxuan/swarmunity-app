@@ -1036,20 +1036,44 @@ class MessageFile {
 
 class ToolCallInfo {
   const ToolCallInfo({
+    this.id = '',
     required this.title,
     this.status = '',
+    this.hasDetail = false,
+    this.detail = '',
   });
 
+  final String id;
   final String title;
   final String status;
+  final bool hasDetail;
+  final String detail;
+
+  bool get canInspect =>
+      detail.isNotEmpty || (hasDetail && id.isNotEmpty) || id.isNotEmpty;
 
   factory ToolCallInfo.fromJson(Map<String, dynamic> json) {
+    final id = (json['id'] as String?)?.trim() ??
+        (json['tool_id'] as String?)?.trim() ??
+        (json['call_id'] as String?)?.trim() ??
+        '';
     final title = (json['title'] as String?)?.trim() ??
         (json['name'] as String?)?.trim() ??
         (json['tool'] as String?)?.trim() ??
         '工具调用';
     final status = (json['status'] as String?)?.trim() ?? '';
-    return ToolCallInfo(title: title, status: status);
+    final inlineDetail = (json['detail'] as String?)?.trim() ??
+        (json['text'] as String?)?.trim() ??
+        (json['output'] as String?)?.trim() ??
+        (json['input'] as String?)?.trim() ??
+        '';
+    return ToolCallInfo(
+      id: id,
+      title: title,
+      status: status,
+      hasDetail: json['has_detail'] == true || inlineDetail.isNotEmpty,
+      detail: inlineDetail,
+    );
   }
 }
 

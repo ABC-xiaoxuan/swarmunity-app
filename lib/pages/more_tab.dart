@@ -38,6 +38,8 @@ class MoreTab extends StatelessWidget {
     this.onOpenPluginManager,
     this.onOpenStandalonePlugin,
     this.onOpenEngineSettings,
+    this.onOpenKnowledgeMemory,
+    this.onOpenPersonaBrand,
     this.onOpenServerOps,
     this.onOpenRoutines,
     this.daemonDrain,
@@ -83,6 +85,8 @@ class MoreTab extends StatelessWidget {
   final VoidCallback? onOpenPluginManager;
   final void Function(PluginRecord plugin)? onOpenStandalonePlugin;
   final VoidCallback? onOpenEngineSettings;
+  final VoidCallback? onOpenKnowledgeMemory;
+  final VoidCallback? onOpenPersonaBrand;
   final VoidCallback? onOpenServerOps;
   final VoidCallback? onOpenRoutines;
   final DaemonDrainState? daemonDrain;
@@ -203,6 +207,15 @@ class MoreTab extends StatelessWidget {
     return '服务端更新、热重载 3721、预约重启与会话瘦身';
   }
 
+  List<Widget> _withInsetDividers(List<Widget> rows) {
+    final out = <Widget>[];
+    for (var i = 0; i < rows.length; i++) {
+      if (i > 0) out.add(_InsetDivider());
+      out.add(rows[i]);
+    }
+    return out;
+  }
+
   @override
   Widget build(BuildContext context) {
     MobileTheme.watch(context);
@@ -313,15 +326,17 @@ class MoreTab extends StatelessWidget {
             _buildQuickPluginsCard(quickPlugins),
           ],
 
-          // ── 分组 0：办公机引擎、定时提醒与服务维护（v1.17.0 原生控制台）──
+          // ── 分组 0：办公机引擎、知识记忆、人设形象、定时提醒与服务维护 ──
           if (onOpenEngineSettings != null ||
+              onOpenKnowledgeMemory != null ||
+              onOpenPersonaBrand != null ||
               onOpenRoutines != null ||
               onOpenServerOps != null) ...[
             const SizedBox(height: 20),
             const _SectionHeader(title: '办公机与自动化'),
             _InsetGroup(
-              children: [
-                if (onOpenEngineSettings != null) ...[
+              children: _withInsetDividers(<Widget>[
+                if (onOpenEngineSettings != null)
                   _SettingsRow(
                     icon: Icons.memory_rounded,
                     iconBg: const Color(0xFF007AFF),
@@ -329,9 +344,23 @@ class MoreTab extends StatelessWidget {
                     subtitle: _enginesSummaryLine(),
                     onTap: onOpenEngineSettings,
                   ),
-                ],
-                if (onOpenRoutines != null) ...[
-                  if (onOpenEngineSettings != null) _InsetDivider(),
+                if (onOpenKnowledgeMemory != null)
+                  _SettingsRow(
+                    icon: Icons.auto_stories_rounded,
+                    iconBg: const Color(0xFF34C759),
+                    title: '长期知识记忆库',
+                    subtitle: '跨会话记忆页、归档检索与快照回滚',
+                    onTap: onOpenKnowledgeMemory,
+                  ),
+                if (onOpenPersonaBrand != null)
+                  _SettingsRow(
+                    icon: Icons.face_retouching_natural_rounded,
+                    iconBg: const Color(0xFFFF2D55),
+                    title: '助理人设与形象',
+                    subtitle: '品牌名称、头像、人设语气与角色包迁移',
+                    onTap: onOpenPersonaBrand,
+                  ),
+                if (onOpenRoutines != null)
                   _SettingsRow(
                     icon: Icons.alarm_rounded,
                     iconBg: const Color(0xFFFF9500),
@@ -349,10 +378,7 @@ class MoreTab extends StatelessWidget {
                         : MobileTheme.jade,
                     onTap: onOpenRoutines,
                   ),
-                ],
-                if (onOpenServerOps != null) ...[
-                  if (onOpenEngineSettings != null || onOpenRoutines != null)
-                    _InsetDivider(),
+                if (onOpenServerOps != null)
                   _SettingsRow(
                     icon: Icons.dns_rounded,
                     iconBg: const Color(0xFF5856D6),
@@ -366,8 +392,7 @@ class MoreTab extends StatelessWidget {
                     trailingValueColor: MobileTheme.amber,
                     onTap: onOpenServerOps,
                   ),
-                ],
-              ],
+              ]),
             ),
           ],
 

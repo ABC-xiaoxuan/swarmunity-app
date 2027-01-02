@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart' as crypto;
+
 import '../models/collab_models.dart';
 import '../models/node_config.dart';
 import '../models/pet_models.dart';
@@ -10,6 +12,7 @@ import '../models/style_mirror_models.dart';
 import '../models/swarm_models.dart';
 import '../models/token_receipt_models.dart';
 import '../models/v170_models.dart';
+import '../models/v180_models.dart';
 import '../models/voice_call_models.dart';
 import 'cookie_parser.dart';
 import 'json_decode_helper.dart';
@@ -2181,6 +2184,462 @@ class SwarmApiClient {
       'DELETE',
       '/api/watchers/${Uri.encodeComponent(watcherId)}',
     );
+  }
+
+  Future<WatcherItem> createWatcher({
+    required String sourceWorkId,
+    String targetWorkId = '',
+    bool notifyAssistant = false,
+    String prompt = '',
+    String note = '',
+  }) async {
+    final data = await _requestJson(
+      'POST',
+      '/api/watchers',
+      body: <String, dynamic>{
+        'source_work_id': sourceWorkId,
+        'target_work_id': targetWorkId,
+        'notify_assistant': notifyAssistant,
+        'prompt': prompt,
+        'note': note,
+      },
+    );
+    final raw = data['watcher'];
+    if (raw is Map) {
+      return WatcherItem.fromJson(
+        raw.map((k, v) => MapEntry(k.toString(), v)),
+      );
+    }
+    return WatcherItem(
+      id: '',
+      sourceWorkId: sourceWorkId,
+      targetWorkId: targetWorkId,
+      notifyAssistant: notifyAssistant,
+      prompt: prompt,
+      note: note,
+    );
+  }
+
+  // ── v1.18.0 新增：智能分片上传、知识记忆库、人设/角色包、工具详情、手动卡、预览删除与批量接力 ──
+
+  /// 智能文件上传：<= 2 MB 直接单次上传；> 2 MB 自动切 1 MB 分片上传（带进度回调与取消清理）。
+  Future<Map<String, dynamic>> uploadFileSmart({
+    required Uint8List bytes,
+    required String fileName,
+    required String mimeType,
+    bool forAssistant = false,
+    void Function(double progress)? onProgress,
+    bool Function()? isCancelled,
+  }) async {
+    const chunkThresholdBytes = 2 * 1024 * 1024;
+    if (bytes.length <= chunkThresholdBytes) {
+      onProgress?.call(0.35);
+      final meta = forAssistant
+          ? await uploadAssistantMedia(
+              bytes: bytes,
+              fileName: fileName,
+              mimeType: mimeType,
+            )
+          : await uploadGeneralFile(
+              bytes: bytes,
+              fileName: fileName,
+              mimeType: mimeType,
+            );
+      onProgress?.call(1.0);
+      return meta;
+    }
+
+    String uploadId = '';
+    try {
+      final startRes = await _requestJson(
+        'POST',
+        '/api/chat/upload/start',
+        body: <String, dynamic>{
+          'filename': fileName,
+          'size': bytes.length,
+          'mime_type': mimeType,
+        },
+        customTimeout: const Duration(seconds: 25),
+      );
+      uploadId = (startRes['upload_id'] as String?)?.trim() ?? '';
+      if (uploadId.isEmpty) {
+        throw const SwarmApiException('服务端未返回分片上传编号');
+      }
+      final srvChunk = (startRes['chunk_size'] as num?)?.toInt() ?? (1024 * 1024);
+      final chunkSize = srvChunk.clamp(256 * 1024, 2 * 1024 * 1024);
+
+      var offset = 0;
+      var index = 0;
+      while (offset < bytes.length) {
+        if (isCancelled != null && isCancelled()) {
+          await abortChunkUpload(uploadId);
+          throw const SwarmApiException('已取消文件上传');
+        }
+        final end = (offset + chunkSize).clamp(0, bytes.length);
+        final slice = Uint8List.sublistView(bytes, offset, end);
+        await _requestRawUpload(
+          path:
+              '/api/chat/upload/chunk?upload_id=${Uri.encodeQueryComponent(uploadId)}&index=$index&offset=$offset',
+          bytes: slice,
+          mimeType: 'application/octet-stream',
+        );
+        offset = end;
+        index++;
+        onProgress?.call((offset / bytes.length).clamp(0.05, 0.94));
+      }
+
+      final digest = crypto.sha256.convert(bytes).toString();
+      final fin = await _requestJson(
+        'POST',
+        '/api/chat/upload/finish',
+        body: <String, dynamic>{
+          'upload_id': uploadId,
+          'sha256': digest,
+        },
+        customTimeout: const Duration(seconds: 40),
+      );
+      onProgress?.call(1.0);
+      final raw = forAssistant
+          ? (fin['attachment'] ?? fin['file'])
+          : (fin['file'] ?? fin['attachment']);
+      if (raw is Map) {
+        return raw.map((k, v) => MapEntry(k.toString(), v));
+      }
+      throw const SwarmApiException('分片合并完成但未返回附件元信息');
+    } catch (e) {
+      if (uploadId.isNotEmpty) {
+        unawaited(abortChunkUpload(uploadId));
+      }
+      rethrow;
+    }
+  }
+
+  Future<void> abortChunkUpload(String uploadId) async {
+    if (uploadId.trim().isEmpty) return;
+    try {
+      await _requestJson(
+        'POST',
+        '/api/chat/upload/abort',
+        body: <String, dynamic>{'upload_id': uploadId},
+      );
+    } catch (_) {}
+  }
+
+  // ── 长期知识记忆库（/api/memory/*） ──
+
+  Future<KnowledgeMemoryOverview> fetchKnowledgeMemory() async {
+    final data = await _requestJson('GET', '/api/memory');
+    return KnowledgeMemoryOverview.fromJson(data);
+  }
+
+  Future<KnowledgeMemoryPageDetail> fetchKnowledgeMemoryPage(String path) async {
+    final data = await _requestJson(
+      'GET',
+      '/api/memory/page?path=${Uri.encodeQueryComponent(path)}',
+    );
+    return KnowledgeMemoryPageDetail.fromJson(data);
+  }
+
+  Future<(KnowledgeMemoryPageDetail, KnowledgeMemoryOverview)>
+      upsertKnowledgeMemoryPage({
+    required String path,
+    String? title,
+    String? summary,
+    String? body,
+    bool? enabled,
+    bool? locked,
+    String? scope,
+    List<String>? tags,
+  }) async {
+    final data = await _requestJson(
+      'PUT',
+      '/api/memory/page',
+      body: <String, dynamic>{
+        'path': path,
+        'title': ?title,
+        'summary': ?summary,
+        'body': ?body,
+        'enabled': ?enabled,
+        'locked': ?locked,
+        'scope': ?scope,
+        'tags': ?tags,
+      },
+    );
+    return (
+      KnowledgeMemoryPageDetail.fromJson(data),
+      KnowledgeMemoryOverview.fromJson(data),
+    );
+  }
+
+  Future<KnowledgeMemoryOverview> archiveKnowledgeMemoryPage(
+    String path, {
+    String reason = 'manual archive',
+  }) async {
+    final data = await _requestJson(
+      'POST',
+      '/api/memory/page/archive',
+      body: <String, dynamic>{'path': path, 'reason': reason},
+    );
+    return KnowledgeMemoryOverview.fromJson(data);
+  }
+
+  Future<KnowledgeMemoryOverview> deleteKnowledgeMemoryPage(String path) async {
+    final data = await _requestJson(
+      'DELETE',
+      '/api/memory/page?path=${Uri.encodeQueryComponent(path)}',
+    );
+    return KnowledgeMemoryOverview.fromJson(data);
+  }
+
+  Future<List<KnowledgeMemorySearchHit>> searchKnowledgeMemory(
+    String query, {
+    bool includeArchive = false,
+    int limit = 15,
+  }) async {
+    final data = await _requestJson(
+      'GET',
+      '/api/memory/search?q=${Uri.encodeQueryComponent(query)}&archive=${includeArchive ? '1' : '0'}&limit=$limit',
+    );
+    final raw = data['results'];
+    final hits = <KnowledgeMemorySearchHit>[];
+    if (raw is List) {
+      for (final e in raw) {
+        if (e is Map) {
+          hits.add(
+            KnowledgeMemorySearchHit.fromJson(
+              e.map((k, v) => MapEntry(k.toString(), v)),
+            ),
+          );
+        }
+      }
+    }
+    return hits;
+  }
+
+  Future<void> patchKnowledgeMemoryConfig({
+    bool? autoHydrate,
+    int? hydrateIntervalHours,
+  }) async {
+    await _requestJson(
+      'PATCH',
+      '/api/memory/config',
+      body: <String, dynamic>{
+        'auto_hydrate': ?autoHydrate,
+        'hydrate_interval_hours': ?hydrateIntervalHours,
+      },
+    );
+  }
+
+  Future<Map<String, dynamic>> triggerKnowledgeMemoryHydrate({
+    bool force = true,
+  }) async {
+    return _requestJson(
+      'POST',
+      '/api/memory/hydrate',
+      body: <String, dynamic>{'force': force, 'sync': false},
+      customTimeout: const Duration(seconds: 30),
+    );
+  }
+
+  Future<KnowledgeMemoryOverview> restoreKnowledgeMemorySnapshot(
+    String snapId,
+  ) async {
+    final data = await _requestJson(
+      'POST',
+      '/api/memory/snapshots/${Uri.encodeComponent(snapId)}/restore',
+      body: const <String, dynamic>{},
+      customTimeout: const Duration(seconds: 30),
+    );
+    return KnowledgeMemoryOverview.fromJson(data);
+  }
+
+  // ── 助理人设、品牌形象与角色包（/api/persona, /api/brand, /api/character-pack） ──
+
+  Future<PersonaProfile> fetchPersona() async {
+    final data = await _requestJson('GET', '/api/persona');
+    return PersonaProfile.fromJson(data);
+  }
+
+  Future<PersonaProfile> savePersona({
+    bool? enabled,
+    String? summary,
+    String? addressUser,
+    List<String>? toneRules,
+    List<String>? catchphrases,
+    List<String>? avoidRules,
+  }) async {
+    final data = await _requestJson(
+      'PUT',
+      '/api/persona',
+      body: <String, dynamic>{
+        'enabled': ?enabled,
+        'summary': ?summary,
+        'address_user': ?addressUser,
+        'tone_rules': ?toneRules,
+        'catchphrases': ?catchphrases,
+        'avoid_rules': ?avoidRules,
+      },
+    );
+    return PersonaProfile.fromJson(data);
+  }
+
+  Future<PersonaProfile> resetPersona() async {
+    final data = await _requestJson(
+      'POST',
+      '/api/persona/reset',
+      body: const <String, dynamic>{},
+    );
+    return PersonaProfile.fromJson(data);
+  }
+
+  Future<BrandInfo> patchBrand({
+    String? name,
+    String? assistantName,
+    String? shortTab,
+  }) async {
+    final data = await _requestJson(
+      'PATCH',
+      '/api/brand',
+      body: <String, dynamic>{
+        'name': ?name,
+        'assistant_name': ?assistantName,
+        'short_tab': ?shortTab,
+      },
+    );
+    return BrandInfo.fromJson(data);
+  }
+
+  Future<BrandInfo> uploadBrandImage({
+    required Uint8List bytes,
+    required String fileName,
+    required String mimeType,
+    String slot = 'avatar',
+    bool removeBg = false,
+    bool autoAvatar = true,
+  }) async {
+    final path =
+        '/api/brand/upload?slot=${Uri.encodeQueryComponent(slot)}&filename=${Uri.encodeQueryComponent(fileName)}&remove_bg=${removeBg ? '1' : '0'}&auto_avatar=${autoAvatar ? '1' : '0'}';
+    final data = await _requestRawUpload(
+      path: path,
+      bytes: bytes,
+      mimeType: mimeType,
+    );
+    return BrandInfo.fromJson(data);
+  }
+
+  Future<BrandInfo> resetBrand() async {
+    final data = await _requestJson(
+      'POST',
+      '/api/brand/reset',
+      body: const <String, dynamic>{},
+    );
+    return BrandInfo.fromJson(data);
+  }
+
+  String characterPackExportUrl() => resolveUrl('/api/character-pack/export');
+
+  Future<Map<String, dynamic>> importCharacterPack(Uint8List zipBytes) async {
+    return _requestRawUpload(
+      path: '/api/character-pack/import',
+      bytes: zipBytes,
+      mimeType: 'application/zip',
+    );
+  }
+
+  Future<Map<String, dynamic>> resetCharacterPack() async {
+    return _requestJson(
+      'POST',
+      '/api/character-pack/reset',
+      body: const <String, dynamic>{},
+    );
+  }
+
+  // ── 工具详情、未托管会话预览与删除、手动任务卡、批量接力 ──
+
+  Future<String> fetchManagedToolDetail(String workId, String toolId) async {
+    final data = await _requestJson(
+      'GET',
+      '/api/managed/${Uri.encodeComponent(workId)}/tool-detail?tool_id=${Uri.encodeQueryComponent(toolId)}',
+    );
+    return (data['text'] as String?) ?? '';
+  }
+
+  Future<SessionPreviewData> previewDiscoveredSession(
+    String sessionId, {
+    String engine = '',
+    int limit = 24,
+  }) async {
+    final qs = <String>[
+      if (engine.isNotEmpty) 'engine=${Uri.encodeQueryComponent(engine)}',
+      'limit=$limit',
+    ].join('&');
+    final data = await _requestJson(
+      'GET',
+      '/api/sessions/${Uri.encodeComponent(sessionId)}/preview?$qs',
+      customTimeout: const Duration(seconds: 25),
+    );
+    return SessionPreviewData.fromJson(sessionId, data);
+  }
+
+  Future<void> deleteDiscoveredSessionPermanently(
+    String sessionId, {
+    String engine = '',
+  }) async {
+    final q = engine.isNotEmpty
+        ? '?engine=${Uri.encodeQueryComponent(engine)}'
+        : '';
+    await _requestJson(
+      'DELETE',
+      '/api/sessions/${Uri.encodeComponent(sessionId)}$q',
+      customTimeout: const Duration(seconds: 25),
+    );
+  }
+
+  Future<String> createManualTask({
+    required String title,
+    String project = '个人计划',
+    String currentStatusNote = '',
+    String firstIdea = '',
+    String priority = 'normal',
+  }) async {
+    final data = await _requestJson(
+      'POST',
+      '/api/manual-tasks',
+      body: <String, dynamic>{
+        'title': title,
+        'project': project.trim().isNotEmpty ? project.trim() : '个人计划',
+        'current_status_note': currentStatusNote,
+        'first_idea': firstIdea,
+        'priority': priority,
+      },
+    );
+    return (data['work_id'] as String?)?.trim() ?? '';
+  }
+
+  Future<BatchCompactJobState> startBatchHandoff({
+    List<String>? workIds,
+    bool hibernateOld = true,
+    bool directFallback = false,
+  }) async {
+    final data = await _requestJson(
+      'POST',
+      '/api/handoff/batch',
+      body: <String, dynamic>{
+        if (workIds != null && workIds.isNotEmpty) 'work_ids': workIds,
+        'hibernate_old': hibernateOld,
+        'direct_fallback': directFallback,
+      },
+      customTimeout: const Duration(seconds: 30),
+    );
+    return BatchCompactJobState.fromJson(data);
+  }
+
+  Future<BatchCompactJobState> fetchHandoffBatchJob(String batchId) async {
+    final data = await _requestJson(
+      'GET',
+      '/api/handoff/batch/${Uri.encodeComponent(batchId)}',
+    );
+    return BatchCompactJobState.fromJson(data);
   }
 
   // ── v1.17.0 新增：站内信名片、存储统计、清理策略与直读文本兜底 ──────────

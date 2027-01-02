@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
@@ -8,6 +9,7 @@ import '../core/download_service.dart';
 import '../core/mobile_theme.dart';
 import '../core/notification_service.dart';
 import '../core/swarm_api_client.dart';
+import '../core/system_bridge_service.dart';
 import '../models/swarm_models.dart';
 import '../models/v170_models.dart';
 import '../widgets/apple_badge.dart';
@@ -1268,6 +1270,46 @@ class _ComposeA2ASheetState extends State<_ComposeA2ASheet> {
     super.dispose();
   }
 
+  Future<void> _showComposeAttachmentPicker() async {
+    if (_uploading || _sending) return;
+    final choice = await showModalBottomSheet<String>(
+      context: context,
+      backgroundColor: MobileTheme.bg,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+      ),
+      builder: (ctx) => SafeArea(
+        top: false,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const SizedBox(height: 8),
+            ListTile(
+              leading: Icon(Icons.photo_library_outlined,
+                  color: MobileTheme.accent),
+              title: const Text('从相册选图片'),
+              onTap: () => Navigator.of(ctx).pop('image'),
+            ),
+            ListTile(
+              leading: Icon(Icons.insert_drive_file_outlined,
+                  color: MobileTheme.accent),
+              title: const Text('选择手机文件'),
+              subtitle: const Text('PDF、文档、代码、压缩包等，最大 50 MB'),
+              onTap: () => Navigator.of(ctx).pop('file'),
+            ),
+            const SizedBox(height: 6),
+          ],
+        ),
+      ),
+    );
+    if (!mounted || choice == null) return;
+    if (choice == 'image') {
+      await _pickAttachmentImage();
+    } else if (choice == 'file') {
+      await _pickAttachmentDocument();
+    }
+  }
+
   Future<void> _pickAttachmentImage() async {
     if (_uploading || _sending) return;
     try {
@@ -1305,6 +1347,40 @@ class _ComposeA2ASheetState extends State<_ComposeA2ASheet> {
         _uploading = false;
         _error = '上传附件失败：$e';
       });
+    }
+  }
+
+  Future<void> _pickAttachmentDocument() async {
+    if (_uploading || _sending) return;
+    PickedDocumentFile? picked;
+    try {
+      picked = await SystemBridgeService.pickDocumentFile();
+      if (picked == null || !mounted) return;
+      setState(() {
+        _uploading = true;
+        _error = null;
+      });
+      final bytes = await File(picked.path).readAsBytes();
+      final staged = await widget.api.stageA2AAttachment(
+        bytes: bytes,
+        fileName: picked.name,
+        mimeType: picked.mimeType,
+      );
+      if (!mounted) return;
+      setState(() {
+        _stagedAttachments.add(staged);
+        _uploading = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _uploading = false;
+        _error = '上传文件失败：$e';
+      });
+    } finally {
+      if (picked != null) {
+        unawaited(SystemBridgeService.deleteTempFile(picked.path));
+      }
     }
   }
 
@@ -1557,8 +1633,9 @@ class _ComposeA2ASheetState extends State<_ComposeA2ASheet> {
                   Row(
                     children: [
                       OutlinedButton.icon(
-                        onPressed:
-                            (_uploading || _sending) ? null : _pickAttachmentImage,
+                        onPressed: (_uploading || _sending)
+                            ? null
+                            : _showComposeAttachmentPicker,
                         icon: _uploading
                             ? const SizedBox(
                                 width: 13,
@@ -1567,7 +1644,7 @@ class _ComposeA2ASheetState extends State<_ComposeA2ASheet> {
                               )
                             : const Icon(Icons.attach_file_rounded, size: 15),
                         label: Text(
-                          _uploading ? '上传中…' : '添加图片附件',
+                          _uploading ? '上传中…' : '添加附件',
                           style: const TextStyle(fontSize: 12),
                         ),
                         style: OutlinedButton.styleFrom(
@@ -1748,6 +1825,46 @@ class _A2AThreadDetailPageState extends State<_A2AThreadDetailPage> {
     }
   }
 
+  Future<void> _showReplyAttachmentPicker() async {
+    if (_uploadingAtt || _sending) return;
+    final choice = await showModalBottomSheet<String>(
+      context: context,
+      backgroundColor: MobileTheme.bg,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+      ),
+      builder: (ctx) => SafeArea(
+        top: false,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const SizedBox(height: 8),
+            ListTile(
+              leading: Icon(Icons.photo_library_outlined,
+                  color: MobileTheme.accent),
+              title: const Text('从相册选图片'),
+              onTap: () => Navigator.of(ctx).pop('image'),
+            ),
+            ListTile(
+              leading: Icon(Icons.insert_drive_file_outlined,
+                  color: MobileTheme.accent),
+              title: const Text('选择手机文件'),
+              subtitle: const Text('PDF、文档、代码、压缩包等，最大 50 MB'),
+              onTap: () => Navigator.of(ctx).pop('file'),
+            ),
+            const SizedBox(height: 6),
+          ],
+        ),
+      ),
+    );
+    if (!mounted || choice == null) return;
+    if (choice == 'image') {
+      await _pickReplyAttachment();
+    } else if (choice == 'file') {
+      await _pickReplyDocument();
+    }
+  }
+
   Future<void> _pickReplyAttachment() async {
     if (_uploadingAtt || _sending) return;
     try {
@@ -1780,6 +1897,35 @@ class _A2AThreadDetailPageState extends State<_A2AThreadDetailPage> {
       if (!mounted) return;
       setState(() => _uploadingAtt = false);
       TopToast.show(context, '附件上传失败：$e', isError: true);
+    }
+  }
+
+  Future<void> _pickReplyDocument() async {
+    if (_uploadingAtt || _sending) return;
+    PickedDocumentFile? picked;
+    try {
+      picked = await SystemBridgeService.pickDocumentFile();
+      if (picked == null || !mounted) return;
+      setState(() => _uploadingAtt = true);
+      final bytes = await File(picked.path).readAsBytes();
+      final staged = await widget.api.stageA2AAttachment(
+        bytes: bytes,
+        fileName: picked.name,
+        mimeType: picked.mimeType,
+      );
+      if (!mounted) return;
+      setState(() {
+        _stagedReplyAtts.add(staged);
+        _uploadingAtt = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _uploadingAtt = false);
+      TopToast.show(context, '文件上传失败：$e', isError: true);
+    } finally {
+      if (picked != null) {
+        unawaited(SystemBridgeService.deleteTempFile(picked.path));
+      }
     }
   }
 
@@ -2404,10 +2550,11 @@ class _A2AThreadDetailPageState extends State<_A2AThreadDetailPage> {
                     crossAxisAlignment: CrossAxisAlignment.end,
                     children: [
                       IconButton(
-                        tooltip: '添加图片附件',
+                        tooltip: '添加图片或文件附件',
                         visualDensity: VisualDensity.compact,
-                        onPressed:
-                            (_uploadingAtt || _sending) ? null : _pickReplyAttachment,
+                        onPressed: (_uploadingAtt || _sending)
+                            ? null
+                            : _showReplyAttachmentPicker,
                         icon: _uploadingAtt
                             ? SizedBox(
                                 width: 16,

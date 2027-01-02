@@ -35,6 +35,7 @@ class _ServerOpsPageState extends State<ServerOpsPage> {
   DaemonDrainState? _drain;
   BloatedScanReport? _bloatedReport;
   BatchCompactJobState? _compactJob;
+  BatchCompactJobState? _handoffBatchJob;
 
   bool _loading = true;
   bool _checkingUpdate = false;
@@ -89,6 +90,7 @@ class _ServerOpsPageState extends State<ServerOpsPage> {
   void _ensurePolling() {
     final needPoll = (_drain?.isActive ?? false) ||
         (_compactJob?.isRunning ?? false) ||
+        (_handoffBatchJob?.isRunning ?? false) ||
         (_updateStatus?.updating ?? false);
     if (!needPoll) {
       _pollTimer?.cancel();
@@ -120,6 +122,22 @@ class _ServerOpsPageState extends State<ServerOpsPage> {
           TopToast.show(
             context,
             '批量压缩结束：成功 ${next.succeeded}/${next.total} 个',
+            isError: next.failed > 0 && next.succeeded == 0,
+          );
+          unawaited(_scanBloated());
+        }
+      } catch (_) {}
+    }
+    final handoffBatchId = _handoffBatchJob?.batchId ?? '';
+    if ((_handoffBatchJob?.isRunning ?? false) && handoffBatchId.isNotEmpty) {
+      try {
+        final next = await widget.api.fetchHandoffBatchJob(handoffBatchId);
+        if (!mounted) return;
+        setState(() => _handoffBatchJob = next);
+        if (!next.isRunning) {
+          TopToast.show(
+            context,
+            '批量接力结束：成功 ${next.succeeded}/${next.total} 个',
             isError: next.failed > 0 && next.succeeded == 0,
           );
           unawaited(_scanBloated());
@@ -334,6 +352,43 @@ class _ServerOpsPageState extends State<ServerOpsPage> {
     } catch (e) {
       if (!mounted) return;
       TopToast.show(context, '启动压缩失败：$e', isError: true);
+    }
+  }
+
+  Future<void> _startBatchHandoff(List<BloatedSessionItem> items) async {
+    if (items.isEmpty) return;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: MobileTheme.bgCard,
+        title: Text('一键批量接力 ${items.length} 个超长会话？'),
+        content: const Text(
+          '服务端会按顺序为这些会话总结上下文、开启全新轻量会话并自动休眠旧会话，保留关键进度。',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('开始批量接力'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    try {
+      final job = await widget.api.startBatchHandoff(
+        workIds: items.map((e) => e.workId).toList(growable: false),
+      );
+      if (!mounted) return;
+      setState(() => _handoffBatchJob = job);
+      _ensurePolling();
+      TopToast.show(context, '已启动批量接力（共 ${job.total} 个会话）');
+    } catch (e) {
+      if (!mounted) return;
+      TopToast.show(context, '启动批量接力失败：$e', isError: true);
     }
   }
 
@@ -668,6 +723,7 @@ class _ServerOpsPageState extends State<ServerOpsPage> {
   Widget _buildBloatedSection() {
     final report = _bloatedReport;
     final job = _compactJob;
+    final handoffJob = _handoffBatchJob;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -750,6 +806,41 @@ class _ServerOpsPageState extends State<ServerOpsPage> {
                   ),
                 ),
               ],
+              if (handoffJob != null) ...[
+                const SizedBox(height: 10),
+                Container(
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: MobileTheme.amberBg,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: MobileTheme.amberBorder),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        handoffJob.isRunning
+                            ? '正在批量接力（${handoffJob.completed}/${handoffJob.total}）${handoffJob.currentTitle.isNotEmpty ? ' · ${handoffJob.currentTitle}' : ''}'
+                            : '批量接力完成：成功 ${handoffJob.succeeded}/${handoffJob.total}${handoffJob.failed > 0 ? '，失败 ${handoffJob.failed}' : ''}',
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: MobileTheme.amber,
+                        ),
+                      ),
+                      if (handoffJob.total > 0) ...[
+                        const SizedBox(height: 6),
+                        LinearProgressIndicator(
+                          value: (handoffJob.completed / handoffJob.total)
+                              .clamp(0.0, 1.0),
+                          color: MobileTheme.amber,
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ],
               if (report != null && report.totalCandidates == 0) ...[
                 const SizedBox(height: 10),
                 Text(
@@ -787,13 +878,25 @@ class _ServerOpsPageState extends State<ServerOpsPage> {
               ],
               if (report != null && report.handoffCandidates.isNotEmpty) ...[
                 const SizedBox(height: 12),
-                Text(
-                  '建议换新会话接力（${report.handoffCandidates.length}）',
-                  style: TextStyle(
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w700,
-                    color: MobileTheme.amber,
-                  ),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        '建议换新会话接力（${report.handoffCandidates.length}）',
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w700,
+                          color: MobileTheme.amber,
+                        ),
+                      ),
+                    ),
+                    TextButton(
+                      onPressed: (handoffJob?.isRunning ?? false)
+                          ? null
+                          : () => _startBatchHandoff(report.handoffCandidates),
+                      child: const Text('一键批量接力'),
+                    ),
+                  ],
                 ),
                 const SizedBox(height: 4),
                 for (final item in report.handoffCandidates)

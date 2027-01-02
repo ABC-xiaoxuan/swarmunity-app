@@ -27,12 +27,18 @@ class _PendingUploadImage {
   const _PendingUploadImage({
     required this.name,
     required this.mimeType,
-    required this.bytes,
+    this.bytes,
+    this.tempFilePath,
+    this.size = 0,
   });
 
   final String name;
   final String mimeType;
-  final Uint8List bytes;
+  final Uint8List? bytes;
+  final String? tempFilePath;
+  final int size;
+
+  bool get isImage => mimeType.toLowerCase().startsWith('image/');
 }
 
 /// 1:1 复刻 `MobileApp.jsx` 的全屏会话详情页：
@@ -115,6 +121,9 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
   bool _draftDirty = false;
   final Set<String> _steeringIdeaIds = <String>{};
   bool _forking = false;
+  double? _uploadProgress;
+  String _uploadFileName = '';
+  bool _cancelUploadRequested = false;
 
   String get _draftKey => 'work_${widget.workId}';
 
@@ -522,6 +531,33 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
     }
   }
 
+  Future<void> _pickAnyDocument() async {
+    try {
+      final doc = await SystemBridgeService.pickDocumentFile();
+      if (doc == null || !mounted) return;
+      Uint8List? previewBytes;
+      if (doc.isImage && doc.size <= 4 * 1024 * 1024) {
+        try {
+          previewBytes = await File(doc.path).readAsBytes();
+        } catch (_) {}
+      }
+      if (!mounted) return;
+      setState(() {
+        _pendingImages.add(
+          _PendingUploadImage(
+            name: doc.name,
+            mimeType: doc.mimeType,
+            bytes: previewBytes,
+            tempFilePath: doc.path,
+            size: doc.size,
+          ),
+        );
+      });
+    } catch (e) {
+      _showSnack('选取文件失败：$e', isError: true);
+    }
+  }
+
   void _showMediaSourcePicker() {
     showModalBottomSheet<void>(
       context: context,
@@ -553,6 +589,21 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
               onTap: () {
                 Navigator.of(ctx).pop();
                 _pickImage(ImageSource.camera);
+              },
+            ),
+            ListTile(
+              leading: Icon(
+                Icons.insert_drive_file_outlined,
+                color: MobileTheme.accent,
+              ),
+              title: const Text('选择手机文件（PDF / 文档 / 代码 / 压缩包）'),
+              subtitle: Text(
+                '单文件上限 50 MB，超 2 MB 自动走分片上传',
+                style: TextStyle(fontSize: 11.5, color: MobileTheme.textMuted),
+              ),
+              onTap: () {
+                Navigator.of(ctx).pop();
+                _pickAnyDocument();
               },
             ),
           ],
@@ -669,18 +720,54 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
       _pickedPredictionText = null;
 
       final uploadedImages = <Map<String, dynamic>>[];
-      if (overridePrompt == null) {
-        for (final img in _pendingImages) {
-          final meta = await widget.api.uploadGeneralFile(
-            bytes: img.bytes,
-            fileName: img.name,
-            mimeType: img.mimeType,
+      final uploadedFiles = <Map<String, dynamic>>[];
+      final tempPathsToClean = <String>[];
+      _cancelUploadRequested = false;
+      if (overridePrompt == null && _pendingImages.isNotEmpty) {
+        for (final asset in _pendingImages) {
+          if (_cancelUploadRequested) {
+            throw const SwarmApiException('已取消上传');
+          }
+          final bytes = asset.bytes ??
+              (asset.tempFilePath != null
+                  ? await File(asset.tempFilePath!).readAsBytes()
+                  : Uint8List(0));
+          if (bytes.isEmpty) continue;
+          if (mounted) {
+            setState(() {
+              _uploadFileName = asset.name;
+              _uploadProgress = 0.05;
+            });
+          }
+          final meta = await widget.api.uploadFileSmart(
+            bytes: bytes,
+            fileName: asset.name,
+            mimeType: asset.mimeType,
+            forAssistant: false,
+            onProgress: (p) {
+              if (mounted) setState(() => _uploadProgress = p);
+            },
+            isCancelled: () => _cancelUploadRequested,
           );
-          uploadedImages.add(<String, dynamic>{
-            'url': meta['url'] ?? '',
-            'mime_type': meta['mime_type'] ?? img.mimeType,
-            'name': meta['name'] ?? img.name,
-          });
+          if (asset.tempFilePath != null) {
+            tempPathsToClean.add(asset.tempFilePath!);
+          }
+          if (asset.isImage) {
+            uploadedImages.add(<String, dynamic>{
+              'url': meta['url'] ?? '',
+              'mime_type': meta['mime_type'] ?? asset.mimeType,
+              'name': meta['name'] ?? asset.name,
+            });
+          } else {
+            uploadedFiles.add(<String, dynamic>{
+              'id': meta['id'] ?? '',
+              'kind': meta['kind'] ?? 'file',
+              'url': meta['url'] ?? '',
+              'mime_type': meta['mime_type'] ?? asset.mimeType,
+              'name': meta['name'] ?? asset.name,
+              'size': meta['size'] ?? bytes.length,
+            });
+          }
         }
       }
 
@@ -688,8 +775,12 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
         widget.workId,
         prompt: text,
         images: uploadedImages,
+        files: uploadedFiles,
         ideaId: ideaId,
       );
+      for (final tp in tempPathsToClean) {
+        unawaited(SystemBridgeService.deleteTempFile(tp));
+      }
       if (!mounted) return;
       if (overridePrompt == null) {
         _inputCtrl.clear();
@@ -698,12 +789,18 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
       }
       setState(() {
         _sending = false;
+        _uploadProgress = null;
+        _uploadFileName = '';
         _predictionDismissed = true;
       });
       await _fetchMessages(limit: _hasMore ? 80 : 0, scrollToBottom: true);
     } catch (e) {
       if (!mounted) return;
-      setState(() => _sending = false);
+      setState(() {
+        _sending = false;
+        _uploadProgress = null;
+        _uploadFileName = '';
+      });
       _showSnack('发送失败：$e', isError: true);
     }
   }
@@ -1648,6 +1745,7 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
                             api: widget.api,
                             assistantLabel: item?.engineLabel ?? 'Agent',
                             baseDir: item?.cwd,
+                            workId: widget.workId,
                             onQuote: _quoteIntoInput,
                           );
                         }
@@ -1668,6 +1766,7 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
                                 api: widget.api,
                                 assistantLabel: item?.engineLabel ?? 'Agent',
                                 baseDir: item?.cwd,
+                                workId: widget.workId,
                                 onQuote: _quoteIntoInput,
                               );
                             },
@@ -1705,6 +1804,7 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
                           assistantLabel:
                               item?.engineDisplayLabel(snap) ?? 'Agent',
                           baseDir: item?.cwd,
+                          workId: widget.workId,
                           onQuote: _quoteIntoInput,
                           onRollback: (item != null &&
                                   !item.isManual &&
@@ -2428,6 +2528,52 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
               ),
             ),
 
+          if (_uploadProgress != null)
+            Container(
+              margin: const EdgeInsets.only(bottom: 6),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              decoration: BoxDecoration(
+                color: MobileTheme.accentBg,
+                borderRadius: BorderRadius.circular(9),
+                border: Border.all(color: MobileTheme.accentBorder),
+              ),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          '上传中（${(_uploadProgress! * 100).round()}%）：$_uploadFileName',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w600,
+                            color: MobileTheme.accent,
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        LinearProgressIndicator(
+                          value: _uploadProgress,
+                          minHeight: 3.5,
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                      ],
+                    ),
+                  ),
+                  TextButton(
+                    onPressed: () =>
+                        setState(() => _cancelUploadRequested = true),
+                    style: TextButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                    ),
+                    child: const Text('取消'),
+                  ),
+                ],
+              ),
+            ),
+
           if (_pendingImages.isNotEmpty)
             SizedBox(
               height: 58,
@@ -2437,25 +2583,70 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
                 itemCount: _pendingImages.length,
                 separatorBuilder: (_, _) => const SizedBox(width: 6),
                 itemBuilder: (_, idx) {
-                  final img = _pendingImages[idx];
+                  final asset = _pendingImages[idx];
                   return Stack(
                     children: [
-                      ClipRRect(
-                        borderRadius: BorderRadius.circular(8),
-                        child: Image.memory(
-                          img.bytes,
-                          width: 52,
+                      if (asset.isImage && asset.bytes != null)
+                        ClipRRect(
+                          borderRadius: BorderRadius.circular(8),
+                          child: Image.memory(
+                            asset.bytes!,
+                            width: 52,
+                            height: 52,
+                            cacheWidth: 162,
+                            fit: BoxFit.cover,
+                          ),
+                        )
+                      else
+                        Container(
                           height: 52,
-                          cacheWidth: 162,
-                          fit: BoxFit.cover,
+                          constraints: const BoxConstraints(maxWidth: 160),
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 10, vertical: 6),
+                          decoration: BoxDecoration(
+                            color: MobileTheme.bgCard,
+                            borderRadius: BorderRadius.circular(9),
+                            border: Border.all(color: MobileTheme.border),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                Icons.insert_drive_file_outlined,
+                                size: 17,
+                                color: MobileTheme.accent,
+                              ),
+                              const SizedBox(width: 6),
+                              Flexible(
+                                child: Text(
+                                  asset.name,
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w600,
+                                    color: MobileTheme.text,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
-                      ),
                       Positioned(
                         top: -3,
                         right: -3,
                         child: GestureDetector(
-                          onTap: () =>
-                              setState(() => _pendingImages.removeAt(idx)),
+                          onTap: () {
+                            final removed = _pendingImages[idx];
+                            setState(() => _pendingImages.removeAt(idx));
+                            if (removed.tempFilePath != null) {
+                              unawaited(
+                                SystemBridgeService.deleteTempFile(
+                                  removed.tempFilePath!,
+                                ),
+                              );
+                            }
+                          },
                           child: Container(
                             decoration: const BoxDecoration(
                               color: Colors.black87,

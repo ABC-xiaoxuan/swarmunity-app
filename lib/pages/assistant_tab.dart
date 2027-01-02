@@ -23,12 +23,18 @@ class _PendingAssistantImage {
   const _PendingAssistantImage({
     required this.name,
     required this.mimeType,
-    required this.bytes,
+    this.bytes,
+    this.tempFilePath,
+    this.size = 0,
   });
 
   final String name;
   final String mimeType;
-  final Uint8List bytes;
+  final Uint8List? bytes;
+  final String? tempFilePath;
+  final int size;
+
+  bool get isImage => mimeType.toLowerCase().startsWith('image/');
 }
 
 /// 1:1 复刻 `MobileApp.jsx` 的「✨ 助理」全屏对话页：
@@ -47,6 +53,7 @@ class AssistantTab extends StatefulWidget {
     this.isActive = true,
     this.snapshot,
     this.onOpenRoutines,
+    this.onOpenKnowledgeMemory,
     this.activeRoutinesCount,
     this.routinesPausedAll = false,
     this.onOpenStyleMirror,
@@ -64,6 +71,7 @@ class AssistantTab extends StatefulWidget {
   final bool isActive;
   final DashboardSnapshot? snapshot;
   final VoidCallback? onOpenRoutines;
+  final VoidCallback? onOpenKnowledgeMemory;
   final int? activeRoutinesCount;
   final bool routinesPausedAll;
   final VoidCallback? onOpenStyleMirror;
@@ -99,6 +107,9 @@ class _AssistantTabState extends State<AssistantTab> {
   List<WatcherItem> _watchers = const <WatcherItem>[];
   final Set<String> _cancellingWatcherIds = <String>{};
   DateTime? _lastWatchersFetchAt;
+  double? _uploadProgress;
+  String _uploadFileName = '';
+  bool _cancelUploadRequested = false;
 
   static const String _draftKey = 'assistant_main';
 
@@ -145,6 +156,194 @@ class _AssistantTabState extends State<AssistantTab> {
       if (!mounted) return;
       setState(() => _cancellingWatcherIds.remove(w.id));
       _showSnack('取消监听失败：$e', isError: true);
+    }
+  }
+
+  Future<void> _openCreateWatcherSheet() async {
+    final sessions = (widget.snapshot?.items ?? const <ManagedWorkItem>[])
+        .where((i) => !i.isManual && !i.isHibernated)
+        .toList();
+    if (sessions.isEmpty) {
+      _showSnack('当前没有活跃中的工作会话可盯盘');
+      return;
+    }
+    var sourceId = sessions.first.workId;
+    var mode = 'assistant'; // assistant | notify | forward
+    var targetId = sessions.length > 1 ? sessions[1].workId : '';
+    final promptCtrl = TextEditingController();
+    final noteCtrl = TextEditingController();
+
+    final created = await showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: MobileTheme.bg,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setModalState) {
+          final bottomInset = MediaQuery.of(ctx).viewInsets.bottom;
+          return SafeArea(
+            child: Padding(
+              padding: EdgeInsets.fromLTRB(16, 12, 16, 16 + bottomInset),
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Center(
+                      child: Container(
+                        width: 36,
+                        height: 4,
+                        decoration: BoxDecoration(
+                          color: MobileTheme.textMuted.withValues(alpha: 0.35),
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    Text(
+                      '新建任务完成监听（盯盘）',
+                      style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w800,
+                        color: MobileTheme.text,
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    DropdownButtonFormField<String>(
+                      initialValue: sourceId,
+                      decoration: const InputDecoration(
+                        labelText: '监听哪个活跃会话',
+                        border: OutlineInputBorder(),
+                        isDense: true,
+                      ),
+                      items: sessions
+                          .map(
+                            (s) => DropdownMenuItem<String>(
+                              value: s.workId,
+                              child: Text(
+                                '${s.title} (${s.stateLabel})',
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                          )
+                          .toList(growable: false),
+                      onChanged: (v) {
+                        if (v != null) setModalState(() => sourceId = v);
+                      },
+                    ),
+                    const SizedBox(height: 10),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        ChoiceChip(
+                          label: const Text('跑完唤醒助理',
+                              style: TextStyle(fontSize: 12)),
+                          selected: mode == 'assistant',
+                          onSelected: (_) =>
+                              setModalState(() => mode = 'assistant'),
+                        ),
+                        ChoiceChip(
+                          label: const Text('仅完成提醒',
+                              style: TextStyle(fontSize: 12)),
+                          selected: mode == 'notify',
+                          onSelected: (_) =>
+                              setModalState(() => mode = 'notify'),
+                        ),
+                        if (sessions.length > 1)
+                          ChoiceChip(
+                            label: const Text('跑完转交其他会话',
+                                style: TextStyle(fontSize: 12)),
+                            selected: mode == 'forward',
+                            onSelected: (_) =>
+                                setModalState(() => mode = 'forward'),
+                          ),
+                      ],
+                    ),
+                    if (mode == 'forward' && sessions.length > 1) ...[
+                      const SizedBox(height: 10),
+                      DropdownButtonFormField<String>(
+                        initialValue: sessions.any((s) => s.workId == targetId)
+                            ? targetId
+                            : sessions
+                                .firstWhere((s) => s.workId != sourceId,
+                                    orElse: () => sessions.first)
+                                .workId,
+                        decoration: const InputDecoration(
+                          labelText: '触发后转交的目标会话',
+                          border: OutlineInputBorder(),
+                          isDense: true,
+                        ),
+                        items: sessions
+                            .where((s) => s.workId != sourceId)
+                            .map(
+                              (s) => DropdownMenuItem<String>(
+                                value: s.workId,
+                                child: Text(
+                                  s.title,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                            )
+                            .toList(growable: false),
+                        onChanged: (v) {
+                          if (v != null) setModalState(() => targetId = v);
+                        },
+                      ),
+                    ],
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: mode == 'notify' ? noteCtrl : promptCtrl,
+                      maxLines: 2,
+                      decoration: InputDecoration(
+                        labelText: mode == 'notify'
+                            ? '备注（可选）'
+                            : '完成后要执行的指令（可选，转交会话时必填）',
+                        border: const OutlineInputBorder(),
+                        isDense: true,
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    FilledButton(
+                      onPressed: () async {
+                        if (mode == 'forward' &&
+                            promptCtrl.text.trim().isEmpty) {
+                          TopToast.show(ctx, '转交其他会话时请填写触发指令',
+                              isError: true);
+                          return;
+                        }
+                        try {
+                          await widget.api.createWatcher(
+                            sourceWorkId: sourceId,
+                            targetWorkId: mode == 'forward' ? targetId : '',
+                            notifyAssistant: mode == 'assistant',
+                            prompt: promptCtrl.text.trim(),
+                            note: noteCtrl.text.trim(),
+                          );
+                          if (ctx.mounted) Navigator.of(ctx).pop(true);
+                        } catch (e) {
+                          if (ctx.mounted) {
+                            TopToast.show(ctx, '创建失败：$e', isError: true);
+                          }
+                        }
+                      },
+                      child: const Text('开始盯盘'),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+    promptCtrl.dispose();
+    noteCtrl.dispose();
+    if (created == true && mounted) {
+      _showSnack('已添加任务完成监听');
+      await _loadWatchers(force: true);
     }
   }
 
@@ -549,10 +748,52 @@ class _AssistantTabState extends State<AssistantTab> {
                 _pickImage(ImageSource.camera);
               },
             ),
+            ListTile(
+              leading: Icon(
+                Icons.insert_drive_file_outlined,
+                color: MobileTheme.accent,
+              ),
+              title: const Text('选择手机文件（PDF / 文档 / 代码 / 压缩包）'),
+              subtitle: Text(
+                '单文件上限 50 MB，超 2 MB 自动走分片上传',
+                style: TextStyle(fontSize: 11.5, color: MobileTheme.textMuted),
+              ),
+              onTap: () {
+                Navigator.of(ctx).pop();
+                _pickAnyDocument();
+              },
+            ),
           ],
         ),
       ),
     );
+  }
+
+  Future<void> _pickAnyDocument() async {
+    try {
+      final doc = await SystemBridgeService.pickDocumentFile();
+      if (doc == null || !mounted) return;
+      Uint8List? previewBytes;
+      if (doc.isImage && doc.size <= 4 * 1024 * 1024) {
+        try {
+          previewBytes = await File(doc.path).readAsBytes();
+        } catch (_) {}
+      }
+      if (!mounted) return;
+      setState(() {
+        _pendingImages.add(
+          _PendingAssistantImage(
+            name: doc.name,
+            mimeType: doc.mimeType,
+            bytes: previewBytes,
+            tempFilePath: doc.path,
+            size: doc.size,
+          ),
+        );
+      });
+    } catch (e) {
+      _showSnack('选取文件失败：$e', isError: true);
+    }
   }
 
   Future<void> _toggleVoiceRecording() async {
@@ -637,13 +878,37 @@ class _AssistantTabState extends State<AssistantTab> {
     setState(() => _sending = true);
     try {
       final attachments = <Map<String, dynamic>>[];
-      if (quickPrompt == null) {
-        for (final img in _pendingImages) {
-          final att = await widget.api.uploadAssistantMedia(
-            bytes: img.bytes,
-            fileName: img.name,
-            mimeType: img.mimeType,
+      final tempPathsToClean = <String>[];
+      _cancelUploadRequested = false;
+      if (quickPrompt == null && _pendingImages.isNotEmpty) {
+        for (final asset in _pendingImages) {
+          if (_cancelUploadRequested) {
+            throw const SwarmApiException('已取消上传');
+          }
+          final bytes = asset.bytes ??
+              (asset.tempFilePath != null
+                  ? await File(asset.tempFilePath!).readAsBytes()
+                  : Uint8List(0));
+          if (bytes.isEmpty) continue;
+          if (mounted) {
+            setState(() {
+              _uploadFileName = asset.name;
+              _uploadProgress = 0.05;
+            });
+          }
+          final att = await widget.api.uploadFileSmart(
+            bytes: bytes,
+            fileName: asset.name,
+            mimeType: asset.mimeType,
+            forAssistant: true,
+            onProgress: (p) {
+              if (mounted) setState(() => _uploadProgress = p);
+            },
+            isCancelled: () => _cancelUploadRequested,
           );
+          if (asset.tempFilePath != null) {
+            tempPathsToClean.add(asset.tempFilePath!);
+          }
           attachments.add(att);
         }
       }
@@ -652,6 +917,9 @@ class _AssistantTabState extends State<AssistantTab> {
         message: text,
         attachments: attachments,
       );
+      for (final tp in tempPathsToClean) {
+        unawaited(SystemBridgeService.deleteTempFile(tp));
+      }
       if (!mounted) return;
       if (quickPrompt == null) {
         _inputCtrl.clear();
@@ -660,13 +928,19 @@ class _AssistantTabState extends State<AssistantTab> {
       }
       setState(() {
         _sending = false;
+        _uploadProgress = null;
+        _uploadFileName = '';
         _state = nextState;
       });
       _syncPolling(nextState.running);
       _scrollToBottomSoon();
     } catch (e) {
       if (!mounted) return;
-      setState(() => _sending = false);
+      setState(() {
+        _sending = false;
+        _uploadProgress = null;
+        _uploadFileName = '';
+      });
       _showSnack('发送失败：$e', isError: true);
     }
   }
@@ -986,6 +1260,15 @@ class _AssistantTabState extends State<AssistantTab> {
                               : '⏰ 定时'),
                       onTap: widget.onOpenRoutines!,
                     ),
+                  if (widget.onOpenKnowledgeMemory != null)
+                    _QuickChip(
+                      label: '📚 记忆库',
+                      onTap: widget.onOpenKnowledgeMemory!,
+                    ),
+                  _QuickChip(
+                    label: '👁️ +盯盘',
+                    onTap: _openCreateWatcherSheet,
+                  ),
                   _QuickChip(
                     label: '✨ 巡检简报',
                     disabled: isRunning,
@@ -1412,6 +1695,52 @@ class _AssistantTabState extends State<AssistantTab> {
                         ],
                       ),
                     ),
+                  if (_uploadProgress != null)
+                    Container(
+                      margin: const EdgeInsets.only(bottom: 6),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 10, vertical: 6),
+                      decoration: BoxDecoration(
+                        color: MobileTheme.accentBg,
+                        borderRadius: BorderRadius.circular(9),
+                        border: Border.all(color: MobileTheme.accentBorder),
+                      ),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  '上传中（${(_uploadProgress! * 100).round()}%）：$_uploadFileName',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w600,
+                                    color: MobileTheme.accent,
+                                  ),
+                                ),
+                                const SizedBox(height: 4),
+                                LinearProgressIndicator(
+                                  value: _uploadProgress,
+                                  minHeight: 3.5,
+                                  borderRadius: BorderRadius.circular(999),
+                                ),
+                              ],
+                            ),
+                          ),
+                          TextButton(
+                            onPressed: () =>
+                                setState(() => _cancelUploadRequested = true),
+                            style: TextButton.styleFrom(
+                              visualDensity: VisualDensity.compact,
+                            ),
+                            child: const Text('取消'),
+                          ),
+                        ],
+                      ),
+                    ),
                   if (_pendingImages.isNotEmpty)
                     SizedBox(
                       height: 58,
@@ -1421,26 +1750,74 @@ class _AssistantTabState extends State<AssistantTab> {
                         itemCount: _pendingImages.length,
                         separatorBuilder: (_, _) => const SizedBox(width: 6),
                         itemBuilder: (_, idx) {
-                          final img = _pendingImages[idx];
+                          final asset = _pendingImages[idx];
                           return Stack(
                             children: [
-                              ClipRRect(
-                                borderRadius: BorderRadius.circular(8),
-                                child: Image.memory(
-                                  img.bytes,
-                                  width: 52,
+                              if (asset.isImage && asset.bytes != null)
+                                ClipRRect(
+                                  borderRadius: BorderRadius.circular(8),
+                                  child: Image.memory(
+                                    asset.bytes!,
+                                    width: 52,
+                                    height: 52,
+                                    cacheWidth: 162,
+                                    fit: BoxFit.cover,
+                                  ),
+                                )
+                              else
+                                Container(
                                   height: 52,
-                                  cacheWidth: 162,
-                                  fit: BoxFit.cover,
+                                  constraints:
+                                      const BoxConstraints(maxWidth: 160),
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 10, vertical: 6),
+                                  decoration: BoxDecoration(
+                                    color: MobileTheme.bgCard,
+                                    borderRadius: BorderRadius.circular(9),
+                                    border:
+                                        Border.all(color: MobileTheme.border),
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(
+                                        Icons.insert_drive_file_outlined,
+                                        size: 17,
+                                        color: MobileTheme.accent,
+                                      ),
+                                      const SizedBox(width: 6),
+                                      Flexible(
+                                        child: Text(
+                                          asset.name,
+                                          maxLines: 2,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            fontSize: 11,
+                                            fontWeight: FontWeight.w600,
+                                            color: MobileTheme.text,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
                                 ),
-                              ),
                               Positioned(
                                 top: -3,
                                 right: -3,
                                 child: GestureDetector(
-                                  onTap: () => setState(
-                                    () => _pendingImages.removeAt(idx),
-                                  ),
+                                  onTap: () {
+                                    final removed = _pendingImages[idx];
+                                    setState(
+                                      () => _pendingImages.removeAt(idx),
+                                    );
+                                    if (removed.tempFilePath != null) {
+                                      unawaited(
+                                        SystemBridgeService.deleteTempFile(
+                                          removed.tempFilePath!,
+                                        ),
+                                      );
+                                    }
+                                  },
                                   child: Container(
                                     decoration: const BoxDecoration(
                                       color: Colors.black87,

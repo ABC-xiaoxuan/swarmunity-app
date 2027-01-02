@@ -21,6 +21,7 @@ class ChatMessageBubble extends StatelessWidget {
     required this.api,
     this.assistantLabel = 'Agent',
     this.baseDir,
+    this.workId,
     this.onQuote,
     this.onRollback,
   });
@@ -29,8 +30,265 @@ class ChatMessageBubble extends StatelessWidget {
   final SwarmApiClient api;
   final String assistantLabel;
   final String? baseDir;
+  final String? workId;
   final ValueChanged<String>? onQuote;
   final ValueChanged<ChatMessage>? onRollback;
+
+  static const Map<String, String> _latexSymbols = <String, String>{
+    r'\alpha': 'α',
+    r'\beta': 'β',
+    r'\gamma': 'γ',
+    r'\delta': 'δ',
+    r'\epsilon': 'ε',
+    r'\varepsilon': 'ε',
+    r'\zeta': 'ζ',
+    r'\eta': 'η',
+    r'\theta': 'θ',
+    r'\lambda': 'λ',
+    r'\mu': 'μ',
+    r'\nu': 'ν',
+    r'\xi': 'ξ',
+    r'\pi': 'π',
+    r'\rho': 'ρ',
+    r'\sigma': 'σ',
+    r'\tau': 'τ',
+    r'\phi': 'φ',
+    r'\varphi': 'φ',
+    r'\chi': 'χ',
+    r'\psi': 'ψ',
+    r'\omega': 'ω',
+    r'\Gamma': 'Γ',
+    r'\Delta': 'Δ',
+    r'\Theta': 'Θ',
+    r'\Lambda': 'Λ',
+    r'\Pi': 'Π',
+    r'\Sigma': 'Σ',
+    r'\Phi': 'Φ',
+    r'\Psi': 'Ψ',
+    r'\Omega': 'Ω',
+    r'\sum': '∑',
+    r'\prod': '∏',
+    r'\int': '∫',
+    r'\infty': '∞',
+    r'\partial': '∂',
+    r'\nabla': '∇',
+    r'\leq': '≤',
+    r'\le': '≤',
+    r'\geq': '≥',
+    r'\ge': '≥',
+    r'\neq': '≠',
+    r'\ne': '≠',
+    r'\approx': '≈',
+    r'\equiv': '≡',
+    r'\times': '×',
+    r'\cdot': '·',
+    r'\div': '÷',
+    r'\pm': '±',
+    r'\mp': '∓',
+    r'\rightarrow': '→',
+    r'\to': '→',
+    r'\leftarrow': '←',
+    r'\Rightarrow': '⇒',
+    r'\Leftarrow': '⇐',
+    r'\leftrightarrow': '↔',
+    r'\Leftrightarrow': '⇔',
+    r'\in': '∈',
+    r'\notin': '∉',
+    r'\subset': '⊂',
+    r'\subseteq': '⊆',
+    r'\cup': '∪',
+    r'\cap': '∩',
+    r'\forall': '∀',
+    r'\exists': '∃',
+    r'\emptyset': '∅',
+    r'\ldots': '…',
+    r'\cdots': '⋯',
+    r'\degree': '°',
+  };
+
+  static const Map<String, String> _supChars = <String, String>{
+    '0': '⁰',
+    '1': '¹',
+    '2': '²',
+    '3': '³',
+    '4': '⁴',
+    '5': '⁵',
+    '6': '⁶',
+    '7': '⁷',
+    '8': '⁸',
+    '9': '⁹',
+    '+': '⁺',
+    '-': '⁻',
+    '=': '⁼',
+    '(': '⁽',
+    ')': '⁾',
+    'n': 'ⁿ',
+    'i': 'ⁱ',
+  };
+
+  static const Map<String, String> _subChars = <String, String>{
+    '0': '₀',
+    '1': '₁',
+    '2': '₂',
+    '3': '₃',
+    '4': '₄',
+    '5': '₅',
+    '6': '₆',
+    '7': '₇',
+    '8': '₈',
+    '9': '₉',
+    '+': '₊',
+    '-': '₋',
+    'i': 'ᵢ',
+    'j': 'ⱼ',
+    'k': 'ₖ',
+    'n': 'ₙ',
+    'x': 'ₓ',
+  };
+
+  /// 零依赖轻量 LaTeX 数学表达式美化（不引入重型字体包，保住小体积 APK）。
+  static String formatLatexReadable(String expr) {
+    var out = expr.trim();
+    // \frac{a}{b} -> (a)/(b)
+    out = out.replaceAllMapped(
+      RegExp(r'\\frac\{([^{}]+)\}\{([^{}]+)\}'),
+      (m) => '(${m.group(1)})/(${m.group(2)})',
+    );
+    // \sqrt{x} -> √(x)
+    out = out.replaceAllMapped(
+      RegExp(r'\\sqrt\{([^{}]+)\}'),
+      (m) => '√(${m.group(1)})',
+    );
+    // \text{...} / \mathrm{...} / \mathbf{...}
+    out = out.replaceAllMapped(
+      RegExp(r'\\(?:text|mathrm|mathbf|operatorname)\{([^{}]+)\}'),
+      (m) => m.group(1) ?? '',
+    );
+    // 希腊字母与常见运算符
+    _latexSymbols.forEach((k, v) {
+      out = out.replaceAll(RegExp('${RegExp.escape(k)}(?![A-Za-z])'), v);
+    });
+    // 上标 ^{...} 与单字符 ^x
+    out = out.replaceAllMapped(RegExp(r'\^\{([^{}]+)\}'), (m) {
+      final raw = m.group(1) ?? '';
+      if (raw.split('').every(_supChars.containsKey)) {
+        return raw.split('').map((c) => _supChars[c]!).join();
+      }
+      return '^($raw)';
+    });
+    out = out.replaceAllMapped(RegExp(r'\^([0-9ni\+\-])'), (m) {
+      final c = m.group(1) ?? '';
+      return _supChars[c] ?? '^$c';
+    });
+    // 下标 _{...} 与单字符 _x
+    out = out.replaceAllMapped(RegExp(r'_\{([^{}]+)\}'), (m) {
+      final raw = m.group(1) ?? '';
+      if (raw.split('').every(_subChars.containsKey)) {
+        return raw.split('').map((c) => _subChars[c]!).join();
+      }
+      return '_($raw)';
+    });
+    out = out.replaceAllMapped(RegExp(r'_([0-9ijknx])'), (m) {
+      final c = m.group(1) ?? '';
+      return _subChars[c] ?? '_$c';
+    });
+    return out.replaceAll(r'\left', '').replaceAll(r'\right', '').trim();
+  }
+
+  /// 预处理 Markdown：
+  /// 1. 兼容上游 `81a5646` CommonMark 尖括号路径链接 `[label](<path with spaces>)`；
+  /// 2. 识别块级 `$$...$$` 与行内 `$...$` 数学公式并零依赖美化（跳过围栏代码块与行内代码）。
+  static String preprocessMarkdown(String raw) {
+    if (!raw.contains(r'$') && !raw.contains('](<')) return raw;
+    final lines = raw.split('\n');
+    final out = <String>[];
+    bool inFence = false;
+    bool inDisplayMath = false;
+    final mathBuf = <String>[];
+
+    for (final line in lines) {
+      final trimmed = line.trim();
+      if (trimmed.startsWith('```') || trimmed.startsWith('~~~')) {
+        if (!inDisplayMath) {
+          inFence = !inFence;
+          out.add(line);
+          continue;
+        }
+      }
+      if (inFence) {
+        out.add(line);
+        continue;
+      }
+      if (inDisplayMath) {
+        if (trimmed == r'$$') {
+          inDisplayMath = false;
+          final rendered = formatLatexReadable(mathBuf.join('\n'));
+          out.add('```math');
+          out.add(rendered);
+          out.add('```');
+          mathBuf.clear();
+        } else {
+          mathBuf.add(line);
+        }
+        continue;
+      }
+      if (trimmed == r'$$') {
+        inDisplayMath = true;
+        mathBuf.clear();
+        continue;
+      }
+      final singleBlock = RegExp(r'^\$\$(.+)\$\$$').firstMatch(trimmed);
+      if (singleBlock != null) {
+        out.add('```math');
+        out.add(formatLatexReadable(singleBlock.group(1) ?? ''));
+        out.add('```');
+        continue;
+      }
+      out.add(_transformInlineOutsideCode(line));
+    }
+    if (inDisplayMath && mathBuf.isNotEmpty) {
+      out.add('```math');
+      out.add(formatLatexReadable(mathBuf.join('\n')));
+      out.add('```');
+    }
+    return out.join('\n');
+  }
+
+  static String _transformInlineOutsideCode(String line) {
+    final parts = line.split('`');
+    for (var i = 0; i < parts.length; i += 2) {
+      var seg = parts[i];
+      // 1. CommonMark 尖括号路径链接 [label](<path with spaces>) -> 对空格编码后交标准解析器
+      if (seg.contains('](<')) {
+        seg = seg.replaceAllMapped(
+          RegExp(r'\[([^\]]+)\]\(<([^>\n]+)>\)'),
+          (m) {
+            final label = m.group(1) ?? '';
+            final dest = (m.group(2) ?? '').trim().replaceAll(' ', '%20');
+            return '[$label]($dest)';
+          },
+        );
+      }
+      // 2. 行内公式 $...$（避开货币数字如 $12.50）
+      if (seg.contains(r'$')) {
+        seg = seg.replaceAllMapped(
+          RegExp(r'(?<!\\)\$([^\$\n]+?)(?<!\\)\$'),
+          (m) {
+            final inner = m.group(1) ?? '';
+            if (inner.isEmpty ||
+                inner.startsWith(' ') ||
+                inner.endsWith(' ') ||
+                RegExp(r'^\d+(?:[.,]\d+)?$').hasMatch(inner)) {
+              return m.group(0) ?? '';
+            }
+            return '`${formatLatexReadable(inner)}`';
+          },
+        );
+      }
+      parts[i] = seg;
+    }
+    return parts.join('`');
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -229,18 +487,12 @@ class ChatMessageBubble extends StatelessWidget {
             ],
             if (message.tools.isNotEmpty) ...[
               const SizedBox(height: 6),
-              _CollapsibleBlock(
-                title: message.streaming
-                    ? '工具调用（${message.tools.length} 次 · ${message.tools.last.title}）'
-                    : '工具调用（${message.tools.length} 次）',
-                icon: Icons.build_circle_outlined,
-                content: message.tools
-                    .map(
-                      (t) => t.status.isNotEmpty
-                          ? '• ${t.title} [${t.status}]'
-                          : '• ${t.title}',
-                    )
-                    .join('\n'),
+              _ToolCallsBlock(
+                tools: message.tools,
+                api: api,
+                workId: workId,
+                streaming: message.streaming,
+                onCopy: (txt) => _copyText(context, txt, '已复制工具详情'),
               ),
             ],
             if (imageUrls.isNotEmpty) ...[
@@ -282,32 +534,59 @@ class ChatMessageBubble extends StatelessWidget {
                 spacing: 6,
                 runSpacing: 6,
                 children: nonImageFiles.map((f) {
-                  return Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 8,
-                      vertical: 4,
-                    ),
-                    decoration: BoxDecoration(
-                      color: MobileTheme.bgSubtle,
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(
-                          Icons.attach_file_rounded,
-                          size: 13,
-                          color: MobileTheme.textMuted,
-                        ),
-                        const SizedBox(width: 4),
-                        Text(
-                          f.name,
-                          style: TextStyle(
-                            fontSize: 11.5,
-                            color: MobileTheme.textSoft,
+                  final canOpen = f.url.isNotEmpty;
+                  return InkWell(
+                    borderRadius: BorderRadius.circular(8),
+                    onTap: canOpen
+                        ? () {
+                            Navigator.of(context).push(
+                              MaterialPageRoute<void>(
+                                builder: (_) => FileViewerPage(
+                                  api: api,
+                                  targetPath: f.url,
+                                  titleHint: f.name,
+                                  fallbackDirectUrl: f.url,
+                                  fallbackMime: f.mimeType,
+                                ),
+                              ),
+                            );
+                          }
+                        : null,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 4,
+                      ),
+                      decoration: BoxDecoration(
+                        color: MobileTheme.bgSubtle,
+                        borderRadius: BorderRadius.circular(8),
+                        border: canOpen
+                            ? Border.all(
+                                color: MobileTheme.accentBorder,
+                                width: 0.6,
+                              )
+                            : null,
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            Icons.attach_file_rounded,
+                            size: 13,
+                            color: canOpen
+                                ? MobileTheme.accent
+                                : MobileTheme.textMuted,
                           ),
-                        ),
-                      ],
+                          const SizedBox(width: 4),
+                          Text(
+                            f.name,
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              color: MobileTheme.textSoft,
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
                   );
                 }).toList(),
@@ -766,7 +1045,7 @@ class _CachedMarkdownBodyState extends State<_CachedMarkdownBody> {
       _cachedThemeKey = widget.themeKey;
       _cachedSelectable = widget.selectable;
       _cached = MarkdownBody(
-        data: widget.data,
+        data: ChatMessageBubble.preprocessMarkdown(widget.data),
         selectable: widget.selectable,
         softLineBreak: true,
         builders: <String, MarkdownElementBuilder>{
@@ -775,7 +1054,17 @@ class _CachedMarkdownBodyState extends State<_CachedMarkdownBody> {
         styleSheet: ChatMessageBubble.cachedStyleSheet(widget.themeKey),
         onTapLink: (text, href, _) {
           if (href == null || href.trim().isEmpty) return;
-          final cleaned = href.trim();
+          var cleaned = href.trim();
+          if (cleaned.startsWith('<') &&
+              cleaned.endsWith('>') &&
+              cleaned.length >= 2) {
+            cleaned = cleaned.substring(1, cleaned.length - 1).trim();
+          }
+          if (cleaned.contains('%20') && !cleaned.startsWith('http')) {
+            try {
+              cleaned = Uri.decodeFull(cleaned);
+            } catch (_) {}
+          }
           if (FileViewerPage.shouldOpenInApp(cleaned, widget.api)) {
             Navigator.of(context).push(
               MaterialPageRoute<void>(
@@ -1005,6 +1294,339 @@ class _CollapsibleBlockState extends State<_CollapsibleBlock> {
               ),
             ),
         ],
+      ),
+    );
+  }
+}
+
+/// 可展开且支持单条点击查看详细入参/输出的工具调用分组（对齐上游 `tool-detail` 弹窗）。
+class _ToolCallsBlock extends StatefulWidget {
+  const _ToolCallsBlock({
+    required this.tools,
+    required this.api,
+    this.workId,
+    required this.streaming,
+    required this.onCopy,
+  });
+
+  final List<ToolCallInfo> tools;
+  final SwarmApiClient api;
+  final String? workId;
+  final bool streaming;
+  final ValueChanged<String> onCopy;
+
+  @override
+  State<_ToolCallsBlock> createState() => _ToolCallsBlockState();
+}
+
+class _ToolCallsBlockState extends State<_ToolCallsBlock> {
+  bool _expanded = false;
+
+  void _openToolDetail(ToolCallInfo tool) {
+    HapticFeedback.selectionClick();
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: MobileTheme.bg,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (_) => _ToolDetailSheet(
+        tool: tool,
+        api: widget.api,
+        workId: widget.workId,
+        onCopy: widget.onCopy,
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final title = widget.streaming
+        ? '工具调用（${widget.tools.length} 次 · ${widget.tools.last.title}）'
+        : '工具调用（${widget.tools.length} 次 · 点击查看详情）';
+    return Container(
+      decoration: BoxDecoration(
+        color: MobileTheme.bgSubtle,
+        borderRadius: BorderRadius.circular(9),
+        border: Border.all(color: MobileTheme.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          InkWell(
+            onTap: () => setState(() => _expanded = !_expanded),
+            borderRadius: BorderRadius.circular(9),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+              child: Row(
+                children: [
+                  Icon(
+                    Icons.build_circle_outlined,
+                    size: 14,
+                    color: MobileTheme.textMuted,
+                  ),
+                  const SizedBox(width: 5),
+                  Expanded(
+                    child: Text(
+                      title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
+                        color: MobileTheme.textMuted,
+                      ),
+                    ),
+                  ),
+                  Icon(
+                    _expanded
+                        ? Icons.keyboard_arrow_up_rounded
+                        : Icons.keyboard_arrow_down_rounded,
+                    size: 16,
+                    color: MobileTheme.textMuted,
+                  ),
+                ],
+              ),
+            ),
+          ),
+          if (_expanded)
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 240),
+              child: ListView.separated(
+                shrinkWrap: true,
+                padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
+                itemCount: widget.tools.length,
+                separatorBuilder: (_, _) => const SizedBox(height: 4),
+                itemBuilder: (_, idx) {
+                  final t = widget.tools[idx];
+                  final canOpen =
+                      t.detail.isNotEmpty ||
+                      ((widget.workId?.isNotEmpty ?? false) && t.canInspect);
+                  return Material(
+                    color: MobileTheme.bgCard,
+                    borderRadius: BorderRadius.circular(8),
+                    clipBehavior: Clip.antiAlias,
+                    child: InkWell(
+                      onTap: canOpen ? () => _openToolDetail(t) : null,
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 6,
+                        ),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                t.title,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                  color: MobileTheme.text,
+                                ),
+                              ),
+                            ),
+                            if (t.status.isNotEmpty) ...[
+                              const SizedBox(width: 6),
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 5.5,
+                                  vertical: 1.5,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: t.status == 'error' ||
+                                          t.status == 'failed'
+                                      ? MobileTheme.coralBg
+                                      : MobileTheme.bgSubtle,
+                                  borderRadius: BorderRadius.circular(5),
+                                ),
+                                child: Text(
+                                  t.status,
+                                  style: TextStyle(
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.w600,
+                                    color: t.status == 'error' ||
+                                            t.status == 'failed'
+                                        ? MobileTheme.coral
+                                        : MobileTheme.textMuted,
+                                  ),
+                                ),
+                              ),
+                            ],
+                            if (canOpen) ...[
+                              const SizedBox(width: 4),
+                              Icon(
+                                Icons.chevron_right_rounded,
+                                size: 15,
+                                color: MobileTheme.accent,
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ToolDetailSheet extends StatefulWidget {
+  const _ToolDetailSheet({
+    required this.tool,
+    required this.api,
+    this.workId,
+    required this.onCopy,
+  });
+
+  final ToolCallInfo tool;
+  final SwarmApiClient api;
+  final String? workId;
+  final ValueChanged<String> onCopy;
+
+  @override
+  State<_ToolDetailSheet> createState() => _ToolDetailSheetState();
+}
+
+class _ToolDetailSheetState extends State<_ToolDetailSheet> {
+  String _detailText = '';
+  bool _loading = false;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _detailText = widget.tool.detail;
+    if (_detailText.isEmpty &&
+        (widget.workId?.isNotEmpty ?? false) &&
+        widget.tool.id.isNotEmpty) {
+      _fetchRemote();
+    }
+  }
+
+  Future<void> _fetchRemote() async {
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    try {
+      final text = await widget.api.fetchManagedToolDetail(
+        widget.workId!,
+        widget.tool.id,
+      );
+      if (!mounted) return;
+      setState(() {
+        _detailText = text.trim();
+        _loading = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _error = e.toString();
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return SafeArea(
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.of(context).size.height * 0.72,
+        ),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Center(
+                child: Container(
+                  width: 36,
+                  height: 4,
+                  decoration: BoxDecoration(
+                    color: MobileTheme.textMuted.withValues(alpha: 0.35),
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      widget.tool.title,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w800,
+                        color: MobileTheme.text,
+                      ),
+                    ),
+                  ),
+                  if (_detailText.isNotEmpty)
+                    IconButton(
+                      tooltip: '复制工具详情',
+                      onPressed: () => widget.onCopy(_detailText),
+                      icon: Icon(
+                        Icons.copy_rounded,
+                        size: 18,
+                        color: MobileTheme.accent,
+                      ),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Flexible(
+                child: Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: MobileTheme.codeBg,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: MobileTheme.border),
+                  ),
+                  child: _loading
+                      ? const Center(
+                          child: Padding(
+                            padding: EdgeInsets.all(24),
+                            child: CircularProgressIndicator(),
+                          ),
+                        )
+                      : _error != null
+                          ? Text(
+                              '未获取到完整工具详情（当前引擎或历史缓存可能未保存）：$_error',
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                color: MobileTheme.textMuted,
+                              ),
+                            )
+                          : SingleChildScrollView(
+                              child: SelectableText(
+                                _detailText.isNotEmpty
+                                    ? _detailText
+                                    : '该工具调用暂无额外输出详情（状态：${widget.tool.status.isNotEmpty ? widget.tool.status : '已完成'}）',
+                                style: TextStyle(
+                                  fontFamily: 'monospace',
+                                  fontSize: 12,
+                                  color: MobileTheme.text,
+                                  height: 1.48,
+                                ),
+                              ),
+                            ),
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }
